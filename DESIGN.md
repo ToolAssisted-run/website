@@ -517,10 +517,15 @@ the pool so each mixes all of it, fetched under a stamp of their content
 because the pool moves with the archive and not with the site's commit), and
 the browser fetches one shard at random and deals 24 of its cards at random.
 Unlike the other shelves (one row of 30, scrolled sideways), Random picks is
-a fixed grid four across (two on a phone), six rows dealt at a time: a Load
-More button under it deals six rows more on demand, from the rest of that
-shard and then from the other shards in random order, so no card comes twice,
-and it goes once the pool is spent.
+a fixed grid four across (two on a phone), six rows dealt at a time. Six
+rows more come by themselves as the reader scrolls to the grid's end, twice
+(they start a row early, and each answers a scroll of the reader's, so a
+screen tall enough to show the end at once spends none on arrival); after
+that a Load More button under it deals them on demand. Two automatic deals
+keep the footer under the grid within reach, and they cost no request: a
+shard is three deals. Later deals come from the other shards in random
+order, so no card comes twice, and the button goes once the pool is spent;
+it reads "Loading…" while a deal is under way.
 The page itself ships 24 cards of the pool inside `noscript`: a reader
 without scripting sees them as they are, and with scripting they are laid out
 at once with their thumbnails held back (the blurred placeholder shows) until

@@ -12,9 +12,10 @@ import { escapeHtml, rel } from './app.js';
 // are laid out here at once with their thumbnails held back (the blurred
 // placeholder shows), so the grid does not jump. One shard, chosen at random,
 // then replaces them with a random data-shuffle of its cards (six rows of
-// four), and the Load More button under the grid deals as many again: from
-// the rest of that shard, then from the other shards in random order. The
-// shards split the pool, so no card comes twice. Only if no shard arrives do
+// four), and as many again come as the reader scrolls to the grid's end,
+// twice, then from the Load More button under it: from the rest of that
+// shard, then from the other shards in random order. The shards split the
+// pool, so no card comes twice. Only if no shard arrives do
 // the held thumbnails load.
 function shuffled(items) {
   var list = items.slice();
@@ -50,6 +51,10 @@ function releaseThumbs(grid) {
     img.removeAttribute('data-held-src');
   });
 }
+
+// deals the grid makes by itself as the reader scrolls, before the button
+// takes over
+var PICKS_AUTO = 2;
 
 document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
   var deal = parseInt(grid.dataset.shuffle, 10) || 24;
@@ -117,16 +122,61 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
     paintMore();
   });
   if (!more) return;
-  more.addEventListener('click', function () {
+  var label = more.textContent;
+  var busy = false;
+  function dealMore() {
+    if (busy || more.hidden) return;
+    busy = true;
     more.disabled = true;
+    more.textContent = 'Loading\u2026';
     fill().then(function () {
       queue.splice(0, deal).forEach(function (card) {
         grid.appendChild(card);
       });
+      busy = false;
       more.disabled = false;
+      more.textContent = label;
       paintMore();
     });
-  });
+  }
+  more.addEventListener('click', dealMore);
+
+  // The first PICKS_AUTO deals come by themselves as the reader scrolls to
+  // the end of the grid; after that only the button deals. Capped, so the
+  // footer under the grid stays within reach. They start a row early, so the
+  // cards are there on arrival, and each answers a scroll of the reader's:
+  // on a screen tall enough to show the button at once, nothing is dealt
+  // until the reader moves. The two cost no request: one shard is three
+  // deals, and the first of them is already on the page.
+  if (!('IntersectionObserver' in window)) return;
+  var autoLeft = PICKS_AUTO,
+    inView = false,
+    scrolled = false;
+  var ahead = (grid.firstElementChild || {}).offsetHeight || 300;
+  var watch = new IntersectionObserver(
+    function (entries) {
+      inView = entries[entries.length - 1].isIntersecting;
+      maybeAuto();
+    },
+    { rootMargin: '0px 0px ' + ahead + 'px 0px' }
+  );
+  function onScroll() {
+    scrolled = true;
+    maybeAuto();
+  }
+  function maybeAuto() {
+    if (!autoLeft) {
+      watch.disconnect();
+      window.removeEventListener('scroll', onScroll);
+      return;
+    }
+    if (!inView || !scrolled || busy || more.hidden) return;
+    autoLeft--;
+    scrolled = false;
+    dealMore();
+  }
+  watch.observe(more);
+  window.addEventListener('scroll', onScroll, { passive: true });
 });
 
 // ---- shelves: one row, dragged sideways (home page) ----

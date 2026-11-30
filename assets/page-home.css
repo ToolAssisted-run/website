@@ -316,8 +316,8 @@ a.stat .starglyph {
 
 /* ---- Random picks: a grid four across, not a shelf ----
    It keeps .hrow for the cards' look, but stands outside .hwrap, so it
-   neither scrolls nor drags; six rows are dealt at a time and the button
-   under it deals six more (page-home.js). Two across on a phone, where four
+   neither scrolls nor drags; six rows are dealt at a time, twice more as the
+   reader scrolls to its end, then by the button under it (page-home.js). Two across on a phone, where four
    would leave each card too narrow to read. */
 .hrow.picks {
   display: grid;
