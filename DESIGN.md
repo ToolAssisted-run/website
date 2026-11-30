@@ -515,14 +515,17 @@ so the dice are the reader's: the pool is written as shard files of
 ready-made cards (`assets/picks/<n>.json`, at most 72 cards each, dealt round
 the pool so each mixes all of it, fetched under a stamp of their content
 because the pool moves with the archive and not with the site's commit), and
-the browser fetches one shard at random and shows 36 of its cards at random,
-three rows of twelve that scroll sideways like the other shelves (the
-one-row shelves hold 30 each).
-The page itself ships 36 cards of the pool inside `noscript`: a reader
+the browser fetches one shard at random and deals 24 of its cards at random.
+Unlike the other shelves (one row of 30, scrolled sideways), Random picks is
+a fixed grid four across (two on a phone), six rows dealt at a time: a Load
+More button under it deals six rows more on demand, from the rest of that
+shard and then from the other shards in random order, so no card comes twice,
+and it goes once the pool is spent.
+The page itself ships 24 cards of the pool inside `noscript`: a reader
 without scripting sees them as they are, and with scripting they are laid out
 at once with their thumbnails held back (the blurred placeholder shows) until
-the shard replaces them, so a visit downloads only the 36 thumbnails it
-shows. The held thumbnails load only when the shard does not arrive
+the shard replaces them, so a visit downloads only the thumbnails it shows.
+The held thumbnails load only when no shard arrives
 (`views/home.py`, `assets/page-home.js`).
 
 **The site looks like what it archives**, not like a generic product page.

@@ -314,6 +314,34 @@ a.stat .starglyph {
   color: #ef4444;
 }
 
+/* ---- Random picks: a grid four across, not a shelf ----
+   It keeps .hrow for the cards' look, but stands outside .hwrap, so it
+   neither scrolls nor drags; six rows are dealt at a time and the button
+   under it deals six more (page-home.js). Two across on a phone, where four
+   would leave each card too narrow to read. */
+.hrow.picks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: visible;
+  cursor: auto;
+}
+
+@media (max-width: 720px) {
+  .hrow.picks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.picksmore {
+  display: block;
+  margin: 22px auto 0;
+}
+
+/* .btn states a display, which outranks the hidden attribute's own */
+.picksmore[hidden] {
+  display: none;
+}
+
 /* ---- cards: the picture three times the height of the words ----
    The system and the state go onto the picture; under it, two lines: the
    title with its stars (and views), then category · author with the frame

@@ -32,8 +32,8 @@ def viewed_selection(all_runs, slots=12):
                   reverse=True)[:slots]
 
 SHELF_SLOTS = 30     # cards on each one-row shelf: plenty to scroll through
-PICKS_SHOWN = 36     # cards on Random picks: three rows of twelve
-PICKS_SHARD = 72     # cards in one shard file the browser draws them from
+PICKS_SHOWN = 24     # cards Random picks deals at a time: six rows of four
+PICKS_SHARD = 72     # cards in one shard file the browser draws them from: three deals
 
 def random_selection(all_runs, shown):
     """The pool for the runs the other shelves never reach.
@@ -42,7 +42,7 @@ def random_selection(all_runs, shown):
     a run nobody has starred or opened yet has nowhere to appear once it
     falls off Freshly archived. This shelf is where it gets its chance: the
     pool is every run with no stars and no visits, and only while fewer than
-    two shelves' worth of those remain does it take in the rest as well,
+    a shard's worth of those remain does it take in the rest as well,
     quiet ones first. Imported runs are never in it: the shelf shows what
     members brought here, not the seeded corpus. Nor is anything but the
     best run of its category, the one its board puts first: an obsoleted
@@ -54,7 +54,8 @@ def random_selection(all_runs, shown):
     to give the same bytes for the same archive (every suite leans on that,
     and a shelf that reshuffled on every push would churn the page for
     nothing), so the dice are the reader's: the browser picks one shard of
-    the pool at random and keeps a random few of it (assets/page-home.js).
+    the pool at random and deals a random few of it, and more on demand
+    (assets/page-home.js).
     """
     seen = {r['id'] for r in shown}
     best = category_leaders()
@@ -65,7 +66,7 @@ def random_selection(all_runs, shown):
     loud = [r for r in left if nlikes(r) or nvisits(r)]
     def scramble(rs):
         return sorted(rs, key=lambda r: hashlib.sha1(r['id'].encode()).hexdigest())
-    if len(quiet) >= 2 * PICKS_SHOWN:
+    if len(quiet) >= PICKS_SHARD:
         return scramble(quiet)
     return scramble(quiet) + scramble(loud)
 

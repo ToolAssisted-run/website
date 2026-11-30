@@ -1,6 +1,7 @@
-// toolAssisted.run — the landing page: the drag-to-scroll shelves and
-// the Bluesky feed in the News & Events column. Moved out of app.js:
-// these ids (.hwrap, #bskyfeed) exist only on the home page.
+// toolAssisted.run — the landing page: the drag-to-scroll shelves, the
+// Random picks grid and the Bluesky feed in the News & Events column. Moved
+// out of app.js: these ids (.hwrap, .picksmore, #bskyfeed) exist only on the
+// home page.
 import { escapeHtml, rel } from './app.js';
 
 // ---- Random picks: the reader rolls the dice ----
@@ -9,9 +10,12 @@ import { escapeHtml, rel } from './app.js';
 // ready-made cards (views/home.py). The shipped cards come inside noscript,
 // so with scripting on they are text and nothing of theirs downloads: they
 // are laid out here at once with their thumbnails held back (the blurred
-// placeholder shows), so the arrows measure the row that is shown. One shard,
-// chosen at random, then replaces them with a random data-shuffle of its
-// cards. Only if the shard does not arrive do the held thumbnails load.
+// placeholder shows), so the grid does not jump. One shard, chosen at random,
+// then replaces them with a random data-shuffle of its cards (six rows of
+// four), and the Load More button under the grid deals as many again: from
+// the rest of that shard, then from the other shards in random order. The
+// shards split the pool, so no card comes twice. Only if no shard arrives do
+// the held thumbnails load.
 function shuffled(items) {
   var list = items.slice();
   for (var i = list.length - 1; i > 0; i--) {
@@ -29,14 +33,6 @@ function cardsOf(html) {
   return Array.prototype.slice.call(box.content.children);
 }
 
-function dealPicks(row, cards) {
-  var keep = parseInt(row.dataset.shuffle, 10) || cards.length;
-  while (row.firstChild) row.removeChild(row.firstChild);
-  shuffled(cards).forEach(function (card, idx) {
-    if (idx < keep) row.appendChild(card);
-  });
-}
-
 function holdThumbs(cards) {
   cards.forEach(function (card) {
     card.querySelectorAll('img[src]').forEach(function (img) {
@@ -47,48 +43,90 @@ function holdThumbs(cards) {
   });
 }
 
-function releaseThumbs(row) {
-  row.querySelectorAll('img[data-held-src]').forEach(function (img) {
+function releaseThumbs(grid) {
+  grid.querySelectorAll('img[data-held-src]').forEach(function (img) {
     img.style.visibility = '';
     img.setAttribute('src', img.getAttribute('data-held-src'));
     img.removeAttribute('data-held-src');
   });
 }
 
-document.querySelectorAll('.hrow[data-shuffle]').forEach(function (row) {
-  var fallback = row.querySelector('noscript');
+document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
+  var deal = parseInt(grid.dataset.shuffle, 10) || 24;
+  var more = grid.parentElement.querySelector('.picksmore');
+  var fallback = grid.querySelector('noscript');
   var shipped = fallback ? cardsOf(fallback.textContent) : [];
   holdThumbs(shipped);
-  dealPicks(row, shipped);
-  var shards = parseInt(row.dataset.shards, 10) || 0;
-  if (!shards) {
-    releaseThumbs(row);
+  while (grid.firstChild) grid.removeChild(grid.firstChild);
+  shipped.slice(0, deal).forEach(function (card) {
+    grid.appendChild(card);
+  });
+  var count = parseInt(grid.dataset.shards, 10) || 0;
+  var shards = [];
+  for (var k = 0; k < count; k++) shards.push(k);
+  shards = shuffled(shards);
+  var queue = [];
+
+  // the next shard's cards, shuffled, onto the queue; a shard that does not
+  // arrive ends the fetching, so an offline reader is not sent round them all
+  function fetchShard() {
+    var shard = shards.shift();
+    return fetch(
+      rel +
+        'assets/picks/' +
+        shard +
+        '.json?v=' +
+        encodeURIComponent(grid.dataset.shardStamp || '')
+    )
+      .then(function (resp) {
+        return resp.ok ? resp.json() : null;
+      })
+      .then(function (list) {
+        var cards = Array.isArray(list) ? cardsOf(list.join('')) : [];
+        if (!cards.length) shards = [];
+        queue = queue.concat(shuffled(cards));
+      })
+      .catch(function () {
+        shards = [];
+      });
+  }
+
+  // enough cards queued for one deal, or every shard spent
+  function fill() {
+    if (queue.length >= deal || !shards.length) return Promise.resolve();
+    return fetchShard().then(fill);
+  }
+
+  function paintMore() {
+    if (more) more.hidden = !queue.length && !shards.length;
+  }
+
+  if (!shards.length) {
+    releaseThumbs(grid);
     return;
   }
-  var shard = Math.floor(Math.random() * shards);
-  fetch(
-    rel +
-      'assets/picks/' +
-      shard +
-      '.json?v=' +
-      encodeURIComponent(row.dataset.shardStamp || '')
-  )
-    .then(function (resp) {
-      return resp.ok ? resp.json() : null;
-    })
-    .then(function (list) {
-      var cards = Array.isArray(list) ? cardsOf(list.join('')) : [];
-      if (!cards.length) {
-        releaseThumbs(row);
-        return;
-      }
-      dealPicks(row, cards);
-      row.scrollLeft = 0;
-      row.dispatchEvent(new Event('scroll'));
-    })
-    .catch(function () {
-      releaseThumbs(row);
+  fill().then(function () {
+    if (!queue.length) {
+      releaseThumbs(grid);
+    } else {
+      while (grid.firstChild) grid.removeChild(grid.firstChild);
+      queue.splice(0, deal).forEach(function (card) {
+        grid.appendChild(card);
+      });
+    }
+    paintMore();
+  });
+  if (!more) return;
+  more.addEventListener('click', function () {
+    more.disabled = true;
+    fill().then(function () {
+      queue.splice(0, deal).forEach(function (card) {
+        grid.appendChild(card);
+      });
+      more.disabled = false;
+      paintMore();
     });
+  });
 });
 
 // ---- shelves: one row, dragged sideways (home page) ----
