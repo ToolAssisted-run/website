@@ -33,8 +33,8 @@ if (params.get('tool')) toolf.value = params.get('tool');
 var curPage = parseInt(params.get('p') || '1', 10);
 if (isNaN(curPage) || curPage < 1) curPage = 1;
 
-var SIZES = [10, 20, 30, 40, 50];
-var pageSize = 10;
+var SIZES = [50, 100, 250, 500];  // as TABLE_PAGE_SIZES in app.js
+var pageSize = 100;
 try {
   var savedSize = parseInt(localStorage.getItem('tar-pagesize-browse'), 10);
   if (SIZES.indexOf(savedSize) >= 0) pageSize = savedSize;

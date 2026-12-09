@@ -1341,7 +1341,12 @@ archivist, module responsibilities). What matters designwise:
   game and run counts for systems and groups), lazy-loaded on demand by the client
   runtime for an instant, keyboard-navigable navbar dropdown, and presented in full
   with match-strength relevance ranking, per-category pagination, and tabbed filtering
-  on `/search/`. Run arrival dates come from
+  on `/search/`. **Pages are long**: every paged list (tables, the browse
+  and search results, the game and system card grids) holds all its items
+  already and paging only hides the rest, so a page shows plenty: 100 rows
+  (50, 100, 250 or 500 to choose from) and 96 cards (48, 96, 192 or 384,
+  plus All where a grid offers it), the reader's choice remembered per list
+  in the browser. Run arrival dates come from
   git history (`fetch-depth: 0` in CI), falling back to
   `importedAt`/`submitted`.
 - **The pipeline**: the archivist is the publisher. The moment a write

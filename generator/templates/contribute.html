@@ -7,9 +7,9 @@
 <div id="{{ scroll }}-pag" class="pag-wrap"></div>
 <script>
 (function(){
-  var SIZES = [10, 20, 30, 40, 50];
+  var SIZES = [50, 100, 250, 500];  // as TABLE_PAGE_SIZES in app.js
   var storageKey = 'tar-pagesize-contrib-{{ key }}';
-  var pageSize = 10, curPage = 1;
+  var pageSize = 100, curPage = 1;
   try {
     var s = parseInt(localStorage.getItem(storageKey), 10);
     if (SIZES.indexOf(s) >= 0) pageSize = s;

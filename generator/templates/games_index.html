@@ -51,14 +51,14 @@ those no group has claimed yet are gathered under Uncategorized.</p></div>
 <script>
 (function(){
   var sortMode = 'stars', view = 'systems';
-  var TABLE_SIZES = [10, 20, 30, 40, 50];
+  var TABLE_SIZES = [50, 100, 250, 500];  // as TABLE_PAGE_SIZES in app.js
   // 0 is "All": the systems are few enough to read on one page (#118), so
   // that is where their view starts; the other views offer it
-  var GRID_SIZES = [12, 24, 36, 48, 0];
+  var GRID_SIZES = [48, 96, 192, 384, 0];
   var pagState = {
-    groups: { p: 1, size: 12, sizes: GRID_SIZES, key: 'tar-pagesize-games-groups', label: 'group' },
+    groups: { p: 1, size: 96, sizes: GRID_SIZES, key: 'tar-pagesize-games-groups', label: 'group' },
     systems: { p: 1, size: 0, sizes: GRID_SIZES, key: 'tar-pagesize-games-systems', label: 'system' },
-    list: { p: 1, size: 10, sizes: TABLE_SIZES, key: 'tar-pagesize-games-list', label: 'game' }
+    list: { p: 1, size: 100, sizes: TABLE_SIZES, key: 'tar-pagesize-games-list', label: 'game' }
   };
   ['groups', 'systems', 'list'].forEach(function(k){
     var st = pagState[k];

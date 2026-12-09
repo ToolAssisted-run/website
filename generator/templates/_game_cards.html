@@ -97,8 +97,8 @@ document.addEventListener('DOMContentLoaded', function(){
     grid.parentNode.insertBefore(pagBox, grid.nextSibling);
   }
 
-  var SIZES = [12, 24, 36, 48];
-  var pageSize = 12, curPage = 1;
+  var SIZES = [48, 96, 192, 384];  // as GRID_PAGE_SIZES in app.js
+  var pageSize = 96, curPage = 1;
   try {
     var s = parseInt(localStorage.getItem('tar-pagesize-library'), 10);
     if (SIZES.indexOf(s) >= 0) pageSize = s;

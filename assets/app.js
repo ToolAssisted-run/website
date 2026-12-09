@@ -1379,8 +1379,13 @@ export function armSortableTable(table) {
 
 // ---- client-side pagination helper ----
 // Reusable pagination helper for tables, lists, and element grids.
+// Every item is in the page already and pagination only hides the rest, so
+// a page holds plenty: a phone renders a few hundred rows without effort,
+// and card thumbnails load lazily as they come into view.
+export var TABLE_PAGE_SIZES = [50, 100, 250, 500]; // rows; default 100
+export var GRID_PAGE_SIZES = [48, 96, 192, 384]; // cards; default 96
 // Manages:
-// - pageSize options: [10, 20, 30, 40, 50], default 10
+// - pageSize options: TABLE_PAGE_SIZES unless given, default 100
 // - remembering pageSize per listKey in localStorage ('tar-pagesize-' + listKey)
 // - current page navigation (prev, next, direct page, total pages)
 // - rendering the .pag-bar UI with accessible controls
@@ -1388,8 +1393,8 @@ export function armSortableTable(table) {
 export function createPaginator(opts) {
   var listKey = opts.key || 'default';
   var storageKey = 'tar-pagesize-' + listKey;
-  var sizes = opts.sizes || [10, 20, 30, 40, 50];
-  var defaultSize = opts.defaultSize || 10;
+  var sizes = opts.sizes || TABLE_PAGE_SIZES;
+  var defaultSize = opts.defaultSize || 100;
   var pageSize = defaultSize;
   try {
     var saved = parseInt(localStorage.getItem(storageKey), 10);
@@ -1429,7 +1434,9 @@ export function createPaginator(opts) {
         ' of ' +
         totalItems +
         ' ' +
-        (totalItems === 1 ? itemLabel : itemLabel + 's')
+        (totalItems === 1
+          ? itemLabel
+          : itemLabel.replace(/([^aeiou])y$/, '$1ie') + 's')
     );
     bar.appendChild(info);
 

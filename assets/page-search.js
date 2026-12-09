@@ -5,6 +5,8 @@ import {
   rel,
   versionQuery,
   createPaginator,
+  GRID_PAGE_SIZES,
+  TABLE_PAGE_SIZES,
   scoreString,
 } from './app.js';
 
@@ -422,8 +424,8 @@ function initSearchPage() {
   var pagSystems = createPaginator({
     key: 'search-systems',
     container: pagBoxSystems,
-    sizes: [12, 24, 36, 48],
-    defaultSize: 12,
+    sizes: GRID_PAGE_SIZES,
+    defaultSize: 96,
     itemLabel: 'system',
     onChange: function (p, s) {
       renderSystems(p, s);
@@ -433,8 +435,8 @@ function initSearchPage() {
   var pagGroups = createPaginator({
     key: 'search-groups',
     container: pagBoxGroups,
-    sizes: [12, 24, 36, 48],
-    defaultSize: 12,
+    sizes: GRID_PAGE_SIZES,
+    defaultSize: 96,
     itemLabel: 'game group',
     onChange: function (p, s) {
       renderGroups(p, s);
@@ -444,8 +446,8 @@ function initSearchPage() {
   var pagGames = createPaginator({
     key: 'search-games',
     container: pagBoxGames,
-    sizes: [12, 24, 36, 48],
-    defaultSize: 12,
+    sizes: GRID_PAGE_SIZES,
+    defaultSize: 96,
     itemLabel: 'game',
     onChange: function (p, s) {
       renderGames(p, s);
@@ -455,8 +457,8 @@ function initSearchPage() {
   var pagAuthors = createPaginator({
     key: 'search-authors',
     container: pagBoxAuthors,
-    sizes: [12, 24, 36, 48],
-    defaultSize: 12,
+    sizes: GRID_PAGE_SIZES,
+    defaultSize: 96,
     itemLabel: 'author',
     onChange: function (p, s) {
       renderAuthors(p, s);
@@ -466,8 +468,8 @@ function initSearchPage() {
   var pagRuns = createPaginator({
     key: 'search-runs',
     container: pagBoxRuns,
-    sizes: [10, 20, 30, 40, 50],
-    defaultSize: 10,
+    sizes: TABLE_PAGE_SIZES,
+    defaultSize: 100,
     itemLabel: 'run',
     onChange: function (p, s) {
       renderRuns(p, s);
