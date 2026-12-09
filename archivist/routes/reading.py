@@ -139,7 +139,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
                         # the run's time
                         'igt': parsed.get('igt') if parsed.get('ok') else None,
                         # what the movie says it was made with: offered beside
-                        # the tool and the files, filled only when asked
+                        # the tool and the files (a Chimera project's fills
+                        # them by itself while they are empty)
                         'made': parsed.get('made') if parsed.get('ok') else None,
                         'error': None if parsed.get('ok') else parsed.get('error')})
         resp.headers['Cache-Control'] = 'no-store'

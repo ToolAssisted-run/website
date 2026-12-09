@@ -143,18 +143,20 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   <p class="rules fullw" id="s-movienote" hidden></p>
   </div>
   <label id="s-emulabel">Tool used to produce the movie: name it precisely (emulator, emulator + core, game-specific tool, or other) with its version</label>
+  {# the question's controls share its first row: the presets, Manage presets
+     (curators) and From movie; the chips, then the tool's own field, below #}
   <div class="emu-assist" id="s-emu-assist">
     <div class="emu-assist-row">
       <select id="s-emu-preset" class="emu-preset-select" aria-label="Select emulator preset">
         <option value="">Choose an emulator preset…</option>
       </select>
-      <div class="emu-chips" id="s-emu-versions" hidden></div>
       <a href="../expert/" id="s-emu-manage" class="emu-manage-link" target="_blank" title="Curate presets and quick chips for this system" hidden>⚙ Manage presets</a>
+      <button type="button" class="btn quiet" id="s-emu-from" disabled>From movie</button>
     </div>
+    <div class="emu-chips" id="s-emu-versions" hidden></div>
     <div class="emu-chips emu-quick-chips" id="s-emu-quick" hidden></div>
   </div>
-  <div class="toolrow"><input name="emulator" id="s-emulator" placeholder="e.g. BizHawk 2.11 (QuickerNES core), libTAS 1.4.6, jaffarPlus 3.2">
-  <button type="button" class="btn quiet" id="s-emu-from" disabled>From movie</button></div>
+  <input name="emulator" id="s-emulator" placeholder="e.g. BizHawk 2.11 (QuickerNES core), libTAS 1.4.6, jaffarPlus 3.2">
   <hr class="formrule">
   <label>Files the movie was made against (optional: ROMs, disc images, executables,
   sources; as many as it takes)<br>Pick each file and its name and SHA1 are computed

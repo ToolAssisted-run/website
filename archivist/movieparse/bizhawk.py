@@ -60,7 +60,8 @@ def _chimera_made(doc, lower, core_name):
     A project names Chimera's own version, the core and its version, and each
     file it was made against with its SHA1: exactly what a submitter states
     under reproduction information, and until now retyped by hand (#102).
-    The form fills them when asked and never unasked. Everything here comes
+    The form fills them by itself while they are empty, and From movie fills
+    them again on demand. Everything here comes
     from the uploader's file, so it is bounded and shaped before it leaves.
     """
     def text(value, cap):

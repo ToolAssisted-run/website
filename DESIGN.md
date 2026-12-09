@@ -445,6 +445,9 @@ version text input when no presets are configured for the system, plus a `+ Vers
 chip to input a custom version when presets exist), and predefined core chips
 with a `+ Core…` option for multi-core emulators. A direct
 `⚙ Manage presets` link routes curators directly to `/systems/<system>/#sys-emu-curate`.
+The question's controls share its first row: the preset selector, then
+`⚙ Manage presets` (curators only) and **From movie**; the version and core
+chips, the Quick chips and the text input follow below it.
 The single text input remains the canonical source of truth submitted and
 stored; authors can type any unlisted tool, custom version, or core freely, and
 historical records (including non-standard strings, hyphens, and stacks like
@@ -455,7 +458,8 @@ categories directly from `emulators.json`.
 **The stated time is the record** (fully decoupled from the movie): whenever
 the category ranks by time, the submitter states the run's time through the
 segmented h/m/s/ms picker (a format mistake is impossible; stored as
-`duration` seconds). The field is never filled in for them; an **Import from…**
+`duration` seconds). The field is filled in for them only by a Chimera
+project (below), and only while it is empty; an **Import from…**
 selector beside it lists the sources the form has actually checked, each with
 its value: the movie file (when it parsed to a time) and the video encode
 (when the platform states its length; the archivist asks YouTube, Niconico,
@@ -482,9 +486,20 @@ one that counts from the start; `IGT_BASIS_SETTINGS` holds the settings this
 is true of. **Importing is a copy/paste,
 never a commitment**: it only writes the value into the field, which stays
 hand-editable like any typed value. Every import control sits on the same
-line as the field it fills, and its sources track the form live: removing
+line as the field it fills (the tool's on its question's first row, beside
+the presets), and its sources track the form live: removing
 the movie file takes its option out of the selector and disables the
-From movie buttons. `run_seconds` prefers the stated
+From movie buttons. **A Chimera project fills in by itself everything it
+says**, so none of those buttons needs pressing for it: the tool, the files,
+the run's time, and a metric that names what the movie measures (one whose
+key, label or unit says frames, steps or ticks takes the frame count; a time
+metric named for the in-game time, or IGT, takes the game's own timer; any
+other metric, a score or an RTA, is never guessed at). A field is filled only
+while it is empty or still holds what the previous project put there, so
+nothing typed is ever overwritten, and a project picked in place of another
+takes back the values the first one wrote and the author left alone; the
+movie note lists what was filled. Other formats, and the archived movie in an
+edit, keep to the buttons. `run_seconds` prefers the stated
 `duration` and falls back to frames/fps for older runs that never stated
 one; a time-less category stores no duration at all (§5).
 
@@ -1564,12 +1579,14 @@ archivist, module responsibilities). What matters designwise:
   the movie was made against, supplementary uploads; a movie that says what
   it was made with (a Chimera project names its own version, the core and
   its version, and every file with its SHA1; the inspection answers it as
-  `made`) arms a **From movie** button beside the tool and one beside the
-  files, which fill them when pressed and never before: a file already
-  listed is left alone, one named without its SHA1 gains it; 4 scoring: the
-  category's metric values, and the time, stated by the author, never
-  filled in for them (Import from movie fills it on demand when the movie
-  parsed); 5 submission notes: disclosures, notes, Preview;
+  `made`) arms a **From movie** button for the tool (on the tool
+  question's first row) and one beside the files: a file already
+  listed is left alone, one named without its SHA1 gains it; a Chimera
+  project fills both by itself while they are empty (see **The stated time is the record**);
+  4 scoring: the category's metric values, and the time, stated by the
+  author (Import from movie fills it on demand when the movie parsed; a
+  Chimera project fills it and the metrics that name what it measures by
+  itself while they are empty); 5 submission notes: disclosures, notes, Preview;
   6 agreement and Submit, which appears once the notes have text, or once
   Preview was pressed for a run with none. An unfolded panel stays open, a
   folded one says what it waits for. A save or a submission is reported in

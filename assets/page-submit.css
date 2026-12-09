@@ -243,23 +243,6 @@
   flex: none;
 }
 
-/* the tool's name with its own From movie beside it */
-.toolrow {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-
-.toolrow > input {
-  flex: 1;
-  min-width: 0;
-}
-
-.toolrow .btn {
-  flex: none;
-  margin-top: 0;
-}
-
 .actform select.impsel,
 .impsel {
   appearance: auto;
@@ -552,11 +535,24 @@
   gap: 6px;
 }
 
+/* the question's first row: the presets, then Manage presets and From
+   movie; on a phone the two wrap below the presets */
 .emu-assist-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 8px 12px;
   flex-wrap: wrap;
+}
+
+.emu-assist-row .emu-preset-select {
+  flex: 1 1 16rem;
+  width: auto;
+  min-width: 0;
+}
+
+.emu-assist-row .btn {
+  flex: none;
+  margin-top: 0;
 }
 
 .emu-preset-select {

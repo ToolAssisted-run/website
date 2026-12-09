@@ -993,6 +993,25 @@ function initFileRows(box) {
       if (wrote) list.dispatchEvent(new Event('input', { bubbles: true }));
       return wrote;
     },
+    // the rows that say something, as {name, sha1}, in order
+    entries: function () {
+      var out = [];
+      list.querySelectorAll('.filerow').forEach(function (row) {
+        var name = row.querySelector('input[name=file_name]').value.trim();
+        var sha1 = row
+          .querySelector('input[name=file_sha1]')
+          .value.trim()
+          .toLowerCase();
+        if (name || sha1) out.push({ name: name, sha1: sha1 });
+      });
+      return out;
+    },
+    // back to one empty row
+    clear: function () {
+      list.innerHTML = '';
+      addRow();
+      list.dispatchEvent(new Event('input', { bubbles: true }));
+    },
   };
 }
 document.querySelectorAll('.filerows').forEach(function (box) {

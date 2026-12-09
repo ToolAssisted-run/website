@@ -731,6 +731,11 @@ if (submitForm) {
                 : '';
             compose();
           };
+          hiddenField.blank = function () {
+            return !segs.some(function (seg) {
+              return seg.value.trim() !== '';
+            });
+          };
           // a time metric can take the game's own timer, when the movie
           // carries one (a game core's, through Chimera's GameTimeMs);
           // never automatic
@@ -763,6 +768,9 @@ if (submitForm) {
           hiddenField.fill = function (v) {
             numberInput.value = v;
             hiddenField.value = String(secsOf(numberInput.value));
+          };
+          hiddenField.blank = function () {
+            return numberInput.value.trim() === '';
           };
           // a numeric metric can take the movie's frame or step count (for
           // categories that rank by frames, steps, ticks); never automatic
@@ -802,6 +810,7 @@ if (submitForm) {
     movieInput.addEventListener('change', function () {
       var file = movieInput.files && movieInput.files[0];
       movieInfo = null;
+      autoFrom = null;
       if (!file) {
         movieNote.hidden = true;
         setMovieMark('', '');
@@ -832,6 +841,7 @@ if (submitForm) {
             setMovieMark('bad', movieInfo.error);
           } else {
             movieInfo = j;
+            autoFrom = j.parsed && j.format === 'chimeraproject' ? j : null;
             // an unreadable or unknown file is a warning, never a stop: the
             // archive keeps the file as it is and the author states the values
             if (j.parsed) {
@@ -868,6 +878,13 @@ if (submitForm) {
             }
           }
           paintKind();
+          var filled = autoFill();
+          if (filled.length) {
+            movieNote.textContent +=
+              '. Filled in from the project: ' + filled.join(', ') + '.';
+            // what was filled belongs in the draft like anything typed
+            submitForm.dispatchEvent(new Event('change'));
+          }
           paintPanels();
         })
         .catch(function () {
@@ -2293,7 +2310,8 @@ if (submitForm) {
     }
     // A movie may say what it was made with (a Chimera project names its
     // own version, the core and its version, and each file with its SHA1).
-    // Offered beside the fields it answers, and filled only when pressed.
+    // Offered beside the fields it answers; a Chimera project also fills
+    // them by itself (autoFill, below).
     function madeOf() {
       return movieInfo && movieInfo.parsed && movieInfo.made
         ? movieInfo.made
@@ -2314,15 +2332,16 @@ if (submitForm) {
       var made = madeOf();
       return (made && made.files) || [];
     }
+    function fillTool(tool) {
+      emuInput.value = tool;
+      emuInput.dispatchEvent(new Event('input', { bubbles: true }));
+      emuInput.dispatchEvent(new Event('change', { bubbles: true }));
+    }
     var toolFromBtn = document.getElementById('s-emu-from');
     if (toolFromBtn)
       toolFromBtn.addEventListener('click', function () {
         var tool = madeTool();
-        var toolInput = document.getElementById('s-emulator');
-        if (!tool || !toolInput) return;
-        toolInput.value = tool;
-        toolInput.dispatchEvent(new Event('input', { bubbles: true }));
-        toolInput.dispatchEvent(new Event('change', { bubbles: true }));
+        if (tool && emuInput) fillTool(tool);
       });
     var filesFromBtn = submitForm.querySelector('.filefrom');
     if (filesFromBtn)
@@ -2331,23 +2350,101 @@ if (submitForm) {
         if (rows && rows.fill) rows.fill(madeFiles());
       });
     var encTimeWarn = document.getElementById('s-enc-timewarn');
+    // fill the time from one of the sources the selector lists
+    function importTime(srcKey) {
+      var sec = importSources()[srcKey];
+      if (!sec) {
+        timeImportSel.value = '';
+        return;
+      }
+      if (encTimeWarn) {
+        encTimeWarn.hidden = srcKey !== 'encode';
+      }
+      timeImportSel.value = srcKey;
+      setTime(sec);
+      composeTime();
+    }
     if (timeImportSel)
       timeImportSel.addEventListener('change', function () {
         var srcKey = timeImportSel.value;
         if (!srcKey || srcKey === 'manual') return;
-        var sec = importSources()[srcKey];
-        if (!sec) {
-          timeImportSel.value = '';
-          return;
-        }
-        if (encTimeWarn) {
-          encTimeWarn.hidden = srcKey !== 'encode';
-        }
-        timeImportSel.value = srcKey;
-        setTime(sec);
-        composeTime();
+        importTime(srcKey);
         paintPanels();
       });
+    // A Chimera project picked here fills in by itself everything it says,
+    // so none of the From movie buttons needs pressing: the tool, the files,
+    // the run's time, and a metric that names what the movie measures (one
+    // that counts frames, steps or ticks takes its frame count; a time
+    // metric named for the in-game time takes the game's own timer). A
+    // field is filled only while it is empty or still holds what the
+    // previous project put there, so nothing typed is ever overwritten, and
+    // every value stays the author's to change. Other formats, and an edit's
+    // archived movie, keep to the buttons. Answers what it filled, to say.
+    var autoFrom = null; // the project read in this form, while it is the movie
+    var autoFilled = {}; // what it wrote: tool, files, time, metric_<key>
+    function autoFill() {
+      var said = [];
+      if (!autoFrom || movieInfo !== autoFrom) return said;
+      var tool = madeTool();
+      var toolNow = emuInput ? emuInput.value.trim() : null;
+      if (
+        tool &&
+        toolNow !== null &&
+        (!toolNow || toolNow === autoFilled.tool)
+      ) {
+        if (toolNow !== tool) fillTool(tool);
+        autoFilled.tool = tool;
+        said.push('the tool');
+      }
+      var rows = fileRowsOf.submitform;
+      if (rows && rows.entries) {
+        var made = madeFiles();
+        var rowsNow = JSON.stringify(rows.entries());
+        if (rowsNow === '[]' || rowsNow === autoFilled.files) {
+          if (rowsNow !== '[]') rows.clear(); // the previous project's
+          if (made.length) rows.fill(made);
+          autoFilled.files = JSON.stringify(rows.entries());
+          if (made.length)
+            said.push(made.length === 1 ? 'the file' : made.length + ' files');
+        }
+      }
+      if (
+        timeImportSel &&
+        autoFrom.seconds &&
+        timeStatedNeeded() &&
+        (!timeField.value || timeField.value === autoFilled.time)
+      ) {
+        importTime('movie');
+        autoFilled.time = timeField.value;
+        said.push('the time');
+      }
+      statedDefs().forEach(function (m) {
+        var field = submitForm.querySelector(
+          'input[name="metric_' + m.key + '"]'
+        );
+        if (!field || !field.fill || !field.blank) return;
+        var names = (
+          m.key +
+          ' ' +
+          (m.label || '') +
+          ' ' +
+          (m.unit || '')
+        ).toLowerCase();
+        var v = null;
+        if (m.type === 'time') {
+          if (autoFrom.igt != null && /\bigt\b|\bin-?game\b/.test(names))
+            v = autoFrom.igt;
+        } else if (autoFrom.frames && /\b(frames?|steps?|ticks?)\b/.test(names))
+          v = autoFrom.frames;
+        var k = 'metric_' + m.key;
+        if (v === null || !(field.blank() || field.value === autoFilled[k]))
+          return;
+        field.fill(v);
+        autoFilled[k] = field.value;
+        said.push(m.label || m.key);
+      });
+      return said;
+    }
     function paintKind() {
       // In edit mode authors and covering experts may replace the movie. Existing
       // reproductions remain historical but become obsolete because they synced
@@ -2499,6 +2596,7 @@ if (submitForm) {
       curMetrics = (picked && picked.metrics) || null;
       buildMetricFields();
       paintKind();
+      autoFill(); // a project already read fills the new category's fields
     }
     goalSelect.addEventListener('change', paintCategory);
 
