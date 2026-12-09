@@ -55,6 +55,8 @@ function releaseThumbs(grid) {
 // deals the grid makes by itself as the reader scrolls, before the button
 // takes over
 var PICKS_AUTO = 2;
+// rows one press of Load More deals, at the grid's current width
+var PICKS_CLICK_ROWS = 20;
 
 document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
   var deal = parseInt(grid.dataset.shuffle, 10) || 24;
@@ -96,10 +98,12 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
       });
   }
 
-  // enough cards queued for one deal, or every shard spent
-  function fill() {
-    if (queue.length >= deal || !shards.length) return Promise.resolve();
-    return fetchShard().then(fill);
+  // n cards queued, or every shard spent
+  function fill(n) {
+    if (queue.length >= n || !shards.length) return Promise.resolve();
+    return fetchShard().then(function () {
+      return fill(n);
+    });
   }
 
   function paintMore() {
@@ -110,7 +114,7 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
     releaseThumbs(grid);
     return;
   }
-  fill().then(function () {
+  fill(deal).then(function () {
     if (!queue.length) {
       releaseThumbs(grid);
     } else {
@@ -124,13 +128,14 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
   if (!more) return;
   var label = more.textContent;
   var busy = false;
-  function dealMore() {
+  // n cards more onto the grid
+  function dealMore(n) {
     if (busy || more.hidden) return;
     busy = true;
     more.disabled = true;
     more.textContent = 'Loading\u2026';
-    fill().then(function () {
-      queue.splice(0, deal).forEach(function (card) {
+    fill(n).then(function () {
+      queue.splice(0, n).forEach(function (card) {
         grid.appendChild(card);
       });
       busy = false;
@@ -139,7 +144,14 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
       paintMore();
     });
   }
-  more.addEventListener('click', dealMore);
+  // a press deals PICKS_CLICK_ROWS rows: as many cards as the grid is
+  // columns wide (four, or two on a phone) for each
+  more.addEventListener('click', function () {
+    var cols =
+      getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean)
+        .length || 4;
+    dealMore(PICKS_CLICK_ROWS * cols);
+  });
 
   // The first PICKS_AUTO deals come by themselves as the reader scrolls to
   // the end of the grid; after that only the button deals. Capped, so the
@@ -173,7 +185,7 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
     if (!inView || !scrolled || busy || more.hidden) return;
     autoLeft--;
     scrolled = false;
-    dealMore();
+    dealMore(deal);
   }
   watch.observe(more);
   window.addEventListener('scroll', onScroll, { passive: true });
