@@ -3570,6 +3570,29 @@ if (submitForm) {
         });
     }
     if (!restored && !presetGame && !editRunId) fillGoals([]);
+    // a new run was completed today unless its author says otherwise (a
+    // restored draft keeps its own date). Today is the reader's, not the
+    // build's: the calendar's latest day, written when the site was built,
+    // moves up to it too (the archivist takes any day that has begun
+    // somewhere on Earth)
+    if (!editRunId) {
+      var now = new Date();
+      var today =
+        now.getFullYear() +
+        '-' +
+        String(now.getMonth() + 1).padStart(2, '0') +
+        '-' +
+        String(now.getDate()).padStart(2, '0');
+      var completedInp = document.getElementById('s-completed');
+      if (completedInp && !completedInp.value) {
+        if (completedInp.fill) completedInp.fill(today);
+        else completedInp.value = today;
+      }
+      var completedCal = document.querySelector(
+        '#s-completed-pick .datepick-native'
+      );
+      if (completedCal && completedCal.max < today) completedCal.max = today;
+    }
     paintPanels();
     if (editRunId)
       setTimeout(function () {

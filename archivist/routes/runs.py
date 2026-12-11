@@ -19,6 +19,14 @@ from records import append_role_event, covers_group, ensure_member, expert_cover
 from forumapi import ensure_game_topic, ensure_topic, move_game_tags, note_in_topic
 
 
+def latest_today():
+    """Today's date where it is latest, UTC+14: a date is in the future only
+    once it is so everywhere. The submit form fills the completion date with
+    the submitter's own today, which east of UTC is tomorrow in UTC for part
+    of the day."""
+    return time.strftime('%Y-%m-%d', time.gmtime(time.time() + 14 * 3600))
+
+
 def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EMPTY, REPRO_FIELDS, SCORING_FIELDS, act_common, attach_movie, auth_precheck, in_category, live_acts, notify_edit, option_in, pace_gate, parse_file_rows, parse_game_property, parse_metric_defs, parse_stated_time, place_subcategory, read_attachments, request_identity, split_notes_header, void_acts_for):
     """Attach the runs endpoints with explicit request dependencies."""
 
@@ -183,7 +191,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             if not re.fullmatch(r'(19[89]\d|20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])',
                                 completed):
                 return None, fail('completed must be a date like 2021-10-26')
-            if completed > time.strftime('%Y-%m-%d', time.gmtime()):
+            if completed > latest_today():
                 return None, fail('completed cannot be in the future')
 
         notes = (submission.get('notes') or '').strip()
@@ -1627,7 +1635,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
                 if not re.fullmatch(r'(19[89]\d|20\d{2})-(0[1-9]|1[0-2])'
                                     r'-(0[1-9]|[12]\d|3[01])', completed_value):
                     return fail('completed must be a date like 2021-10-26')
-                if completed_value > time.strftime('%Y-%m-%d', time.gmtime()):
+                if completed_value > latest_today():
                     return fail('completed cannot be in the future')
             if completed_value != run.get('completed', ''):
                 befores['completed'] = run.get('completed', '')

@@ -1575,7 +1575,9 @@ archivist, module responsibilities). What matters designwise:
   and only the destination and agreement panels remain.
   The submit form is one form in six panels that unfold in sequence as
   the previous one is complete: 1 game, category, subcategory; 2 the run:
-  encode (checked live), authors, completion date; 3 reproduction
+  encode (checked live), authors, completion date (today unless the author
+  changes it, the reader's own today; the archivist refuses a date only once
+  it is in the future everywhere, so against UTC+14); 3 reproduction
   information: the optional movie file, read at once by
   `/api/movie/inspect` with a status mark beside the picker: a spinner
   while it reads, a green check when it parsed, an outlined blue "!" when
