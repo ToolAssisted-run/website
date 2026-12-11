@@ -63,9 +63,14 @@ def _err(fmt, msg):
 # whole stops at 50 MB. An input log is counted line by line, so neither it
 # nor any line of it is ever held whole, and stops at 1 GB: the largest one
 # archived (a 2.6 million frame PlayStation run) is 240 MB and counts in under
-# half a second. A tar is read header by header, and stops at 10,000 entries.
+# half a second. A Chimera project's input log is read line by line too, each
+# line parsed and only running totals kept, and stops at 200 MB: parsing
+# costs more than counting (some 4.4 million frames, a few seconds), and
+# memory stays flat. A tar is read header by header, and stops at 10,000
+# entries.
 UNPACK_WHOLE_MAX = 50 * 1024 * 1024
 UNPACK_COUNTED_MAX = 1024 * 1024 * 1024
+UNPACK_LOG_MAX = 200 * 1024 * 1024
 TAR_ENTRIES_MAX = 10_000
 
 
@@ -125,6 +130,39 @@ def count_lines_starting(stream, prefix, name):
     if head.startswith(prefix):
         count += 1
     return count
+
+
+LINE_MAX = 1024 * 1024   # an input log's line is a frame: some dozens of bytes
+
+
+def zip_lines(archive, name, limit=None):
+    """A zip entry's nonempty lines, decoded, one at a time: the entry is
+    read in pieces, so only the line being read is held, and stops past
+    `limit` bytes (UNPACK_LOG_MAX unless given). A line past LINE_MAX is no
+    line of a log (and one held whole while it grew would be copied with
+    every piece), so it ends the reading as a parse failure."""
+    limit = limit or UNPACK_LOG_MAX
+    if archive.getinfo(name).file_size > limit:
+        raise _too_large(name, limit)
+    total = 0
+    tail = b''
+    with archive.open(name) as entry:
+        while True:
+            piece = entry.read(1 << 16)
+            if not piece:
+                break
+            total += len(piece)
+            if total > limit:
+                raise _too_large(name, limit)
+            parts = re.split(rb'\r\n|\r|\n', tail + piece)
+            tail = parts.pop()
+            if len(tail) > LINE_MAX:
+                raise ValueError(f'a line of "{name}" is longer than {_mb(LINE_MAX)}')
+            for part in parts:
+                if part:
+                    yield part.decode('utf-8', 'replace')
+    if tail:
+        yield tail.decode('utf-8', 'replace')
 
 
 def zip_count_lines(archive, name, prefix):
@@ -340,7 +378,7 @@ IGT_BASIS_SETTINGS = {
 }
 
 
-def _chimera_neutral_axes(rows):
+def _chimera_neutral_axes(counts):
     """The value each analog axis rests at, taken as the one it holds most.
 
     A digital button says plainly whether it is pressed ('.' or a letter);
@@ -348,16 +386,10 @@ def _chimera_neutral_axes(rows):
     than to the movie. The value an axis spends most of the run at is that
     neutral in every real movie; a run that holds one axis off-centre for
     most of its length is the case this cannot see, and it is warned about.
+    `counts` holds, for each axis in order, how many frames hold each value.
     """
-    seen = {}
-    for row in rows:
-        for i, field in enumerate(row):
-            if field is None:
-                continue
-            seen.setdefault(i, {})
-            seen[i][field] = seen[i].get(field, 0) + 1
-    return {i: max(counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
-            for i, counts in seen.items()}
+    return {i: max(seen.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            for i, seen in enumerate(counts) if seen}
 
 
 def _chimera_split(line):
@@ -372,4 +404,4 @@ def _chimera_split(line):
 
 
 
-__all__ = ['_too_large', 'UNPACK_WHOLE_MAX', 'UNPACK_COUNTED_MAX', 'TAR_ENTRIES_MAX', 'UnpackTooLarge', 'zip_read', 'count_lines_starting', 'zip_count_lines', 'tar_files', 'tar_read', 'inflate', 'NTSC_NES', 'NTSC_SNES', 'PAL_SNES', 'NTSC_SAT', 'NTSC_PSX', 'PAL_PSX', 'DOOM_FPS', '_ok', '_err', '_lines', '_value_for', '_has_value', '_bool_for', '_int_for', '_pipe_header_and_frames', 'BIZ_TO_TASV', 'CYCLE_BASED_CORES', 'VALID_CLOCK_RATES', 'BK2_INVALID', 'TASPROJ_INVALID', 'CHIMERA_LAST_INPUT_KEYS', 'VARIABLE_STEP_CORES', 'CONTENT_RATE_CORES', 'IGT_BASIS_SETTINGS', '_chimera_neutral_axes', '_chimera_split', 'gzip', 'io', 'json', 'math', 're', 'struct', 'tarfile', 'zipfile', 'zlib', 'ET']
+__all__ = ['_too_large', 'UNPACK_WHOLE_MAX', 'UNPACK_COUNTED_MAX', 'UNPACK_LOG_MAX', 'TAR_ENTRIES_MAX', 'UnpackTooLarge', 'zip_read', 'zip_lines', 'count_lines_starting', 'zip_count_lines', 'tar_files', 'tar_read', 'inflate', 'NTSC_NES', 'NTSC_SNES', 'PAL_SNES', 'NTSC_SAT', 'NTSC_PSX', 'PAL_PSX', 'DOOM_FPS', '_ok', '_err', '_lines', '_value_for', '_has_value', '_bool_for', '_int_for', '_pipe_header_and_frames', 'BIZ_TO_TASV', 'CYCLE_BASED_CORES', 'VALID_CLOCK_RATES', 'BK2_INVALID', 'TASPROJ_INVALID', 'CHIMERA_LAST_INPUT_KEYS', 'VARIABLE_STEP_CORES', 'CONTENT_RATE_CORES', 'IGT_BASIS_SETTINGS', '_chimera_neutral_axes', '_chimera_split', 'gzip', 'io', 'json', 'math', 're', 'struct', 'tarfile', 'zipfile', 'zlib', 'ET']

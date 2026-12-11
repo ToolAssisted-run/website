@@ -14,10 +14,10 @@
 from .common import *
 
 
-def _chimera_rate(lower, lines, warnings, core_name=''):
+def _chimera_rate(lower, frames, warnings, core_name=''):
     """Choose measured cycle timing before recorded vsync or nominal system timing."""
     cycles, clock = lower.get('cyclecount'), lower.get('clockrate')
-    fps = _chimera_cycle_rate(cycles, clock, len(lines))
+    fps = _chimera_cycle_rate(cycles, clock, frames)
     if fps is None:
         fps = _chimera_vsync_rate(lower)
     content_rate = str(core_name).strip().lower() in CONTENT_RATE_CORES
@@ -84,36 +84,91 @@ def _chimera_made(doc, lower, core_name):
             'coreVersion': text(core.get('version'), 60), 'files': files}
 
 
-def _chimera_last_input(doc, lower, lines, warnings):
+def _chimera_log(lines):
+    """What the parse needs from the input log, in one pass over its frames.
+
+    `lines` may be a stream (a zipped project's input.input is read line by
+    line): only lines starting with `|` are frames, and no frame is kept once
+    read, so memory stays flat however long the log. Answers `frames` (the
+    count), `axes` (how many analog fields the widest frame has),
+    `first_pressed` (whether frame 0 presses anything) and `last` (the last
+    frame anything is pressed in, or None when nothing ever is).
+
+    An axis is pressed away from its rest, the value it holds most
+    (_chimera_neutral_axes), which is known only at the end: so each axis
+    keeps, for every value it takes, how many frames hold it and the last
+    one that does. A run of frames whose axes do not move is added in one
+    go, and a line seen before reuses its split.
+    """
+    frames = 0
+    first = None
+    last_digital = None
+    counts, lasts = [], []
+    split = {}
+    run, run_len = None, 0
+
+    def add_run(axes, n, end):
+        for i, v in enumerate(axes):
+            if i == len(counts):
+                counts.append({})
+                lasts.append({})
+            counts[i][v] = counts[i].get(v, 0) + n
+            lasts[i][v] = end
+
+    for line in lines:
+        if not line.startswith('|'):
+            continue
+        row = split.get(line)
+        if row is None:
+            masks, axes = _chimera_split(line)
+            row = (any(c not in '. ' for mask in masks for c in mask), tuple(axes))
+            if len(split) >= 1 << 16:
+                split.clear()
+            split[line] = row
+        if first is None:
+            first = row
+        if row[0]:
+            last_digital = frames
+        if row[1] != run:
+            if run_len:
+                add_run(run, run_len, frames - 1)
+            run, run_len = row[1], 0
+        run_len += 1
+        frames += 1
+    if run_len:
+        add_run(run, run_len, frames - 1)
+    neutral = _chimera_neutral_axes(counts)
+    last = last_digital
+    for i, seen in enumerate(lasts):
+        for value, at in seen.items():
+            if value != neutral[i] and (last is None or at > last):
+                last = at
+    first_pressed = first is not None and (
+        first[0] or any(v != neutral.get(i) for i, v in enumerate(first[1])))
+    return {'frames': frames, 'axes': len(counts),
+            'first_pressed': first_pressed, 'last': last}
+
+
+def _chimera_last_input(doc, lower, log, warnings):
     """Find the final pressed frame, preferring the project's explicit count."""
-    rows = [_chimera_split(l) for l in lines]
-    axis_count = max((len(a) for _, a in rows), default=0)
-    if axis_count:
+    frames = log['frames']
+    if log['axes']:
         warnings.append('analog axes: their resting value is read off the log, '
                         'not off the core')
-    neutral = _chimera_neutral_axes([a for _, a in rows]) if axis_count else {}
-
-    def pressed(row):
-        """Detect a digital press or an axis away from its inferred rest."""
-        masks, axes = row
-        if any(c not in '. ' for mask in masks for c in mask):
-            return True
-        return any(v != neutral.get(i) for i, v in enumerate(axes))
-
-    last_input = next((i for i in range(len(rows) - 1, -1, -1) if pressed(rows[i])), 0)
+    last_input = log['last'] if log['last'] is not None else 0
     for stated in [lower.get('lastinputframe')] + [doc.get(k) for k in CHIMERA_LAST_INPUT_KEYS]:
         try:
             frame = int(str(stated).strip())
         except (TypeError, ValueError):
             continue
-        if 0 <= frame < len(rows):
+        if 0 <= frame < frames:
             last_input = frame
             break
-    if last_input == 0 and not pressed(rows[0]):
+    if last_input == 0 and not log['first_pressed']:
         warnings.append('nothing is pressed anywhere in this project: the '
                         'length is the input log, not the run')
-        return len(rows)
-    idle = len(rows) - 1 - last_input
+        return frames
+    idle = frames - 1 - last_input
     if idle > 0:
         warnings.append(f'{idle} frame{"s" if idle != 1 else ""} after the last '
                         f'input are not counted as run time')
@@ -246,11 +301,12 @@ def _chimera_game_time(lower, log_frames, settings, warnings):
 
 
 def _chimera_entries(doc):
-    """The input log's frames, one string each, or None for a project with none.
+    """The input log's frames of a project saved as one JSON file, one string
+    each, or None for a project with none.
 
     A project saved since 2026-11-02 is a zip: project.json, and the frames,
-    one `|..|....|` line each, in input.input (read into `inputs.entries` by
-    parse_chimeraproject). One saved from 2026-10-28 is a JSON file holding
+    one `|..|....|` line each, in input.input (streamed by _chimera_zip, never
+    held whole). One saved from 2026-10-28 is a JSON file holding
     them as `inputs`: `columns`, the log key's groups, and `entries`, one
     string a frame. One saved before holds `input`, the movie's whole text
     block as one string. Chimera opens only the zip, but runs already archived
@@ -269,34 +325,32 @@ def _chimera_entries(doc):
 
 
 def _chimera_zip(data, fmt):
-    """A project saved since 2026-11-02: its project.json, with the lines of
-    input.input as `inputs.entries`; or the error to answer with."""
+    """A project saved since 2026-11-02: its project.json, and the lines of
+    input.input as a stream (zip_lines, at most UNPACK_LOG_MAX of them); or
+    the error to answer with."""
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
-        return None, _err(fmt, 'Invalid file format, does not seem to be a chimeraProject')
+        return None, None, _err(fmt, 'Invalid file format, does not seem to be a chimeraProject')
     names = set(z.namelist())
     if 'project.json' not in names:
-        return None, _err(fmt, 'Invalid chimeraProject, it holds no project.json')
+        return None, None, _err(fmt, 'Invalid chimeraProject, it holds no project.json')
     try:
         doc = json.loads(zip_read(z, 'project.json').decode('utf-8', 'replace'))
     except ValueError:
-        return None, _err(fmt, 'Invalid chimeraProject, its project.json is not JSON')
+        return None, None, _err(fmt, 'Invalid chimeraProject, its project.json is not JSON')
     if not isinstance(doc, dict):
-        return None, _err(fmt, 'Invalid chimeraProject, its project.json is not JSON')
+        return None, None, _err(fmt, 'Invalid chimeraProject, its project.json is not JSON')
     if 'input.input' not in names:
-        return None, _err(fmt, 'Missing the input log, can not parse')
-    lines = _lines(zip_read(z, 'input.input').decode('utf-8', 'replace'))
-    inputs = doc.get('inputs') if isinstance(doc.get('inputs'), dict) else {}
-    doc['inputs'] = dict(inputs, entries=lines)
-    return doc, None
+        return None, None, _err(fmt, 'Missing the input log, can not parse')
+    return doc, zip_lines(z, 'input.input'), None
 
 
 def parse_chimeraproject(data):
     """Parse Chimera project metadata and its input log's active frames."""
     fmt = 'chimeraProject'
     if data[:4] == b'PK\x03\x04':
-        doc, error = _chimera_zip(data, fmt)
+        doc, lines, error = _chimera_zip(data, fmt)
         if error is not None:
             return error
     else:
@@ -304,11 +358,12 @@ def parse_chimeraproject(data):
             doc = json.loads(data.decode('utf-8', 'replace'))
         except ValueError:
             return _err(fmt, 'Invalid file format, does not seem to be a chimeraProject')
-    if not isinstance(doc, dict):
-        return _err(fmt, 'Invalid file format, does not seem to be a chimeraProject')
-    lines = _chimera_entries(doc)
-    if lines is None:
-        return _err(fmt, 'Missing the input log, can not parse')
+        if not isinstance(doc, dict):
+            return _err(fmt, 'Invalid file format, does not seem to be a chimeraProject')
+        lines = _chimera_entries(doc)
+        if lines is None:
+            return _err(fmt, 'Missing the input log, can not parse')
+    log = _chimera_log(lines)
     warnings = []
 
     headers = doc.get('headers') if isinstance(doc.get('headers'), dict) else {}
@@ -323,11 +378,11 @@ def parse_chimeraproject(data):
         rerecords = None
         warnings.append('missing rerecord count')
 
-    if not lines:
+    if not log['frames']:
         return _err(fmt, 'The input log holds no frames, can not parse')
 
     core_name = ((doc.get('core') or {}).get('name') or '') if isinstance(doc.get('core'), dict) else ''
-    fps = _chimera_rate(lower, lines, warnings, core_name)
+    fps = _chimera_rate(lower, log['frames'], warnings, core_name)
     # Two of Chimera's cores end a frame when the machine PRESENTS a picture
     # rather than at a vblank, so a game that renders slowly spans more than
     # one vblank in a frame. Frames over the rate then understate the elapsed
@@ -348,8 +403,8 @@ def parse_chimeraproject(data):
                         f'estimate')
 
     settings = doc.get('settings') if isinstance(doc.get('settings'), dict) else {}
-    igt = _chimera_game_time(lower, len(lines), settings, warnings)
-    frames = _chimera_last_input(doc, lower, lines, warnings)
+    igt = _chimera_game_time(lower, log['frames'], settings, warnings)
+    frames = _chimera_last_input(doc, lower, log, warnings)
     result = _ok(fmt, frames, rerecords, 'power-on', system, fps, warnings, igt)
     if result.get('ok'):
         result['made'] = _chimera_made(doc, lower, core_name)

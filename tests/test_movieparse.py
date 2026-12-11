@@ -660,6 +660,30 @@ def main():
            str(res)[:200])
     finally:
         common.UNPACK_COUNTED_MAX = saved
+
+    # a Chimera project's input log is streamed: its lines are _lines' lines
+    # whatever the line ends and wherever the 64 KB pieces fall, and the cap
+    # (200 MB) refuses a longer one by name
+    got = list(common.zip_lines(zipfile.ZipFile(io.BytesIO(zipped({'log': log}))), 'log'))
+    ck('cap: reading a log in pieces gives its lines', got == common._lines(log),
+       f'{len(got)} lines, {len(common._lines(log))} wanted')
+    saved = common.UNPACK_LOG_MAX
+    common.UNPACK_LOG_MAX = 1 << 20     # the 200 MB cap, scaled down to test
+    try:
+        big = zip_project(f_chimeraproject(idle=120000))
+        res = movieparse.parse('run.chimeraProject', big)
+        ck('cap: a Chimera input log past its cap is refused, named',
+           refused(res, '"input.input"', '1 MB'), str(res)[:200])
+    finally:
+        common.UNPACK_LOG_MAX = saved
+    res = movieparse.parse('run.chimeraProject', zip_project(f_chimeraproject(idle=120000)))
+    ck('cap: the same log under the real cap reads', res.get('ok'), str(res)[:200])
+    longline = zipped({'project.json': json.dumps({'headers': {}}),
+                       'input.input': '|' + '.' * (common.LINE_MAX + 10)})
+    res = movieparse.parse('run.chimeraProject', longline)
+    ck('cap: a log line past 1 MB is unreadable, not refused',
+       not res.get('ok') and not res.get('tooLarge') and 'longer than' in res.get('error', ''),
+       str(res)[:200])
     res = movieparse.parse('m.omr', __import__('gzip').compress(FIXTURES['omr'][0][:0]) +
                            FIXTURES['omr'][0])
     ck('cap: a gzip of more than one member still reads', res.get('ok'), str(res)[:200])

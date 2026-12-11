@@ -396,7 +396,11 @@ it reads the backup already on the host. The per-IP `limit_req` in front of
 to gigabytes: a file read whole (a header, an lsnes entry, a libTAS config, a
 gzipped replay) stops at 50 MB, an input log is counted line by line without
 ever being held whole and stops at 1 GB (the largest archived, a 2.6 million
-frame PlayStation run, is 240 MB and counts in under half a second), and a tar
+frame PlayStation run, is 240 MB and counts in under half a second), a
+Chimera project's input log is read line by line too, each frame parsed and
+only running totals kept (per analog axis, how many frames hold each value
+and the last that does, since its rest is known only at the end), and stops
+at 200 MB (some 4 million frames, a few seconds, memory flat), and a tar
 is read header by header up to 10,000 entries. A movie past any of these is
 refused with a message naming the file and the limit, and pointing to the
 forum; nothing past the cap is unpacked first. Movie frame counts are ≥0 by schema; a movie
