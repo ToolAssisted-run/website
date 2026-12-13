@@ -1085,7 +1085,7 @@ def main():
         vtext = validator.read_text()
         arch_txt = set(re.findall(r"'(\.[a-z0-9]+)'",
                                   vtext.split('ALLOWED_ATTACH_EXT = {')[1].split('}')[0]))
-        stext = (REPO / 'archivist' / 'settings.py').read_text()
+        stext = (REPO / 'archivist' / 'attach_exts.py').read_text()
         ours_txt = set(re.findall(r"'(\.[a-z0-9]+)'",
                                   stext.split('ATTACH_EXTS = {')[1].split('}')[0]))
         ck('the archive accepts every text attachment intake does',
