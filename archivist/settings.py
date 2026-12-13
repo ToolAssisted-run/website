@@ -233,10 +233,11 @@ SAVE_MAX_TOTAL = 64 * 1024 * 1024
 # Files inside one .zip of saves.
 SAVE_ZIP_MAX_ENTRIES = 16
 
-# A run has one main encode: its thumbnail is the run's, and it is the one a
-# verifier judges. It may carry alternates beside it (another angle, a
+# A run has one verification encode: its thumbnail is the run's, and it is the
+# one a verifier judges. It may carry alternates beside it (another angle, a
 # commentary, a higher resolution), each with a title and a description the
-# run page shows in its selector. Few, short, plain text.
+# run page shows in its selector, and one of them may be made main (shown
+# first, its thumbnail standing for the run). Few, short, plain text.
 ENCODE_ALT_MAX = 5
 ENCODE_TITLE_MAX = 60
 ENCODE_DESC_MAX = 300

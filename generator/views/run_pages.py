@@ -22,7 +22,7 @@ from model import (
     systems,
     withdrawn_runs,
 )
-from render import SITE_URL, breadcrumb_ld, page, primary_metric_text, run_clock, run_encodes, thumb_url, tpl
+from render import SITE_URL, breadcrumb_ld, main_alternate, page, primary_metric_text, run_clock, run_encodes, thumb_url, tpl
 
 # ---- run pages ----
 # ---- "You may also like": eight runs, closest first ----
@@ -162,7 +162,9 @@ for r in runs:
     t = run_clock(r)
     cl = cat_label(r)
     rs, vs = eff_state(r)
-    enc = next((e for e in r.get('encodes', []) if providers.resolve(e['url'])), None)
+    # the encode the player opens on: the main one (an alternate marked main,
+    # or else the verification encode, or the first one a platform serves)
+    enc = main_alternate(r) or next((e for e in r.get('encodes', []) if providers.resolve(e['url'])), None)
     enc_url = (r.get('encodes') or [{}])[0].get('url', '')
     pv = providers.resolve(enc['url']) if enc else None
     warns = r.get('contentWarnings', [])

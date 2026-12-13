@@ -77,18 +77,23 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   <h2 class="ptitle"><span class="pnum">2</span> The run</h2>
   <p class="pwaits">After you pick the game and its category.</p>
   <div class="pbody">
-  <label>Encode link (required; verification and the run's thumbnail derive from it).
-  Accepted: {{ provider_names }}.</label>
+  <label>Verification encode link (required; verifiers judge the run from it. It is also
+  the main encode, the one the run page opens on and whose thumbnail stands for the run,
+  unless you make an alternate below main). Accepted: {{ provider_names }}.</label>
   <input id="s-encode" name="encode" type="url" required placeholder="https://youtu.be/…">
   <div id="enc-check" class="enccheck" hidden><img id="enc-thumb" alt="" hidden>
   <span id="enc-status"></span></div>
   {# alternate encodes: rows added at will, each a link with the title and
-     description the run page's selector shows for it. page-submit.js runs it. #}
+     description the run page's selector shows for it. One may be made main
+     (main_encode names it); the verification encode never moves.
+     page-submit.js runs it. #}
   <div class="altencs" id="s-altencs">
   <label>Alternate encodes (optional, up to 5): another angle, a commentary, a higher
-  resolution. The run page offers them under the player, each by its title. The encode
-  above stays the main one: the thumbnail is its, and it is the one verified.</label>
+  resolution. The run page offers them under the player, each by its title. Make main
+  puts one first on the run page and makes its thumbnail the run's in lists and link
+  previews; the verification encode above stays the one verified.</label>
   <div class="altenc-list" id="s-altenc-list"></div>
+  <input type="hidden" name="main_encode" id="s-main-encode">
   <div class="btnrow filerow-actions"><button type="button" class="btn leave addfile" id="s-altenc-add">+ Add an alternate encode</button></div>
   <template id="s-altenc-tpl">
     <div class="altenc">
@@ -101,7 +106,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
       <div class="altenc-acts">
         <button type="button" class="orderbtn up" title="Move this encode up">Up</button>
         <button type="button" class="orderbtn down" title="Move this encode down">Down</button>
-        <button type="button" class="att-btn altenc-promote" title="Make this the main encode; the main one takes its place here">Make main</button>
+        <button type="button" class="att-btn altenc-promote" aria-pressed="false" title="Show this encode first on the run page and use its thumbnail for the run; the verification encode stays the one verified">Make main</button>
         <button type="button" class="att-btn att-del altenc-rm" title="Remove this encode">Remove</button>
       </div>
     </div>
@@ -199,7 +204,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
     <option value="">Import from…</option>
     <option value="manual" disabled hidden>User defined</option>
     <option value="movie" disabled>the movie file</option>
-    <option value="encode" disabled>the video encode</option>
+    <option value="encode" disabled>the verification encode</option>
   </select>
   </div>
   <p class="rules fullw timewarn" id="s-enc-timewarn" hidden>

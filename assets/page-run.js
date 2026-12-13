@@ -551,7 +551,7 @@ document.addEventListener('click', function (ev) {
     });
 });
 
-// ---- the encode selector: a run's alternate encodes beside its main one ----
+// ---- the encode selector: a run's alternate encodes beside its verification encode ----
 // Each key puts its video in the player above it, and the key of the one
 // playing is held down. Delegated, because the player of an age-gated run
 // joins the page only once the reader has declared. With no player to put

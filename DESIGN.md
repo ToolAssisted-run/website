@@ -281,8 +281,8 @@ never creates) · category (fetched per game from the archive's raw URL on
 pick, metric definitions included; "Category not there?" points at
 `/create-category/?game=<key>`) · the category's stated metrics, required,
 in a dashed box (§5) · authors (chips picker; may credit non-members as
-text) · **encode link,
-mandatory** (six platforms; the run's thumbnail derives from it, and is taken again whenever the encode is changed, by its author or by an expert: a link no thumbnail can be had from is refused there as it is at submission) · emulator/
+text) · **verification encode link,
+mandatory** (six platforms; the run's thumbnail derives from it, and is taken again whenever the encode is changed, by its author or by an expert: a link no thumbnail can be had from is refused there as it is at submission) and the alternate encodes beside it (see **A run has one verification encode** below) · emulator/
 core (optional) · the files the movie was made against, 0 to n rows of
 name+sha1 (`contract.files`: ROMs, disc images, executables, sources; each
 picked and hashed locally, **the file never leaves the machine**, or typed;
@@ -1404,31 +1404,55 @@ archivist, module responsibilities). What matters designwise:
   host list, import resolution) derives from the registry; adding a platform
   is one entry. Twitch absent (authenticated thumbnails); Dailymotion cannot
   prove existence (community catches dead links).
-- **A run has one main encode and may have alternates beside it.** The
-  first entry of `encodes` is the main one: the run's thumbnail is a frame of
-  it and it is the one a verifier judges; it carries no title. Up to five
-  more may follow (another angle, a commentary, a higher resolution), each
-  with a **title** (1 to 60 characters, required), a **description** (up to
-  300, optional), both plain text, and a selector thumbnail of its own, taken
-  from the video when it is added and kept in the run's folder as
-  `alt-<hash>.<ext>` (the archive's validator accounts for it as it does for
-  the run's own). The same video is listed once, whatever address it is
-  written under, and a link no thumbnail can be had from is refused, as the
-  main one is. The submit form states them as rows under the main encode
-  (link, title, description; add, remove, reorder, and **Make main**, which
-  swaps a row with the main encode and asks for the title a main encode
-  never had), and the same rows are how the run's edit page changes them:
-  an edit states the alternates as a whole (`alts=1`), so a caller that
+- **A run has one verification encode and may have alternates beside it.**
+  The first entry of `encodes` is the **verification encode**: mandatory,
+  the one a verifier judges, and the run's `thumbnail` is a frame of it; it
+  carries no title and is never moved. Up to five alternates may follow
+  (another angle, a commentary, a higher resolution), each with a **title**
+  (1 to 60 characters, required), a **description** (up to 300, optional),
+  both plain text, and a selector thumbnail of its own, taken from the video
+  when it is added and kept in the run's folder as `alt-<hash>.<ext>` (the
+  archive's validator accounts for it as it does for the run's own). The
+  same video is listed once, whatever address it is written under, and a
+  link no thumbnail can be had from is refused, as the verification encode's
+  is.
+- **The main encode** is the one the run page opens on and whose thumbnail
+  stands for the run everywhere: cards, walls and collages, hover cards, the
+  page's Open Graph and VideoObject, and the Discord notice of a new run.
+  By default it is the verification encode; one alternate at most may be
+  made main instead (`"main": true` on it, which the validator refuses on
+  the first encode, twice, or on an alternate without a thumbnail). Making
+  one main moves nothing: both encodes persist, the verification encode
+  stays first in the record and stays the one verified, and the run's own
+  `thumbnail` stays its frame. The generator works the face out per run
+  (`main_alternate`, `face_file`, `thumb_url`; `own_thumb_url` is the
+  verification encode's frame), and the archivist names the same file for
+  the Discord image. A mark the site cannot honour (no thumbnail on disk, a
+  platform it does not know) leaves the verification encode main.
+- **Stating them**: the submit form states the alternates as rows under the
+  verification encode (link, title, description; add, remove, reorder, and
+  **Make main**, a toggle: pressed, the row is main and its key reads
+  "Main"; pressed again, the verification encode is main once more). The
+  hidden `main_encode` field names the main row's link (empty: the
+  verification encode), so a draft keeps it and an untitled imported
+  alternate made main gets its thumbnail fetched then. The same rows are how
+  the run's edit page changes them: an edit states the alternates as a whole,
+  the main mark included (`alts=1` with `main_encode`), so a caller that
   knows nothing of them never erases them, and an expert's correction of the
-  main encode keeps them behind it. On the run page the **selector** sits
-  under the player, one key per playable encode with its thumbnail, title
-  and description, the main one first and named "Main encode"; pressing a
-  key puts that video in the player, and the key of the one playing is held
-  down. **A run with no alternates has no selector.** Without script each
-  key is a plain link to the video where it is hosted. An imported run's
-  second bare link is offered as "Alternate encode" and may stay untitled:
-  a title is asked of what a member states, not of what was there. Changing
-  alternates is logged like any edit and voids nothing.
+  verification encode keeps them behind it (an alternate that is the same
+  video as the new verification encode is dropped, its mark with it).
+- **On the run page** the **selector** sits under the player, one key per
+  playable encode with its thumbnail, title and description, the main one
+  first and the rest in the record's order; the verification encode's key is
+  named "Verification encode", and when the run has alternates the
+  verification copy says to watch that one. Pressing a key puts that video
+  in the player, and the key of the one playing is held down. **A run with
+  no alternates has no selector.** Without script each key is a plain link
+  to the video where it is hosted. An imported run's second bare link is
+  offered as "Alternate encode" and may stay untitled: a title is asked of
+  what a member states, not of what was there. Changing alternates or which
+  one is main is logged like any edit (the log marks the main one) and voids
+  nothing.
 - **The forum** (Discourse, self-hosted): identity provider, discussion
   home, notifications. Every run gets a topic in the **Movies** category
   (id 13, `MOVIES_CATEGORY_ID`; created in the same commit as the archival,
@@ -1464,8 +1488,8 @@ archivist, module responsibilities). What matters designwise:
   `[\[SNES\] Prince of Persia](<url>) by eien86, Challenger`. Mentions
   disabled, sent only after the archive write landed, and
   **held until the page they link answers 200** (up to
-  `NOTIFY_LINK_WAIT_SECONDS`). New-movie lines carry the run thumbnail as an
-  embed. Imports notify once per batch. **Every act names the category it
+  `NOTIFY_LINK_WAIT_SECONDS`). New-movie lines carry the run thumbnail (the
+  main encode's) as an embed. Imports notify once per batch. **Every act names the category it
   was about** (verification, reproduction), since that is
   what was judged or synced. **Every edit is announced too**: a run revision,
   an expert edit of a run, game, category or group, a cross-game move, and a
@@ -1624,9 +1648,9 @@ archivist, module responsibilities). What matters designwise:
   is the reader's. (The pill earns its keep again whenever the Pages
   standby, with its `max-age=600`, is in front.)
 - **Search engines**: every public page carries a canonical URL, a meta
-  description, Open Graph and Twitter cards (the run's thumbnail as image),
-  and JSON-LD: BreadcrumbList on content pages, VideoObject on run pages
-  (encode embed, thumbnail, duration), Person on profiles, WebSite with a
+  description, Open Graph and Twitter cards (the run's thumbnail, the main
+  encode's, as image), and JSON-LD: BreadcrumbList on content pages,
+  VideoObject on run pages (the main encode's embed and thumbnail, duration), Person on profiles, WebSite with a
   SearchAction plus Organization on the home page. Titles name the search
   vocabulary: "Prince of Persia (DOS) TAS in 18:50 by GMP · Any%"; games,
   groups, systems and authors follow the same pattern. Thumbnails carry

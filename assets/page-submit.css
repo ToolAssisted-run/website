@@ -723,6 +723,22 @@
   gap: 6px;
 }
 
+/* the alternate made main: its row and its pressed key in the accent */
+.altenc.altenc-main {
+  border-color: var(--accent);
+}
+
+/* one width pressed or not, so the row's fields never shift */
+.altenc-promote {
+  min-width: 6.5em;
+}
+
+.altenc-promote[aria-pressed="true"] {
+  --edge: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
 @media (max-width: 640px) {
   .altenc {
     flex-direction: column;

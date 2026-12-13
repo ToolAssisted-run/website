@@ -865,6 +865,27 @@ def main():
                c == 200 and r['run']['movie']['rerecords'] == 42
                and r['run']['movie']['frames'] > 0
                and len(r['run']['movie'].get('sha1') or '') == 40, str(r))
+            c, r, _ = call(U + '/api/submit', dict(sub, alt_url='https://youtu.be/altvid00005',
+                                                   alt_title='Commentary', alt_desc='',
+                                                   main_encode='https://youtu.be/altvid00005'),
+                           uniq_files())
+            enc_ = (r.get('run') or {}).get('encodes') or []
+            ck('a new run may make an alternate main: the verification encode stays first, unmarked',
+               c == 200 and enc_[0] == {'kind': 'youtube', 'url': 'https://youtu.be/goodvid12345'}
+               and enc_[1].get('main') is True and enc_[1].get('thumbnail', '').startswith('alt-')
+               and r['run']['thumbnail'] == 'thumb.jpg', str(r)[:300])
+            c, r, _ = call(U + '/api/submit', dict(sub, alt_url='https://youtu.be/altvid00005',
+                                                   alt_title='Commentary', alt_desc='',
+                                                   main_encode='https://youtu.be/goodvid12345'),
+                           uniq_files())
+            ck('naming the verification encode main marks no alternate',
+               c == 200 and not any(e.get('main') for e in r['run']['encodes']), str(r)[:300])
+            c, r, _ = call(U + '/api/submit', dict(sub, alt_url='https://youtu.be/altvid00005',
+                                                   alt_title='Commentary', alt_desc='',
+                                                   main_encode='https://youtu.be/altvid00006'),
+                           uniq_files())
+            ck('an encode made main that is not among the encodes is refused',
+               c == 400 and 'made main' in r.get('error', ''), str(r)[:200])
             # another platform, whose thumbnail only an API call can name
             c, r, _ = call(U + '/api/submit',
                            dict(sub, encode='https://www.nicovideo.jp/watch/sm9'),
@@ -1865,7 +1886,7 @@ def main():
                             'reason': 'back to the encode the author gave'})
             ck('the encode goes back', c == 200, str(r))
 
-            # ---- alternate encodes beside the main one (#108) ----
+            # ---- alternate encodes beside the verification encode (#108) ----
             def alts_form(rows, **more):
                 # one alt_url, alt_title, alt_desc per alternate, in order
                 return {'key': KEY, 'user': 'TestAuthor', 'run': 'M900010', 'alts': '1',
@@ -1884,7 +1905,7 @@ def main():
             enc = encodes_now()
             ck('an author adds alternate encodes, each with a title',
                c == 200 and r['changed'] == ['alternates'] and len(enc) == 3, str(r))
-            ck('the main encode stays first and carries no title',
+            ck('the verification encode stays first and carries no title',
                enc[0] == {'kind': 'youtube', 'url': MAIN}, str(enc[0]))
             ck('an alternate keeps its title and description, as plain single-spaced text',
                enc[1].get('title') == 'Commentary'
@@ -1895,7 +1916,7 @@ def main():
                and (rdir / enc[1]['thumbnail']).read_bytes() == b'\xff\xd8\xff' + b'\0' * 101
                and (rdir / enc[2]['thumbnail']).read_bytes() == b'\xff\xd8\xff' + b'\0' * 102,
                str(alt_files()))
-            ck("the run's own thumbnail is still the main encode's",
+            ck("the run's own thumbnail is still the verification encode's",
                (rdir / 'thumb.jpg').read_bytes() == b'\xff\xd8\xff' + b'\0' * 71)
             elog = json.loads((work / 'edits.json').read_text())['events']
             ck('the change of alternates is logged, before and after',
@@ -1904,9 +1925,9 @@ def main():
 
             for rows, what in (([(alt(3), '', 'no title')], 'without a title'),
                                ([('', 'Orphan', '')], 'without a link'),
-                               ([(MAIN, 'Same as main', '')], 'that is the main encode'),
+                               ([(MAIN, 'Same as main', '')], 'that is the verification encode'),
                                ([('https://www.youtube.com/watch?v=X7oXnw7X0kQ', 'Main, other spelling', '')],
-                                'that is the main encode under another address'),
+                                'that is the verification encode under another address'),
                                ([(alt(3), 'One', ''), (alt(3), 'Two', '')], 'listed twice'),
                                ([('https://example.com/video', 'Elsewhere', '')], 'on no platform we accept'),
                                ([('https://youtu.be/nosuchvid99', 'Gone', '')], 'no thumbnail can be had from'),
@@ -1934,39 +1955,69 @@ def main():
             ck('an edit that does not state the alternates leaves them be',
                c == 200 and encodes_now() == enc2, str(r))
 
-            # an alternate is made the main encode, and the old main becomes one
-            promoted_thumb = enc2[2]['thumbnail']
+            # an alternate is made main: nothing moves. The verification encode
+            # stays first with its thumbnail, and the alternate is only marked
             c, r, _ = call(U + '/api/edit', alts_form([(alt(2), '4K capture', ''),
-                                                       (MAIN, 'First upload', 'The encode this run went up with.')],
-                                                      encode=alt(1)))
+                                                       (alt(1), 'Commentary', 'The authors talk it through.')],
+                                                      main_encode=alt(1)))
             enc3 = encodes_now()
-            ck('an alternate is promoted to main, and the main it replaces becomes an alternate',
-               c == 200 and sorted(r['changed']) == ['alternates', 'encode']
-               and enc3[0] == {'kind': 'youtube', 'url': alt(1)}
-               and [e['url'] for e in enc3[1:]] == [alt(2), MAIN]
-               and enc3[2]['title'] == 'First upload', str(enc3))
-            ck("the run's thumbnail follows the new main encode",
-               (rdir / 'thumb.jpg').read_bytes() == b'\xff\xd8\xff' + b'\0' * 101)
-            ck('the promoted one leaves the selector thumbnails and the demoted one joins them',
-               promoted_thumb not in alt_files() and len(alt_files()) == 2
-               and (rdir / enc3[2]['thumbnail']).read_bytes() == b'\xff\xd8\xff' + b'\0' * 71,
-               str(alt_files()))
+            ck('an alternate is made main: marked, and nothing moves',
+               c == 200 and r['changed'] == ['alternates']
+               and enc3[0] == {'kind': 'youtube', 'url': MAIN}
+               and [e['url'] for e in enc3[1:]] == [alt(2), alt(1)]
+               and enc3[2].get('main') is True and 'main' not in enc3[1]
+               and enc3[2]['thumbnail'] == enc2[2]['thumbnail'], str(r) + str(enc3))
+            ck("the run's own thumbnail stays the verification encode's, and both frames are kept",
+               (rdir / 'thumb.jpg').read_bytes() == b'\xff\xd8\xff' + b'\0' * 71
+               and len(alt_files()) == 2, str(alt_files()))
+            elog = json.loads((work / 'edits.json').read_text())['events']
+            ck('the log says which alternate is main',
+               elog[-1]['field'] == 'alternates' and 'Commentary' in elog[-1]['to']
+               and '[main]' in elog[-1]['to'] and '[main]' not in elog[-1]['from'], str(elog[-1]))
+            c, r, _ = call(U + '/api/edit', alts_form([(alt(2), '4K capture', ''),
+                                                       (alt(1), 'Commentary', 'The authors talk it through.')],
+                                                      main_encode=alt(3), dry_run='1'))
+            ck('an encode made main that is not among the encodes is refused',
+               c == 400 and 'made main' in r.get('error', '') and encodes_now() == enc3, str(r))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'TestAuthor', 'run': 'M900010',
+                                             'emulator': 'BizHawk 2.11 (the main mark stays)'})
+            ck('an edit that does not state the alternates keeps the main mark',
+               c == 200 and encodes_now() == enc3, str(r))
+            c, r, _ = call(U + '/api/edit', alts_form([(alt(2), '4K capture', ''),
+                                                       (alt(1), 'Commentary', 'The authors talk it through.')],
+                                                      main_encode=alt(2)))
+            enc3b = encodes_now()
+            ck('the main mark moves to another alternate',
+               c == 200 and enc3b[1].get('main') is True and 'main' not in enc3b[2]
+               and enc3b[0] == enc3[0], str(enc3b))
 
             c, r, _ = call(U + '/api/expert/edit',
                            {'key': KEY, 'expert': 'groupexpert', 'kind': 'run',
                             'target': 'M900010', 'field': 'encode', 'value': alt(4),
-                            'reason': 'the main encode was taken down'})
+                            'reason': 'the verification encode was taken down'})
             enc4 = encodes_now()
-            ck("an expert's correction of the main encode keeps the alternates behind it",
-               c == 200 and enc4[0]['url'] == alt(4) and enc4[1:] == enc3[1:], str(enc4))
+            ck("an expert's correction of the verification encode keeps the alternates, mark and all",
+               c == 200 and enc4[0]['url'] == alt(4) and enc4[1:] == enc3b[1:], str(enc4))
             c, r, _ = call(U + '/api/expert/edit',
                            {'key': KEY, 'expert': 'groupexpert', 'kind': 'run',
                             'target': 'M900010', 'field': 'encode', 'value': alt(2),
-                            'reason': 'the 4K capture is the better main encode'})
+                            'reason': 'the 4K capture is the better verification encode'})
             enc5 = encodes_now()
-            ck('a main encode that was an alternate is listed once, as the main',
-               c == 200 and [e['url'] for e in enc5] == [alt(2), MAIN] and len(alt_files()) == 1,
+            ck('a verification encode that was the main alternate is listed once, and the mark goes',
+               c == 200 and [e['url'] for e in enc5] == [alt(2), alt(1)]
+               and not any(e.get('main') for e in enc5) and len(alt_files()) == 1,
                str(enc5) + str(alt_files()))
+
+            c, r, _ = call(U + '/api/edit', alts_form([(alt(1), 'Commentary', 'The authors talk it through.')],
+                                                      encode=MAIN, main_encode=alt(1)))
+            ck('the verification encode and the main mark change in one edit',
+               c == 200 and sorted(r['changed']) == ['alternates', 'encode']
+               and encodes_now()[1].get('main') is True, str(r))
+            c, r, _ = call(U + '/api/edit', alts_form([(alt(1), 'Commentary', 'The authors talk it through.')],
+                                                      main_encode=MAIN))
+            ck('naming the verification encode main lifts the mark',
+               c == 200 and r['changed'] == ['alternates']
+               and not any(e.get('main') for e in encodes_now()), str(r))
 
             c, r, _ = call(U + '/api/edit', alts_form([], encode=MAIN))
             enc6 = encodes_now()
@@ -2245,16 +2296,21 @@ def main():
                            {'movie': ('dup.bk2', dup_bytes)})
             ck('a completion date in the future is refused',
                c == 400 and 'future' in r.get('error', ''), str(r)[:140])
-            c, r, _ = call(U + '/api/submit', dict(dupsub, completed='2021-10-26'),
+            c, r, _ = call(U + '/api/submit', dict(dupsub, completed='2021-10-26',
+                                                   alt_url='https://youtu.be/altvid00006',
+                                                   alt_title='Commentary', alt_desc='',
+                                                   main_encode='https://youtu.be/altvid00006'),
                            dupfiles)
             first_dup = r.get('id') if c == 200 else None
             ck('a fresh movie is archived', c == 200, str(r)[:140])
-            want_ = f'/thumbs/{first_dup}'
+            # an alternate made main: its thumbnail stands for the run, under
+            # the name the generator ships it as
+            want_ = f'/thumbs/{first_dup}-alt-'
             end_ = time.time() + 12
             while time.time() < end_ and not any('[img: ' in m and want_ in m
                                                  for m in DISCORD_MSGS):
                 time.sleep(1)
-            ck('the new-movie notification carries the run thumbnail as an embed',
+            ck("the new-movie notification carries the main encode's thumbnail as an embed",
                first_dup and any('[img: ' in m and want_ in m for m in DISCORD_MSGS),
                str(DISCORD_MSGS[-2:]))
             c, r, _ = call(U + '/api/submit', dupsub, dupfiles)
@@ -2277,6 +2333,12 @@ def main():
             c, r, _ = call(U + '/api/submit', dict(dupsub, authors='TestAuthor, helper2'),
                            {'movie': ('other.bk2', buf.getvalue())})
             ck('a different run is still accepted', c == 200, str(r)[:180])
+            want_ = f"/thumbs/{r.get('id')}.jpg]"
+            end_ = time.time() + 12
+            while time.time() < end_ and not any(want_ in m for m in DISCORD_MSGS):
+                time.sleep(1)
+            ck("with no alternate made main, the notification carries the run's own thumbnail",
+               c == 200 and any(want_ in m for m in DISCORD_MSGS), str(DISCORD_MSGS[-2:]))
 
             # --- withdrawal: out of the listings, never erased ---
             c, r, _ = call(U + '/api/withdraw', {'key': KEY, 'user': 'stranger',

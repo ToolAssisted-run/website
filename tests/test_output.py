@@ -481,6 +481,17 @@ def main():
             {'kind': 'elsewhere', 'url': 'https://example.org/video/9', 'title': 'Nowhere we know'}]
         (alt_dir_ / 'run.json').write_text(json.dumps(alt_doc_, indent=1))
         (alt_dir_ / 'alt-0123456789ab.png').write_bytes(mkarchive.PNG)
+        # and a run whose alternate is made main: the page opens on it and its
+        # thumbnail stands for the run, while the verification encode stays
+        # first in the record
+        main_dir_ = next(arch.glob('games/*/*/runs/M900105'))
+        main_doc_ = json.loads((main_dir_ / 'run.json').read_text())
+        main_doc_['encodes'] = main_doc_['encodes'][:1] + [
+            {'kind': 'youtube', 'url': 'https://www.youtube.com/watch?v=altMAINalt1',
+             'title': 'Commentary', 'thumbnail': 'alt-abcdef012345.png', 'main': True}]
+        (main_dir_ / 'run.json').write_text(json.dumps(main_doc_, indent=1))
+        MAIN_ALT_PNG_ = mkarchive.PNG + b'main alternate'
+        (main_dir_ / 'alt-abcdef012345.png').write_bytes(MAIN_ALT_PNG_)
         out = td / 'out'
         r = build(arch, out, ref='staging')
         ck('controlled build succeeds', r.returncode == 0, r.stderr[-400:])
@@ -512,9 +523,9 @@ def main():
         opts_ = re.findall(r'<a class="encopt[^"]*"[^>]*>.*?</a>', sel_.group(0) if sel_ else '', re.S)
         ck('a run with alternate encodes shows a selector, one key per playable encode',
            len(opts_) == 4, f'{len(opts_)} options')
-        ck('the main encode is first, held down, and named for what it is',
+        ck('with no alternate made main, the verification encode is first, held down, and named for what it is',
            opts_ and 'class="encopt on"' in opts_[0] and 'aria-current="true"' in opts_[0]
-           and '<b>Main encode</b>' in opts_[0] and '/thumbs/M900102.png' in opts_[0], opts_[0][:300] if opts_ else '')
+           and '<b>Verification encode</b>' in opts_[0] and '/thumbs/M900102.png' in opts_[0], opts_[0][:300] if opts_ else '')
         ck('and no other key is held down', all('class="encopt"' in o for o in opts_[1:]))
         ck("an alternate shows its author's title and description, as text and never as markup",
            len(opts_) > 1 and 'Commentary &lt;b&gt;loud&lt;/b&gt;' in opts_[1]
@@ -534,6 +545,37 @@ def main():
         ck('an encode on no platform we know is not offered', 'Nowhere we know' not in ralt_)
         ck('the player opens on the main encode',
            re.search(r'id="run-player"><iframe src="https://www\.youtube-nocookie\.com/embed/abc123DEF45', ralt_) is not None)
+        # ---------- an alternate made main ----------
+        rmain_ = all_html[out / 'runs' / 'M900105' / 'index.html']
+        msel_ = re.search(r'<div class="encsel".*?</div>', rmain_, re.S)
+        mopts_ = re.findall(r'<a class="encopt[^"]*"[^>]*>.*?</a>', msel_.group(0) if msel_ else '', re.S)
+        ck('the alternate made main is the first key, held down, under its own title and thumbnail',
+           len(mopts_) == 2 and 'class="encopt on"' in mopts_[0] and '<b>Commentary</b>' in mopts_[0]
+           and 'src="/thumbs/M900105-alt-abcdef012345.png"' in mopts_[0],
+           mopts_[0][:300] if mopts_ else '')
+        ck('and the verification encode follows, named so, with its own frame',
+           len(mopts_) == 2 and '<b>Verification encode</b>' in mopts_[1]
+           and 'src="/thumbs/M900105.png"' in mopts_[1] and 'class="encopt"' in mopts_[1],
+           mopts_[1][:300] if len(mopts_) > 1 else '')
+        ck('the player opens on the main encode',
+           re.search(r'id="run-player"><iframe src="https://www\.youtube-nocookie\.com/embed/altMAINalt1', rmain_) is not None)
+        ck("the page's preview image and VideoObject are the main encode's",
+           'og:image" content="https://toolassisted.run/thumbs/M900105-alt-abcdef012345.png"' in rmain_
+           and '"embedUrl": "https://www.youtube-nocookie.com/embed/altMAINalt1' in rmain_.replace('\\/', '/')
+           and '"thumbnailUrl": "https://toolassisted.run/thumbs/M900105-alt-abcdef012345.png"' in rmain_.replace('\\/', '/'),
+           re.findall(r'og:image"[^>]*>', rmain_)[:1])
+        ck('the verification copy says which encode to watch',
+           'Watch the verification encode' in rmain_ and 'You watched the verification encode' in rmain_)
+        ck('both frames are served',
+           (out / 'thumbs' / 'M900105-alt-abcdef012345.png').read_bytes() == MAIN_ALT_PNG_
+           and (out / 'thumbs' / 'M900105.png').is_file())
+        own_elsewhere_ = [str(pth.relative_to(out)) for pth, h in all_html.items()
+                          if '/thumbs/M900105.png' in h and pth != out / 'runs' / 'M900105' / 'index.html']
+        face_elsewhere_ = [str(pth.relative_to(out)) for pth, h in all_html.items()
+                           if '/thumbs/M900105-alt-abcdef012345.png' in h
+                           and pth != out / 'runs' / 'M900105' / 'index.html']
+        ck("everywhere else the run is shown by the main encode's thumbnail, never its own",
+           not own_elsewhere_ and face_elsewhere_, f'own on {own_elsewhere_[:4]}, face on {face_elsewhere_[:4]}')
         ck('a run with one encode has no selector at all',
            'class="encsel"' not in all_html[out / 'runs' / 'M900101' / 'index.html']
            and 'class="encopt' not in all_html[out / 'runs' / 'M900101' / 'index.html'])

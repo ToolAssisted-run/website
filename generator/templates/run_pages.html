@@ -28,9 +28,11 @@
 {% if pv %}
 <div class="player" id="run-player"><iframe src="{{ pv['embed'] }}" title="Run encode" allowfullscreen></iframe></div>
 <p class="srcnote">External embedded video, not hosted at toolAssisted.run · <a id="run-encode-watch" href="{{ enc['url'] }}">watch on {{ pv['name'] }}</a></p>
-{# the selector: only when the run has encodes beside its main one. Each is a
-   key that puts its video in the player above; the one playing is held down.
-   Without script each is a plain link to the video where it is hosted. #}
+{# the selector: only when the run has alternate encodes beside its
+   verification encode. The main one comes first (the player opens on it);
+   each is a key that puts its video in the player above, and the one playing
+   is held down. Without script each is a plain link to the video where it is
+   hosted. #}
 {% if encs|length > 1 %}
 <div class="encsel" id="run-encodes" role="group" aria-label="The encodes of this run">
 {% for e in encs %}<a class="encopt{% if loop.first %} on{% endif %}" href="{{ e.url }}" data-embed="{{ e.embed }}" data-name="{{ e.name }}"{% if loop.first %} aria-current="true"{% endif %}>
@@ -99,7 +101,7 @@ The run keeps its status until the case resolves; nothing is ever automatic.</di
   {% endif %}
 {% if not is_unclassified(r) %}
 <h2>Verifications ({{ live(vers)|length }})</h2>
-<div class="roster">{% if vers %}{{ roster_acts(r, vers, 'verify') }}{% elif enc %}<p class="emptynote">No verifications yet. Watch the encode and confirm the run achieves its stated goal.</p>{% else %}<p class="emptynote">No verifications yet, and no encode is linked, so verification is not possible until one is added.</p>{% endif %}</div>
+<div class="roster">{% if vers %}{{ roster_acts(r, vers, 'verify') }}{% elif enc %}<p class="emptynote">No verifications yet. Watch the {% if encs|length > 1 %}verification encode (its key is under the player){% else %}encode{% endif %} and confirm the run achieves its stated goal.</p>{% else %}<p class="emptynote">No verifications yet, and no encode is linked, so verification is not possible until one is added.</p>{% endif %}</div>
 {% endif %}
 {% if cases %}
 <h2>Cases ({{ cases|length }})</h2><div class="roster">{% for c, pending_voters in cases %}{{ case_box(c, pending_voters) }}{% endfor %}</div>
@@ -148,7 +150,7 @@ The run keeps its status until the case resolves; nothing is ever automatic.</di
 </form></details></div>
 <div id="f-verify-wrap" hidden><details class="actform"><summary>I verified this run</summary>
 <form id="f-verify">
-  <p class="rules">You watched the encode and confirm the run achieves its stated category goal.</p>
+  <p class="rules">You watched the {% if encs|length > 1 %}verification encode{% else %}encode{% endif %} and confirm the run achieves its stated category goal.</p>
   <label>Notes (optional)</label><textarea name="notes" rows="2"></textarea>
   <button class="btn">Record</button>
 </form></details></div>

@@ -172,12 +172,12 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         encode = (submission.get('encode') or '').strip()
         encode_provider = providers.resolve(encode)
         if not encode_provider:
-            return None, fail('an encode link is required, from one of: '
+            return None, fail('a verification encode link is required, from one of: '
                         + ', '.join(providers.names())
                         + ' (the run thumbnail is derived from it)')
         thumb_bytes, thumb_ext = providers.thumbnail(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
         if not thumb_bytes:
-            return None, fail(f'the encode link does not resolve to a watchable '
+            return None, fail(f'the verification encode link does not resolve to a watchable '
                         f'{encode_provider["name"]} video; check the URL (the run thumbnail is '
                         f'derived from it)')
 
@@ -211,15 +211,20 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             return None, files_error
         return (encode, encode_provider, thumb_bytes, thumb_ext, attachments, completed, notes, content_warnings, files), None
 
-    def _alternate_encodes(form, main_provider, known=()):
+    def _alternate_encodes(form, verify_provider, known=()):
         """Read the alternate encodes a form states, in the order it states them.
 
         One alt_url, alt_title and alt_desc per alternate, repeated. Each is a
         watchable video on a platform we accept, a different video from the
-        main encode and from the others, with a title and optionally a
-        description, both plain text. Its selector thumbnail is taken from it
-        here, as the run's is from the main encode, so a link no thumbnail can
-        be had from is refused.
+        verification encode and from the others, with a title and optionally
+        a description, both plain text. Its selector thumbnail is taken from
+        it here, as the run's is from the verification encode, so a link no
+        thumbnail can be had from is refused.
+
+        `main_encode` names the encode the run page opens on, whose thumbnail
+        stands for the run: one of the alternates, which is marked
+        `"main": true`, or the verification encode (or nothing), which leaves
+        every alternate unmarked. The verification encode is never moved.
 
         `known` is the alternates the run already has. One of them that
         arrives unchanged keeps the thumbnail it has (nothing is fetched), and
@@ -234,7 +239,17 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             provider = providers.resolve(entry.get('url', ''))
             if provider:
                 was[(provider['kind'], provider['id'])] = entry
-        seen = {(main_provider['kind'], main_provider['id'])} if main_provider else set()
+        verify_ident = (verify_provider['kind'], verify_provider['id']) if verify_provider else None
+        main_url = (form.get('main_encode') or '').strip()
+        main_ident = None
+        if main_url:
+            main_provider = providers.resolve(main_url)
+            if not main_provider:
+                return None, fail('the encode made main must be one of the run\'s encodes')
+            main_ident = (main_provider['kind'], main_provider['id'])
+            if main_ident == verify_ident:
+                main_ident = None   # the verification encode is the main one by default
+        seen = {verify_ident} if verify_ident else set()
         entries, thumbs = [], []
         for i, raw in enumerate(urls):
             url = (raw or '').strip()
@@ -256,7 +271,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             before = was.get(ident)
             if not title and not (before and not before.get('title')):
                 return None, fail('an alternate encode needs a title, to tell it from the '
-                                  'main one in the selector')
+                                  'others in the selector')
             if len(title) > ENCODE_TITLE_MAX:
                 return None, fail(f"an alternate encode's title fits in {ENCODE_TITLE_MAX} characters")
             if len(desc) > ENCODE_DESC_MAX:
@@ -266,25 +281,32 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
                 entry['title'] = title
             if desc:
                 entry['description'] = desc
+            is_main = ident == main_ident
             if before and before.get('thumbnail'):
                 entry['thumbnail'] = before['thumbnail']
-            elif title:
+            elif title or is_main:
+                # an untitled one made main needs a frame too: it stands for the run
                 thumb_bytes, thumb_ext = providers.thumbnail(provider['kind'], provider['id'], THUMB_MAX)
                 if not thumb_bytes:
-                    return None, fail(f'the alternate encode "{title}" does not resolve to a '
+                    return None, fail(f'the alternate encode "{title or url[:80]}" does not resolve to a '
                                       f'watchable {provider["name"]} video; check the URL')
                 entry['thumbnail'] = ('alt-' + hashlib.sha1(
                     f'{provider["kind"]}:{provider["id"]}'.encode()).hexdigest()[:12] + thumb_ext)
                 thumbs.append((entry['thumbnail'], thumb_bytes))
+            if is_main:
+                entry['main'] = True
             entries.append(entry)
         if len(entries) > ENCODE_ALT_MAX:
             return None, fail(f'a run takes {ENCODE_ALT_MAX} alternate encodes at most')
+        if main_ident and not any(e.get('main') for e in entries):
+            return None, fail('the encode made main must be one of the run\'s encodes')
         return (entries, thumbs), None
 
     def _alternates_said(alternates):
         """The alternates as one line, for the edit log."""
         return '; '.join(f"{e.get('title') or '(untitled)'} {e.get('url', '')}"
                          + (f" ({e['description']})" if e.get('description') else '')
+                         + (' [main]' if e.get('main') else '')
                          for e in alternates) or '(none)'
 
     def _write_alternate_thumbs(run, run_dir, thumbs):
@@ -350,7 +372,16 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         notify_discord(f'\U0001f3ac New run archived: '
                        + movie_md(run, game['title']) + f' ({goal})',
                        wait_for=f'{SITE_URL}/runs/{run_id}/',
-                       image=f'{SITE_URL}/thumbs/{run_id}{thumb_ext}')
+                       image=SITE_URL + _face_path(run, thumb_ext))
+
+    def _face_path(run, thumb_ext):
+        """Where the site serves the picture that stands for a run: the
+        thumbnail of the alternate encode marked main, or the run's own (the
+        verification encode's). The generator ships them under these names."""
+        for enc in (run.get('encodes') or [])[1:]:
+            if enc.get('main') and enc.get('thumbnail'):
+                return f'/thumbs/{run["id"]}-{enc["thumbnail"].lower()}'
+        return f'/thumbs/{run["id"]}{thumb_ext}'
 
     def _submission_record(run_id, system, slug, dim_keys, authors, stated_metrics,
                            video_only, duration, ext, movie_sha1, parsed, thumb_ext,
@@ -728,17 +759,18 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         run['thumbnail'] = new_thumb
         return None
 
-    def _set_main_encode(run, encode_provider, url):
-        """Put a new main encode first and keep the alternates behind it.
+    def _set_verification_encode(run, encode_provider, url):
+        """Put a new verification encode first and keep the alternates behind it.
 
-        An alternate that is the same video as the new main one is dropped
-        from the alternates: it was promoted, and a video is listed once.
+        An alternate that is the same video as the new verification encode
+        is dropped from the alternates, its main mark with it (the
+        verification encode is then the main one): a video is listed once.
         """
-        main_ident = (encode_provider['kind'], encode_provider['id'])
+        verify_ident = (encode_provider['kind'], encode_provider['id'])
         kept = []
         for entry in (run.get('encodes') or [])[1:]:
             provider = providers.resolve(entry.get('url', ''))
-            if not provider or (provider['kind'], provider['id']) != main_ident:
+            if not provider or (provider['kind'], provider['id']) != verify_ident:
                 kept.append(entry)
         run['encodes'] = [{'kind': encode_provider['kind'], 'url': url}] + kept
 
@@ -753,7 +785,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             thumb_error = _retake_thumbnail(run, run_dir, encode_provider, dry_run)
             if thumb_error is not None:
                 return thumb_error
-        _set_main_encode(run, encode_provider, value)
+        _set_verification_encode(run, encode_provider, value)
         if not dry_run:
             _write_alternate_thumbs(run, run_dir, ())
         return old_value, value, None
@@ -1746,9 +1778,10 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
     def _edit_encode(edit_form, run, run_dir, run_id, user, is_author, dry_run, changed, befores):
         """Validate and apply the run's encode revision, if supplied.
 
-        `encode` is the main encode. The alternates are replaced as a whole,
-        and only when the form says it is stating them (`alts=1`), so a caller
-        that knows nothing of alternates never erases them.
+        `encode` is the verification encode. The alternates are replaced as a
+        whole, their main mark (`main_encode`) included, and only when the
+        form says it is stating them (`alts=1`), so a caller that knows
+        nothing of alternates never erases them.
         """
         alternates_before = list((run.get('encodes') or [])[1:])
         if 'encode' in edit_form:
@@ -1762,20 +1795,20 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
                     if thumb_error is not None:
                         return thumb_error
                     befores['encode'] = (run.get('encodes') or [{}])[0].get('url', '')
-                    _set_main_encode(run, encode_provider, encode_url)
+                    _set_verification_encode(run, encode_provider, encode_url)
                     changed.append('encode')
         if edit_form.get('alts') in ('1', 'true', 'yes'):
-            main = (run.get('encodes') or [])[:1]
-            if not main:
-                return fail('a run takes alternate encodes beside a main one, and this run has none')
+            verification = (run.get('encodes') or [])[:1]
+            if not verification:
+                return fail('a run takes alternate encodes beside a verification encode, and this run has none')
             alternates_data, error = _alternate_encodes(
-                edit_form, providers.resolve(main[0].get('url', '')), alternates_before)
+                edit_form, providers.resolve(verification[0].get('url', '')), alternates_before)
             if error:
                 return error
             alternates, alternate_thumbs = alternates_data
             if alternates != alternates_before:
                 befores['alternates'] = _alternates_said(alternates_before)
-                run['encodes'] = main + alternates
+                run['encodes'] = verification + alternates
                 changed.append('alternates')
                 if not dry_run:
                     _write_alternate_thumbs(run, run_dir, alternate_thumbs)

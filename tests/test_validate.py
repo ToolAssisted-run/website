@@ -83,15 +83,15 @@ def baseline(root):
     # both are accepted
     (att / 'card.ps2').write_bytes(b'Sony PS2 Memory Card Format ' + b'\0' * 1000)
     (att / 'saves.zip').write_bytes(zip_of({'game.sav': b'\1' * 512, 'sub/slot.srm': b'\2' * 64}))
-    # an alternate encode beside the main one, with the title, the description
-    # and the selector thumbnail it may carry: the baseline being valid is the
-    # proof that a well-formed one is accepted
+    # an alternate encode beside the verification encode, with the title, the
+    # description and the selector thumbnail it may carry, marked main: the
+    # baseline being valid is the proof that a well-formed one is accepted
     alt_run = root / 'games/nes/testgame/runs/M900204'
     alt_doc = json.loads((alt_run / 'run.json').read_text())
     alt_doc['encodes'] = alt_doc['encodes'][:1] + [
         {'kind': 'youtube', 'url': 'https://www.youtube.com/watch?v=altALTalt01',
          'title': 'Commentary', 'description': 'The author talks it through.',
-         'thumbnail': ALT_THUMB},
+         'thumbnail': ALT_THUMB, 'main': True},
         # an imported run's second encode: a bare link, as it always was
         {'kind': 'youtube', 'url': 'https://www.youtube.com/watch?v=altALTalt02'}]
     (alt_run / 'run.json').write_text(json.dumps(alt_doc, indent=1) + '\n')
@@ -162,8 +162,26 @@ def m_alt_title_too_long(root):
 def m_alt_description_too_long(root):
     alt_edit(root, lambda e: e.update(description='d' * 301))
 
-def m_main_encode_titled(root):
+def m_verification_encode_titled(root):
     edit(root, 'M900204', lambda d: d['encodes'][0].update(title='The main one'))
+
+def m_verification_encode_marked_main(root):
+    edit(root, 'M900204', lambda d: d['encodes'][0].update(main=True))
+
+def m_main_mark_not_true(root):
+    alt_edit(root, lambda e: e.update(main='yes'))
+
+def m_two_alternates_main(root):
+    def both(d):
+        d['encodes'][2].update(title='Second', thumbnail='alt-fedcba987654.png', main=True)
+    edit(root, 'M900204', both)
+    (rdir(root, 'M900204') / 'alt-fedcba987654.png').write_bytes(b'\x89PNG\r\n\x1a\n' + b'\0' * 50)
+
+def m_main_alternate_without_thumbnail(root):
+    def move(d):
+        d['encodes'][1].pop('main')
+        d['encodes'][2]['main'] = True
+    edit(root, 'M900204', move)
 
 def m_too_many_alternates(root):
     edit(root, 'M900204', lambda d: d['encodes'].extend(
@@ -631,7 +649,14 @@ CASES = [
     ('a thumbnail no alternate encode declares', m_alt_thumb_undeclared, 'undeclared file'),
     ("an alternate encode's title over 60", m_alt_title_too_long, 'title'),
     ("an alternate encode's description over 300", m_alt_description_too_long, 'description'),
-    ('a main encode that carries a title', m_main_encode_titled, 'first encode is the main one'),
+    ('a verification encode that carries a title', m_verification_encode_titled,
+     'first encode is the verification encode'),
+    ('a verification encode marked main', m_verification_encode_marked_main,
+     'first encode is the verification encode'),
+    ('a main mark that is not true', m_main_mark_not_true, 'true or absent'),
+    ('two alternates marked main', m_two_alternates_main, 'at most is marked main'),
+    ('an alternate marked main with no thumbnail', m_main_alternate_without_thumbnail,
+     'marked main has no thumbnail'),
     ('more alternate encodes than a run takes', m_too_many_alternates, 'alternate encodes at most'),
     ('run schema enforced', m_schema_violation_run, 'schema violation'),
     ('author schema enforced', m_schema_violation_author, 'schema violation'),

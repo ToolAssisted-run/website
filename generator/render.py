@@ -502,33 +502,70 @@ def ship_thumbnails():
         shutil.copy2(src, dest / name)
         SHIPPED_GAME_THUMBS[g_['key']] = name
 
+def main_alternate(r):
+    """The alternate encode marked main, when the page can show it: on a
+    platform we know, with its thumbnail on disk. None leaves the
+    verification encode (the first) the main one, as it is by default.
+
+    The main encode is the one the run page opens on, and its thumbnail
+    stands for the run everywhere (cards, walls, page previews); the
+    verification encode stays first in the record and is the one verifiers
+    judge. Worked out once per run.
+    """
+    if '_main_alt' not in r:
+        found = None
+        for enc in (r.get('encodes') or [])[1:]:
+            if not isinstance(enc, dict) or enc.get('main') is not True:
+                continue
+            t = enc.get('thumbnail')
+            if (isinstance(t, str) and pathlib.PurePosixPath(t).name == t and '_dir' in r
+                    and (r['_dir'] / t).is_file() and providers.resolve(enc.get('url', ''))):
+                found = enc
+            break
+        r['_main_alt'] = found
+    return r['_main_alt']
+
+def face_file(r):
+    """The file of the run's folder whose picture stands for the run: the
+    main alternate's thumbnail, or the run's own (the verification
+    encode's)."""
+    enc = main_alternate(r)
+    return enc['thumbnail'] if enc else r.get('thumbnail')
+
 def run_encodes(r):
     """The encodes a run page can play, the main one first.
 
-    The first encode is the main one: the page opens on it and its thumbnail
-    is the run's. Any after it is an alternate the page's selector offers,
-    under the title and description its author gave it and a thumbnail of its
-    own. An encode on no platform we know cannot be embedded and is left out;
-    an alternate that came with no title (an imported run's second link) is
-    named for what it is.
+    The first encode is the verification encode, the one verifiers judge,
+    and the main one unless an alternate is marked main: the page opens on
+    the main one and its thumbnail stands for the run. The rest follow in
+    the order the record keeps, each an alternate under the title and
+    description its author gave it and a thumbnail of its own. An encode on
+    no platform we know cannot be embedded and is left out; an alternate
+    that came with no title (an imported run's second link) is named for
+    what it is.
     """
+    main_alt = main_alternate(r)
     listed = []
     for n, enc in enumerate(r.get('encodes') or []):
         provider = providers.resolve(enc.get('url', '')) if isinstance(enc, dict) else None
         if not provider:
             continue
-        main = n == 0
+        verify = n == 0
         shipped = SHIPPED_ALT_THUMBS.get((r['id'], enc.get('thumbnail')))
         listed.append({
             'url': enc['url'], 'embed': provider['embed'], 'name': provider['name'],
-            'main': main,
-            'title': 'Main encode' if main else (enc.get('title') or 'Alternate encode'),
-            'description': '' if main else (enc.get('description') or ''),
-            'thumb': thumb_url(r) if main else (f'/thumbs/{shipped}' if shipped else None),
+            'main': enc is main_alt if main_alt else verify,
+            'verify': verify,
+            'title': 'Verification encode' if verify else (enc.get('title') or 'Alternate encode'),
+            'description': '' if verify else (enc.get('description') or ''),
+            'thumb': own_thumb_url(r) if verify else (f'/thumbs/{shipped}' if shipped else None),
         })
+    # the main one first; the others keep their order
+    listed.sort(key=lambda e: not e['main'])
     return listed
 
-def thumb_url(r):
+def own_thumb_url(r):
+    """The run's own thumbnail: a frame of the verification encode."""
     t = r.get('thumbnail')
     if not t:
         return None
@@ -539,9 +576,19 @@ def thumb_url(r):
         return f'/thumbs/{shipped}'
     return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{t}'
 
+def thumb_url(r):
+    """The picture that stands for the run: a frame of its main encode."""
+    enc = main_alternate(r)
+    if enc:
+        shipped = SHIPPED_ALT_THUMBS.get((r['id'], enc['thumbnail']))
+        if shipped:
+            return f'/thumbs/{shipped}'
+        return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{enc["thumbnail"]}'
+    return own_thumb_url(r)
+
 def thumb_blurhash(r):
-    """Return Blurhash string for a run's thumbnail, or None."""
-    t = r.get('thumbnail')
+    """Return Blurhash string for the picture that stands for a run, or None."""
+    t = face_file(r)
     if not t or '_dir' not in r:
         return None
     src = r['_dir'] / t
@@ -585,7 +632,7 @@ def shot_blurhash(r, rel_path):
 
 def thumb_data_url(r):
     """Return data URL (16x9 WebP LQIP) decoded from run thumbnail Blurhash, or None."""
-    t = r.get('thumbnail')
+    t = face_file(r)
     if not t or '_dir' not in r:
         return None
     src = r['_dir'] / t
@@ -786,7 +833,7 @@ def wall_order():
     """One run per game with a thumbnail on disk, in run-id hash order."""
     seen, order = set(), []
     for r in sorted(runs, key=lambda r: hashlib.sha1(r['id'].encode()).hexdigest()):
-        t = r.get('thumbnail')
+        t = face_file(r)
         if not t or r['_game']['key'] in seen or not (r['_dir'] / t).is_file():
             continue
         seen.add(r['_game']['key'])
@@ -810,7 +857,7 @@ def compose_wall(wall_runs, rows, rel_path):
     wall = Image.new('RGB', (WALL_COLS * (tw + WALL_GAP), rows * (th + WALL_GAP)), (5, 8, 15))
     for i, r in enumerate(wall_runs[:WALL_COLS * rows]):
         try:
-            with Image.open(r['_dir'] / r['thumbnail']) as im:
+            with Image.open(r['_dir'] / face_file(r)) as im:
                 tile = ImageOps.fit(im.convert('RGB'), WALL_TILE, Image.Resampling.LANCZOS)
         except OSError:
             continue
@@ -866,7 +913,7 @@ _HTML_HELPERS = (
     'tick state_chip badge_chip medals dl_members dl_games '
     'primary_metric_html seo_head fmt_metric').split()
 _TEXT_HELPERS = (
-    'format_date moment clock sec_clock run_clock release_text primary_metric_text thumb_url '
+    'format_date moment clock sec_clock run_clock release_text primary_metric_text thumb_url own_thumb_url '
     'thumb_alt shot_url breadcrumb_ld thumb_blurhash game_blurhash shot_blurhash '
     'thumb_data_url game_data_url shot_data_url').split()
 _HTML_CONSTANTS = ('METRICS_ED FULL_TICK NONE_TICK EYE_ICON RUNS_ICON GAMES_ICON '

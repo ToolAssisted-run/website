@@ -2248,7 +2248,7 @@ if (submitForm) {
             o.value === 'movie'
               ? 'the movie file'
               : o.value === 'encode'
-                ? 'the video encode'
+                ? 'the verification encode'
                 : recordSecondsSource === 'movie'
                   ? 'the archived movie'
                   : 'the archived record';
@@ -2683,6 +2683,8 @@ if (submitForm) {
         });
       }
       paintKind();
+      // the rows are filled now: mark the one main_encode names
+      if ('main_encode' in fields) altPaint();
       var pick = submitForm.querySelector('.authpick');
       if (fields.authors && pick && pick.setAuthors)
         pick.setAuthors(fields.authors.split(',').filter(Boolean));
@@ -3098,13 +3100,16 @@ if (submitForm) {
           : submitForm.querySelector('[name=consent]').checked;
       return false;
     }
-    // ---- alternate encodes: rows beside the main encode ----
+    // ---- alternate encodes: rows beside the verification encode ----
     // Each row is a link with the title and description the run page's
     // selector shows for it. The rows are plain named inputs, so a new run
     // sends them with the form and a draft keeps them; an edit states them
-    // as a whole. A link is checked the way the main one is, by the
-    // archivist. These are declarations on purpose: a draft or a record may
-    // fill the rows before the lines below them have run.
+    // as a whole. A link is checked the way the verification encode is, by
+    // the archivist. One row may be made main: the hidden main_encode field
+    // names its link (empty: the verification encode is the main one), so
+    // it travels with the form and the draft too. These are declarations on
+    // purpose: a draft or a record may fill the rows before the lines below
+    // them have run.
     function altRows() {
       return Array.prototype.slice.call(
         document.querySelectorAll('#s-altenc-list .altenc')
@@ -3158,10 +3163,11 @@ if (submitForm) {
         paintPanels();
         return;
       }
-      var main = document.getElementById('s-encode');
-      if (main && main.value.trim() === url) {
+      var verifyInp = document.getElementById('s-encode');
+      if (verifyInp && verifyInp.value.trim() === url) {
         row.dataset.checked = url;
-        altSay(row, '✗ this is the main encode', 'enc-bad');
+        row.dataset.thumb = '';
+        altSay(row, '✗ this is the verification encode', 'enc-bad');
         paintPanels();
         return;
       }
@@ -3177,6 +3183,7 @@ if (submitForm) {
           if (f.url.value.trim() !== url) return; // the field moved on
           row.dataset.checked = url;
           row.dataset.good = j.ok ? '1' : '';
+          row.dataset.thumb = j.ok && j.thumb ? j.thumb : '';
           altSay(
             row,
             j.ok
@@ -3197,14 +3204,38 @@ if (submitForm) {
           paintPanels();
         });
     }
+    // the alternate made main: the row whose link main_encode names
+    function altMainInput() {
+      return document.getElementById('s-main-encode');
+    }
+    function altMainRow() {
+      return altRows().filter(function (row) {
+        return row.classList.contains('altenc-main');
+      })[0];
+    }
     // the first row cannot go up, the last cannot go down, and a run takes
-    // five alternates at most
+    // five alternates at most. The row main_encode names is marked, and a
+    // name no row answers to any more (its row was removed) is let go.
     function altPaint() {
       var rows = altRows();
+      var mainInp = altMainInput();
+      var mainUrl = mainInp ? mainInp.value.trim() : '';
+      var marked = false;
       rows.forEach(function (row, i) {
         row.querySelector('.orderbtn.up').disabled = i === 0;
         row.querySelector('.orderbtn.down').disabled = i === rows.length - 1;
+        var isMain =
+          !marked && !!mainUrl && altFields(row).url.value.trim() === mainUrl;
+        if (isMain) marked = true;
+        row.classList.toggle('altenc-main', isMain);
+        var btn = row.querySelector('.altenc-promote');
+        btn.setAttribute('aria-pressed', isMain ? 'true' : 'false');
+        btn.textContent = isMain ? 'Main' : 'Make main';
+        btn.title = isMain
+          ? 'The run page opens on this encode and its thumbnail stands for the run. Press again to make the verification encode the main one'
+          : 'Show this encode first on the run page and use its thumbnail for the run; the verification encode stays the one verified';
       });
+      if (mainInp && mainUrl && !marked) mainInp.value = '';
       var add = document.getElementById('s-altenc-add');
       if (add) {
         add.disabled = rows.length >= 5;
@@ -3229,6 +3260,10 @@ if (submitForm) {
         if (entry.url && !entry.title) row.dataset.untitled = entry.url;
       }
       f.url.addEventListener('input', function () {
+        // the main one stays main under its new link
+        var mainInp = altMainInput();
+        if (mainInp && row.classList.contains('altenc-main'))
+          mainInp.value = f.url.value.trim();
         clearTimeout(row.altTimer);
         row.altTimer = setTimeout(function () {
           altCheck(row);
@@ -3250,30 +3285,23 @@ if (submitForm) {
         row.remove();
         altChanged();
       });
-      // this one becomes the main encode, and the main one takes its place
-      // here: it needs the title a main encode never had
+      // this one becomes the main encode: the run page opens on it and its
+      // thumbnail stands for the run. Nothing moves, the verification
+      // encode least of all; pressed again, the verification encode is the
+      // main one once more.
       row
         .querySelector('.altenc-promote')
         .addEventListener('click', function () {
-          var main = document.getElementById('s-encode');
+          var mainInp = altMainInput();
           var mine = f.url.value.trim();
-          if (!main || !mine) return;
-          var was = main.value.trim();
-          main.value = mine;
-          main.dispatchEvent(new Event('input', { bubbles: true }));
-          if (!was) {
-            row.remove();
-            altChanged();
+          if (!mainInp) return;
+          if (row.classList.contains('altenc-main')) mainInp.value = '';
+          else if (mine) mainInp.value = mine;
+          else {
+            altSay(row, '✗ give this encode its link first', 'enc-bad');
             return;
           }
-          f.url.value = was;
-          f.title.value = '';
-          f.desc.value = '';
-          delete row.dataset.untitled;
-          f.title.placeholder = 'Title for the encode that was the main one';
-          altCheck(row);
           altChanged();
-          f.title.focus();
         });
       list.appendChild(row);
       altPaint();
@@ -3285,12 +3313,20 @@ if (submitForm) {
         }, 0);
       return row;
     }
-    // the rows as a record or a draft has them
+    // the rows as a record or a draft has them, with the one marked main
     function altSet(entries) {
       altRows().forEach(function (row) {
         row.remove();
       });
       (entries || []).forEach(altAdd);
+      var mainInp = altMainInput();
+      if (mainInp)
+        mainInp.value =
+          (
+            (entries || []).filter(function (e) {
+              return e && e.main;
+            })[0] || {}
+          ).url || '';
       altPaint();
     }
     var altAddBtn = document.getElementById('s-altenc-add');
@@ -3709,9 +3745,14 @@ if (submitForm) {
           (submitForm.querySelector('[name=authors]').value || '')
             .split(',')
             .join(', ');
-        // the poster is whatever the live check already resolved and drew
+        // the poster is whatever the live check already resolved and drew:
+        // the main encode's, an alternate's when one is made main
         var poster = document.getElementById('pv-poster');
-        if (!encodeThumb.hidden && encodeThumb.src) {
+        var mainRow = altMainRow();
+        if (mainRow && mainRow.dataset.thumb) {
+          document.getElementById('pv-thumb').src = mainRow.dataset.thumb;
+          poster.hidden = false;
+        } else if (!encodeThumb.hidden && encodeThumb.src) {
           document.getElementById('pv-thumb').src = encodeThumb.src;
           poster.hidden = false;
         } else poster.hidden = true;
@@ -3789,6 +3830,8 @@ if (submitForm) {
           fd.append('alt_title', title);
           fd.append('alt_desc', desc);
         });
+        // and which of them is main (none: the verification encode is)
+        fd.append('main_encode', (altMainInput() || {}).value || '');
         fd.append('content_warnings_set', '1');
         submitForm
           .querySelectorAll('[name=content_warnings]:checked')
