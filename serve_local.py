@@ -352,18 +352,19 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
 
         # Handle Markdown / rules preview
         if url_path == '/api/preview':
-            text = ''
-            # Extract notes or rules from multipart or form body
-            m = re.search(rb'name="notes"\r?\n\r?\n(.*?)\r?\n--', raw_body, re.S)
-            if not m:
-                m = re.search(rb'name="rules"\r?\n\r?\n(.*?)\r?\n--', raw_body, re.S)
-            if m:
-                text = m.group(1).decode('utf-8', errors='ignore')
-            elif b'=' in raw_body:
-                qs = urllib.parse.parse_qs(raw_body.decode('utf-8', errors='ignore'))
-                text = (qs.get('notes') or qs.get('rules') or [''])[0]
+            def form_field(name):
+                pat = rb'name="' + name.encode('ascii') + rb'"\r?\n\r?\n(.*?)\r?\n--'
+                m = re.search(pat, raw_body, re.S)
+                if m:
+                    return m.group(1).decode('utf-8', errors='ignore')
+                if b'=' in raw_body:
+                    qs = urllib.parse.parse_qs(raw_body.decode('utf-8', errors='ignore'))
+                    return (qs.get(name) or [''])[0]
+                return ''
 
-            rendered = markup.render(text, refs=markup.PlainRefs()) if markup else f"<p>{text}</p>"
+            text = form_field('notes') or form_field('rules')
+            atts = markup.parse_attachments(form_field('attachments')) if markup else {}
+            rendered = markup.render(text, refs=markup.PlainRefs(), attachments=atts) if markup else f"<p>{text}</p>"
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.end_headers()

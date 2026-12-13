@@ -168,7 +168,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
         legacy = (request.form.get('format') or request.form.get('dialect') or '').strip() == 'legacy'
         if not legacy:
             import markup
-            resp = jsonify({'ok': True, 'html': markup.render(text, refs=markup.PlainRefs())})
+            atts = markup.parse_attachments(request.form.get('attachments'))
+            resp = jsonify({'ok': True, 'html': markup.render(text, refs=markup.PlainRefs(), attachments=atts)})
         else:
             import wikitext
             def refs(markup):

@@ -797,7 +797,14 @@ page (the run's title owns the first). `archivist/markup.py` is the only
 renderer (built on a CommonMark library, not regexes): the generator renders
 published pages with it and the archivist renders every live preview with it
 (`/api/preview`), so a preview cannot drift from the page. The formatting
-guide at `/formatting/` documents it from the same list the tests use. The
+guide at `/formatting/` documents it from the same list the tests use. Because
+attachable filename extensions (such as `.py`, `.sh`, `.md`, `.nl`, `.pl`,
+`.mc`) overlap with country-code TLDs that linkifiers otherwise auto-link as
+external websites, bare filenames with attachable extensions are resolved against
+the run's attached files: attached filenames link to the attachment's raw
+archive URL, unattached ones stay plain text (requiring explicit link syntax
+when a hyperlink is intended), while website TLDs (`.com`, `.ua`, `.org`, etc.)
+and explicit `http(s)://` URLs still link out as before. The
 submission notes field keeps Markdown as plain text and offers a toolbar for
 common inline and block constructs, links, and tables; its Ctrl/Cmd shortcuts
 work on both desktop platforms. Pasting an HTTP(S) URL over selected notes

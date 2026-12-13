@@ -3721,6 +3721,30 @@ if (submitForm) {
     });
     checkEncode();
 
+    // Map active attachment filenames to their raw archive URLs (or '#' for
+    // staged/replaced local files) so live preview links match published pages.
+    function previewAttachments() {
+      var attMap = {};
+      var canLinkExisting = editRecord && editRecord.run && gameData && gameData.raw;
+      existingAttachments.forEach(function (att) {
+        if (deletedAttachments.has(att.name)) return;
+        attMap[att.name] =
+          !replacedAttachments.has(att.name) && canLinkExisting
+            ? gameData.raw +
+              '/games/' +
+              editRecord.run.game +
+              '/runs/' +
+              editRecord.run.id +
+              '/' +
+              att.file
+            : '#';
+      });
+      stagedAttachments.forEach(function (f) {
+        if (f && f.name) attMap[f.name] = '#';
+      });
+      return attMap;
+    }
+
     document
       .getElementById('s-preview-btn')
       .addEventListener('click', function () {
@@ -3765,6 +3789,7 @@ if (submitForm) {
           'notes',
           submitForm.querySelector('[name=notes]').value || ''
         );
+        previewForm.append('attachments', JSON.stringify(previewAttachments()));
         fetch(api + '/api/preview', {
           method: 'POST',
           body: previewForm,

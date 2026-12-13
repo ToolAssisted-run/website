@@ -124,6 +124,30 @@ def main():
     ck('an id is made safe', '"' not in re.search(r'id="([^"]*)"', R('## T {#a"b}')).group(1) if re.search(r'id="([^"]*)"', R('## T {#a"b}')) else True)
     ck('empty and None are empty', R('') == '' and R(None) == '')
 
+    # ---- attachments & filename vs TLD disambiguation ----
+    atts = {
+        'sscodes.py': 'https://raw.githubusercontent.com/ToolAssisted-run/archive/main/games/nes/ss/runs/M1/attachments/sscodes.py',
+        'CrashColumns.lua': 'https://raw.githubusercontent.com/ToolAssisted-run/archive/main/games/nes/ss/runs/M1/attachments/CrashColumns.lua',
+    }
+    ck('unattached .py/.sh/.md/.nl/.pl/.mc stays plain text',
+       '<a' not in R('See sscodes.py, run.sh, notes.md, info.nl, tool.pl, card.mc.'),
+       R('See sscodes.py, run.sh, notes.md, info.nl, tool.pl, card.mc.'))
+    ck('attached .py links to attachment URL',
+       f'<a href="{atts["sscodes.py"]}">sscodes.py</a>' in R('A Python tool, sscodes.py, does this.', attachments=atts))
+    ck('attached non-TLD filename links to attachment URL',
+       f'<a href="{atts["CrashColumns.lua"]}">CrashColumns.lua</a>:' in R('- CrashColumns.lua: logs.', attachments=atts))
+    ck('code span keeps attached filename as code',
+       '<code>sscodes.py</code>' in R('Use `sscodes.py` here.', attachments=atts) and '<a' not in R('Use `sscodes.py` here.', attachments=atts))
+    ck('unattached markdown link [sscodes.py](sscodes.py) stays plain text',
+       '<a' not in R('[sscodes.py](sscodes.py)') and '[sscodes.py](sscodes.py)' in R('[sscodes.py](sscodes.py)'))
+    ck('attached markdown link [tool](sscodes.py) links to attachment URL',
+       f'<a href="{atts["sscodes.py"]}">tool</a>' in R('[tool](sscodes.py)', attachments=atts))
+    ck('explicit scheme http://sscodes.py still links',
+       '<a href="http://sscodes.py">http://sscodes.py</a>' in R('http://sscodes.py'))
+    ck('website TLDs .com and .ua still link as external websites',
+       '<a href="http://sscodes.com">sscodes.com</a>' in R('sscodes.com and sscodes.ua')
+       and '<a href="http://sscodes.ua">sscodes.ua</a>' in R('sscodes.com and sscodes.ua'))
+
     # ---- inline ----
     ck('inline rendering has no paragraph', markup.render_inline('**x** [M7]', refs=Refs()).startswith('<strong>x</strong>'))
 

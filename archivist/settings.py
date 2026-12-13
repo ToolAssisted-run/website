@@ -18,7 +18,10 @@ import urllib.parse
 import urllib.request
 import zlib
 
+from attach_exts import ATTACH_EXTS, SAVE_ARCHIVE_EXTS, SAVE_EXTS
 import movieparse
+
+MOVIE_EXTS = set(movieparse.PARSERS) | set(movieparse.KNOWN_UNPARSED)
 
 ARCHIVE = pathlib.Path(os.environ.get('ARCHIVE_DIR', '/opt/archivist/archive'))
 
@@ -123,36 +126,6 @@ ROLE_2FA_FROM = os.environ.get('ROLE_2FA_FROM', '2026-10-27').strip()
 # turning the second factor on is felt at once, long enough that a role
 # holder without it does not turn every request into a call to the forum
 ROLE_2FA_RECHECK_SECONDS = float(os.environ.get('ROLE_2FA_RECHECK_SECONDS', '60'))
-
-MOVIE_EXTS = set(movieparse.PARSERS) | set(movieparse.KNOWN_UNPARSED)
-
-ATTACH_EXTS = {
-    # Text documentation & configuration
-    '.txt', '.md', '.ini', '.cfg', '.conf', '.toml', '.json', '.yaml',
-    '.yml', '.xml', '.sync', '.properties', '.htm', '.html',
-    # Scripts, solvers & automation
-    '.lua', '.py', '.asm', '.cs', '.sh', '.bat', '.ps1', '.ahk',
-    '.js', '.ts', '.pl', '.c', '.cpp', '.h', '.java', '.tcl',
-    '.rb', '.vbs', '.avs',
-    # Memory watch, symbols & debugging
-    '.wch', '.watch', '.sym', '.map', '.dbg', '.nl', '.bpt', '.gdb', '.lst',
-    # Cheats & emulator layout configs
-    '.cht', '.clt', '.pat', '.uae', '.lay',
-    # Subtitles & commentary tracks
-    '.srt', '.ass', '.ssa', '.ytt',
-    # Data logs & source diffs
-    '.csv', '.log', '.diff', '.patch',
-}
-
-# Save files and memory cards, attached as they are (binary). The archive's
-# validate.py explains where each type comes from; this is the fallback for
-# when the archive has no validator to read, and the roster is read from it
-# the same way as the others so the two cannot drift. A .zip is accepted only
-# when every file inside is one of these (see save_attachment_refusal).
-SAVE_EXTS = {'.ps2', '.mcd', '.mcr', '.mc', '.sav', '.srm', '.eep', '.sra',
-             '.fla', '.gci', '.raw', '.dsv'}
-
-SAVE_ARCHIVE_EXTS = {'.zip'}
 
 # The archive is the authority on what it will hold, and its rules live in
 # its own validate.py. Intake reads them there rather than keeping a second

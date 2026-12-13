@@ -365,6 +365,15 @@ class SiteRefs:
     def user(self, name, label):
         return user_ref_html(name, self.rel, label)
 
+def run_attachments(r):
+    """Map attachment filenames to their raw archive URLs for notes linking."""
+    atts = r.get('attachments') or []
+    if not atts or not r.get('_game'):
+        return None
+    base = f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}'
+    return {a['file'].split('/')[-1]: f'{base}/{a["file"]}'
+            for a in atts if a.get('file')}
+
 def notes_html(r, rel='../../'):
     """A run's notes as published: in the language the run's flag names. The
     archive's own header (an import's disclaimer, the leading quote block) is
@@ -376,7 +385,8 @@ def notes_html(r, rel='../../'):
     n = 0
     while n < len(lines) and lines[n].startswith('>'):
         n += 1
-    return markup.render('\n'.join(lines[n:]), refs=SiteRefs(rel))
+    return markup.render('\n'.join(lines[n:]), refs=SiteRefs(rel),
+                         attachments=run_attachments(r))
 
 def md_html(text):
     """Rules and act notes: the current language, references resolved from

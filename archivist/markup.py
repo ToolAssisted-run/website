@@ -22,6 +22,7 @@ Cross-references need the archive to resolve; the caller passes `refs`, an
 object with run(id, label) and user(name, label) that answer HTML, or None to
 leave the reference as plain text."""
 import html
+import json
 import re
 
 from markdown_it import MarkdownIt
@@ -31,8 +32,45 @@ from mdit_py_plugins.container import container_plugin
 from mdit_py_plugins.deflist import deflist_plugin
 from mdit_py_plugins.footnote import footnote_plugin
 
+import attach_exts
+import movieparse
+
 SAFE_HREF = re.compile(r'^(https?://|mailto:|/|#|\./|\.\./|run:|user:)', re.I)
 HTTP = re.compile(r'^https?://', re.I)
+
+# Every filename extension that may be attached to a run, collected from the
+# shared attachment, save, archive, and movie format rosters.
+ATTACH_FILE_EXTS = frozenset(
+    attach_exts.ATTACH_EXTS
+    | attach_exts.SAVE_EXTS
+    | attach_exts.SAVE_ARCHIVE_EXTS
+    | {'.' + ext.lower() for ext in movieparse.PARSERS}
+    | {'.' + ext.lower() for ext in movieparse.KNOWN_UNPARSED}
+)
+_ATTACH_FILENAME = re.compile(r'^[^\s/\\:<>"]+\.[a-z0-9]+$', re.I)
+
+
+def _is_attach_filename(text):
+    """Return True if `text` is a bare filename with an attachable extension."""
+    if not _ATTACH_FILENAME.fullmatch(text):
+        return False
+    return ('.' + text.rsplit('.', 1)[-1].lower()) in ATTACH_FILE_EXTS
+
+
+def parse_attachments(raw):
+    """Parse a JSON attachment map `{filename: url}` keeping only safe hrefs."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        k: v for k, v in parsed.items()
+        if isinstance(k, str) and isinstance(v, str) and SAFE_HREF.match(v)
+    }
 RUN_REF = re.compile(r'\[M([0-9]+)\]')
 USER_REF = re.compile(r'\[user:([A-Za-z0-9. _-]{2,40})\]')
 SHORTHAND = re.compile(RUN_REF.pattern + '|' + USER_REF.pattern)
@@ -101,7 +139,7 @@ def parse_attrs(text):
 # ------------------------------------------------------------ the parser ----
 
 def _validate_link(url):
-    return bool(SAFE_HREF.match(url))
+    return bool(SAFE_HREF.match(url) or _is_attach_filename(url))
 
 
 def _directive_validator(name):
@@ -176,14 +214,15 @@ def _core_headings(state):
 
 
 def _core_inline(state):
-    """Walk every inline run: spans, references, images in links, and the
-    final attribute whitelist."""
+    """Walk every inline run: spans, attachments, references, images in links,
+    and the final attribute whitelist."""
     refs = state.env.get('refs') or PlainRefs()
+    attachments = state.env.get('attachments') or {}
     for block in state.tokens:
         _sanitize(block)
         if block.type != 'inline' or not block.children:
             continue
-        block.children = _frames(_refs(_clean(block.children), refs))
+        block.children = _frames(_refs(_attachments(_clean(block.children), attachments), refs))
     for t in state.tokens:
         _sanitize(t)
 
@@ -213,6 +252,84 @@ def _clean(children):
             t.meta = dict(t.meta or {}, classes=classes, fps=t.attrGet('fps'))
         _sanitize(t)
         out.append(t)
+    return out
+
+
+def _attachment_pattern(attachments):
+    """Build a regex matching any attached filename as a standalone prose token."""
+    if not attachments:
+        return None
+    names = sorted(attachments, key=len, reverse=True)
+    return re.compile(
+        r'(?<![A-Za-z0-9_./-])(' + '|'.join(re.escape(n) for n in names)
+        + r')(?=$|[\s,:;!?)\]"' + "'" + r']|\.(?=\s|$))'
+    )
+
+
+def _resolve_link_token(children, idx, attachments):
+    """Resolve or unwrap a link token that targets a bare attachable filename.
+
+    Returns (replacement_tokens, next_idx), or None when the link is a normal
+    external/site link that should be kept as-is.
+    """
+    t = children[idx]
+    j = idx + 1
+    while j < len(children) and children[j].type != 'link_close':
+        j += 1
+    href = t.attrGet('href') or ''
+    if t.markup == 'linkify':
+        inner = _text_of(children[idx + 1:j])
+        if inner.lower().startswith(('http://', 'https://', 'mailto:', '//')) or not _is_attach_filename(inner):
+            return None
+        if inner in attachments:
+            t.attrSet('href', attachments[inner])
+            return children[idx:j + 1], j + 1
+        return children[idx + 1:j], j + 1
+    if SAFE_HREF.match(href) or not _is_attach_filename(href):
+        return None
+    if href in attachments:
+        t.attrSet('href', attachments[href])
+        return children[idx:j + 1], j + 1
+    return [_text('['), *children[idx + 1:j], _text(f']({href})')], j + 1
+
+
+def _link_prose_attachments(content, att_pat, attachments):
+    """Split a text token's content around standalone attachment filenames."""
+    out, pos = [], 0
+    for m in att_pat.finditer(content):
+        if m.start() > pos:
+            out.append(_text(content[pos:m.start()]))
+        name = m.group(1)
+        out.append(_html(f'<a href="{esc(attachments[name])}">{esc(name)}</a>'))
+        pos = m.end()
+    if pos < len(content):
+        out.append(_text(content[pos:]))
+    return out
+
+
+def _attachments(children, attachments):
+    """Resolve bare filenames and attachment links against the run's attached
+    files; strip linkify auto-links for unattached attachment-extension names
+    so they stay plain text instead of becoming external website links."""
+    att_pat = _attachment_pattern(attachments)
+    out, i, link = [], 0, 0
+    while i < len(children):
+        t = children[i]
+        if t.type == 'link_open':
+            resolved = _resolve_link_token(children, i, attachments)
+            if resolved is not None:
+                tokens, i = resolved
+                out.extend(tokens)
+                continue
+            link += 1
+        elif t.type == 'link_close':
+            link = max(0, link - 1)
+        elif t.type == 'text' and link == 0 and att_pat is not None and att_pat.search(t.content):
+            out.extend(_link_prose_attachments(t.content, att_pat, attachments))
+            i += 1
+            continue
+        out.append(t)
+        i += 1
     return out
 
 
@@ -475,13 +592,13 @@ def engine():
     return md
 
 
-def render(text, refs=None):
+def render(text, refs=None, attachments=None):
     """The whole text as HTML."""
     text = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
-    return engine().render(text, {'refs': refs}).strip()
+    return engine().render(text, {'refs': refs, 'attachments': attachments or {}}).strip()
 
 
-def render_inline(text, refs=None):
+def render_inline(text, refs=None, attachments=None):
     """One run of text as inline HTML, no paragraph around it."""
     text = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
-    return engine().renderInline(text, {'refs': refs}).strip()
+    return engine().renderInline(text, {'refs': refs, 'attachments': attachments or {}}).strip()
