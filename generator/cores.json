@@ -54,6 +54,7 @@
   {"name": "PCem", "url": "https://github.com/ToolAssisted-run/chimera-core-pcem", "shown": "MS-DOS, Windows 3.1/95/98, Windows XP, Linux (x86)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
   {"name": "86Box", "url": "https://github.com/ToolAssisted-run/chimera-core-86box", "shown": "IBM PC, XT and AT, a 486 and a Pentium board (MS-DOS)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
   {"name": "QEMU", "url": "https://github.com/ToolAssisted-run/chimera-core-qemu", "shown": "A Pentium III-class PC with VGA, Sound Blaster 16 and floppy (MS-DOS, Windows 98, Linux)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
+  {"name": "Geardox", "url": "https://github.com/ToolAssisted-run/chimera-core-geardox", "shown": "Twelve PC/AT machines from a 386SX-20 to a Pentium 200 (MS-DOS)", "systems": [{"id": "DOS", "name": "MS-DOS"}]},
   {"name": "Ruffle", "url": "https://github.com/ToolAssisted-run/chimera-core-ruffle", "shown": "Flash", "systems": [{"id": "Flash", "name": "Flash"}]},
   {"name": "EKA2L1", "url": "https://github.com/ToolAssisted-run/chimera-core-eka2l1", "shown": "Symbian, Nokia N-Gage", "systems": [{"id": "SYMBIAN", "name": "Symbian (Nokia N-Gage)"}]},
   {"name": "touchHLE", "url": "https://github.com/ToolAssisted-run/chimera-core-touchhle", "shown": "iPhone OS 2.x-4.0", "systems": [{"id": "iOS", "name": "iPhone OS"}]},
