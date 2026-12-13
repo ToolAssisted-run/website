@@ -59,13 +59,17 @@ def request_build():
     _wake.set()
 
 
-def _incomplete(out):
+def _incomplete(out, tree):
     """The same gate the Pages deploy applies: a partial build must never
-    replace a whole site. Returns the reason, or None when complete."""
+    replace a whole site. Returns the reason, or None when complete.
+
+    The runs are counted in `tree`, the snapshot the build read: the live
+    checkout gains a run whenever a submission lands mid-build, and counting
+    there refused every build that a write overtook."""
     for f in ('index.html', 'assets/app.js', 'assets/style.css', '404.html'):
         if not (out / f).exists():
             return f'missing {f}'
-    runs = len(list(ARCHIVE.glob('games/*/*/runs/*/run.json')))
+    runs = len(list(tree.glob('games/*/*/runs/*/run.json')))
     rdir = out / 'runs'
     built = sum(1 for p in rdir.iterdir() if p.is_dir()) if rdir.is_dir() else 0
     if runs == 0 or built != runs:
@@ -185,7 +189,7 @@ def _build_once():
         shutil.rmtree(out, ignore_errors=True)
         raise RuntimeError(f'generator exited {r.returncode}: '
                            f'{(r.stderr or r.stdout)[-800:]}')
-    problem = _incomplete(out)
+    problem = _incomplete(out, tree)
     if problem:
         shutil.rmtree(out, ignore_errors=True)
         raise RuntimeError(f'build refused: {problem}')
