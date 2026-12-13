@@ -15,8 +15,9 @@ import { escapeHtml, rel } from './app.js';
 // four), and as many again come as the reader scrolls to the grid's end,
 // twice, then from the Load More button under it: from the rest of that
 // shard, then from the other shards in random order. The shards split the
-// pool, so no card comes twice. Only if no shard arrives do
-// the held thumbnails load.
+// pool, so no card comes twice in one pass. Once the pool is spent, it is
+// shuffled and dealt again, so the button never runs out. Only if no shard
+// arrives do the held thumbnails load.
 function shuffled(items) {
   var list = items.slice();
   for (var i = list.length - 1; i > 0; i--) {
@@ -73,6 +74,8 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
   for (var k = 0; k < count; k++) shards.push(k);
   shards = shuffled(shards);
   var queue = [];
+  // every card the shards brought, kept to deal again once the pool is spent
+  var deck = [];
 
   // the next shard's cards, shuffled, onto the queue; a shard that does not
   // arrive ends the fetching, so an offline reader is not sent round them all
@@ -91,6 +94,7 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
       .then(function (list) {
         var cards = Array.isArray(list) ? cardsOf(list.join('')) : [];
         if (!cards.length) shards = [];
+        deck = deck.concat(cards);
         queue = queue.concat(shuffled(cards));
       })
       .catch(function () {
@@ -98,16 +102,25 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
       });
   }
 
-  // n cards queued, or every shard spent
+  // n cards queued: from the shards while any is left, then the whole pool
+  // again, shuffled anew (copies: the cards dealt before stay on the grid)
   function fill(n) {
-    if (queue.length >= n || !shards.length) return Promise.resolve();
-    return fetchShard().then(function () {
-      return fill(n);
-    });
+    if (queue.length >= n) return Promise.resolve();
+    if (shards.length)
+      return fetchShard().then(function () {
+        return fill(n);
+      });
+    while (queue.length < n && deck.length)
+      queue = queue.concat(
+        shuffled(deck).map(function (card) {
+          return card.cloneNode(true);
+        })
+      );
+    return Promise.resolve();
   }
 
   function paintMore() {
-    if (more) more.hidden = !queue.length && !shards.length;
+    if (more) more.hidden = !queue.length && !shards.length && !deck.length;
   }
 
   if (!shards.length) {
