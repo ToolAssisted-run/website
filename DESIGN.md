@@ -527,10 +527,9 @@ live), then Random picks. None scrolls sideways: each is a grid four across
 (two on a phone) that starts with a few rows (eight slots for the lists:
 two rows of four, four of two on a phone; 32 for Random picks: eight rows
 of four, sixteen of two). No grid grows by itself as the reader scrolls.
-Each sits under a title bar that stands out however deep the grid above
-it was opened: a wide gap, then a bar on the counters' screen with a
-heavy green edge, the title large beside the ▶| mark, and a frame ruler
-along its foot. Its bottom-right
+Each sits under a title that stands out however deep the grid above it
+was opened: a wide gap, then the title large beside the ▶| mark, over a
+frame ruler. Its bottom-right
 slot is the **more tile**: the run that would come there, darkened under a
 heavy shade with a big plus. A press puts that run in its place and deals
 twenty rows more of the same list (as many cards as the grid is wide for
@@ -590,8 +589,7 @@ emulator's on-screen readout gives the archive's real totals of movie frames
 and rerecords (summed from what each movie states); the headline ends in a
 blinking frame-advance cursor (`steps()`, still under reduced motion); the
 counters sit on a scanlined, slightly see-through screen (the brand's plate
-in the dark, a pale one in the light), and so do the grids' title bars;
-the cards
+in the dark, a pale one in the light); the cards
 are three parts picture to one part words (the system and Pending, when
 applicable, on the picture; Verified and Unclassified have no badge, leaving
 the upper right open. The length sits lower right, likes stacked above views

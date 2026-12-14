@@ -1,6 +1,6 @@
 /* toolAssisted.run — the front page dressed as what it archives: the frames
    of the runs behind the welcome, an emulator's readout over it, the counters
-   on a screen, a titled bar over every grid (views/home.py, home.html).
+   on a screen, a large title over every grid (views/home.py, home.html).
    The glows are dark-theme only; everything else reads in both themes. */
 
 :root {
@@ -221,11 +221,10 @@ body {
   color: var(--home-screen-label);
 }
 
-/* ---- grid titles: a bar of their own between the grids ----
+/* ---- grid titles: set well apart from the grids ----
    A grid pressed open runs many rows deep, so its title must stand out from
-   the cards around it: a wide gap above, then a bar on the counters' screen
-   (scanlined, a pale plate in the light) with a heavy green edge, the title
-   large beside a frame-advance mark, and a frame ruler along its foot. */
+   the cards around it: a wide gap above, the title large beside a
+   frame-advance mark, and a frame ruler under it. */
 section:has(> h2) {
   margin-top: 64px;
 }
@@ -234,22 +233,11 @@ section > h2 {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 14px 22px 24px;
+  gap: 12px;
+  padding-bottom: 16px;
   margin-bottom: 18px;
-  border: 4px solid var(--hair);
-  border-left: 14px solid var(--home-green);
-  border-radius: 12px;
-  background:
-    repeating-linear-gradient(
-      to bottom,
-      var(--home-screen-scan) 0 1px,
-      transparent 1px 3px
-    ),
-    var(--home-screen-bg);
-  box-shadow: var(--shadow);
   font-family: "JetBrains Mono", ui-monospace, monospace;
-  font-size: clamp(1.35rem, 1rem + 1.5vw, 1.9rem);
+  font-size: clamp(1.215rem, 0.9rem + 1.35vw, 1.71rem);
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: 0.01em;
@@ -265,9 +253,9 @@ section > h2::before {
 section > h2::after {
   content: "";
   position: absolute;
-  left: 22px;
-  right: 22px;
-  bottom: 8px;
+  left: 0;
+  right: 0;
+  bottom: 0;
   height: 9px;
   background:
     linear-gradient(90deg, var(--home-green) 0 2px, transparent 2px) 0 0 / 80px
@@ -284,14 +272,7 @@ section > h2::after {
 
   section > h2 {
     gap: 10px;
-    padding: 10px 14px 20px;
-    border-left-width: 10px;
-  }
-
-  section > h2::after {
-    left: 14px;
-    right: 14px;
-    bottom: 6px;
+    padding-bottom: 14px;
   }
 }
 
