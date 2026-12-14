@@ -3,36 +3,37 @@ import hashlib
 import json
 
 from config import OUT
-from model import archived_at, games, is_unclassified, nlikes, nvisits, runs
+from model import archived_at, games, is_unclassified, nlikes, nvisits, runs, visits_known
 from views.game_pages import combo_iter, combo_section
 from render import (HOME_WALL_ROWS, SITE_URL, WALL_COLS, compose_wall, page, tpl,
                     wall_order, wall_slice)
 
 
-def fresh_selection(all_runs, slots=8):
-    """The last runs to arrive, newest first. No balancing: the shelf answers
+def fresh_selection(all_runs, slots=None):
+    """The last runs to arrive, newest first. No balancing: the list answers
     "what was just added", so a bulk import legitimately fills it while it is
-    the newest thing here."""
+    the newest thing here. The runs list sorts the same way (?sort=archived)."""
     return sorted(all_runs, key=lambda r: (archived_at(r), r.get('submitted') or '',
                                            r['id']), reverse=True)[:slots]
 
-def liked_selection(all_runs, slots=12):
+def liked_selection(all_runs, slots=None):
     """The most-starred runs, ties to the newer arrival. Nothing with zero
-    stars: an empty shelf says more than a shelf of unliked filler."""
+    stars: an empty grid says more than a grid of unliked filler."""
     liked = [r for r in all_runs if nlikes(r) > 0]
     return sorted(liked, key=lambda r: (nlikes(r), archived_at(r),
                                         r.get('submitted') or '', r['id']),
                   reverse=True)[:slots]
 
-def viewed_selection(all_runs, slots=12):
+def viewed_selection(all_runs, slots=None):
     """The most-visited runs, ties to the newer arrival; nothing unseen."""
     seen = [r for r in all_runs if nvisits(r) > 0]
     return sorted(seen, key=lambda r: (nvisits(r), archived_at(r),
                                        r.get('submitted') or '', r['id']),
                   reverse=True)[:slots]
 
-SHELF_SLOTS = 30     # cards on each one-row shelf: plenty to scroll through
-PICKS_SHOWN = 24     # cards Random picks deals at a time: six rows of four
+HOME_START = 8       # slots each list grid starts with: two rows of four, four of two on a phone
+SHELF_CHUNK = 84     # cards in one file of a list, read in order as its more tile is pressed
+PICKS_SHOWN = 24     # slots Random picks starts with and deals as the reader scrolls: six rows of four
 PICKS_SHARD = 72     # cards in one shard file the browser draws them from: three deals
 
 def random_selection(all_runs, shown):
@@ -115,8 +116,50 @@ def write_pick_shards(pool):
         stamp.update(blob.encode())
     return count, stamp.hexdigest()[:12]
 
-_shown = (fresh_selection(runs, slots=SHELF_SLOTS) + liked_selection(runs, slots=SHELF_SLOTS)
-          + viewed_selection(runs, slots=SHELF_SLOTS))
+def write_shelf_files(key, rest):
+    """Write the part of a list past what the page shows as files of
+    ready-made cards, in order (assets/shelves/<key>/<n>.json), and return
+    how many there are and a stamp of their content.
+
+    The list is the whole of it: a press of the more tile deals the next
+    twenty rows, and the files are read one after another as far as the
+    reader goes. The page itself ships the first cards, so the files start
+    with the run under the tile."""
+    shelf_dir = OUT / 'assets' / 'shelves' / key
+    shelf_dir.mkdir(parents=True, exist_ok=True)
+    count = -(-len(rest) // SHELF_CHUNK)
+    stamp = hashlib.sha1()
+    for k in range(count):
+        cards = [str(tpl('_pick_card.html', r=r)).strip()
+                 for r in rest[k * SHELF_CHUNK:(k + 1) * SHELF_CHUNK]]
+        blob = json.dumps(cards, ensure_ascii=False, separators=(',', ':'))
+        (shelf_dir / f'{k}.json').write_text(blob, encoding='utf-8')
+        stamp.update(blob.encode())
+    return count, stamp.hexdigest()[:12]
+
+def home_shelf(key, title, sort, full):
+    """One list grid as the page starts it: the first HOME_START slots, the
+    last of them the more tile over the run that comes next, or every run as
+    a card when they all fit. `sort` is the runs list's order for the same
+    criterion: the title links there, and so does the tile without script."""
+    if len(full) <= HOME_START:
+        cards, nxt, rest = full, None, []
+    else:
+        cards, nxt, rest = full[:HOME_START - 1], full[HOME_START - 1], full[HOME_START - 1:]
+    files, stamp = write_shelf_files(key, rest) if rest else (0, '')
+    return {'key': key, 'title': title, 'href': f'browse/?sort={sort}', 'cards': cards,
+            'next': nxt, 'files': files, 'stamp': stamp}
+
+_fresh = fresh_selection(runs)
+_liked = liked_selection(runs)
+_viewed = viewed_selection(runs) if visits_known else []
+_shelves = [home_shelf('fresh', 'Freshly archived', 'archived', _fresh)]
+if _liked:
+    _shelves.append(home_shelf('liked', 'Most liked', 'stars', _liked))
+if _viewed:
+    _shelves.append(home_shelf('viewed', 'Most viewed', 'views', _viewed))
+# what the page shows of each list at first: Random picks is for the rest
+_shown = _fresh[:HOME_START] + _liked[:HOME_START] + _viewed[:HOME_START]
 _pool = random_selection(runs, _shown)
 _shards, _shard_stamp = write_pick_shards(_pool)
 _wall = compose_wall(wall_slice(wall_order(), 0, WALL_COLS * HOME_WALL_ROWS),
@@ -126,9 +169,7 @@ _frames, _rerecords = movie_totals(runs)
 body = tpl('home.html',
            total_likes=sum(nlikes(r) for r in runs),
            total_views=sum(nvisits(r) for r in runs),
-           fresh=fresh_selection(runs, slots=SHELF_SLOTS),
-           liked=liked_selection(runs, slots=SHELF_SLOTS),
-           viewed=viewed_selection(runs, slots=SHELF_SLOTS),
+           shelves=_shelves,
            picks=_pool[:PICKS_SHOWN], picks_shown=PICKS_SHOWN,
            picks_shards=_shards, picks_stamp=_shard_stamp,
            hero_wall=_wall, total_frames=_frames, total_rerecords=_rerecords)

@@ -1,6 +1,7 @@
 """View: browse (renders on import; see views/__init__)."""
 from config import OUT
 from model import (
+    archived_at,
     board_date,
     cat_label,
     eff_state,
@@ -10,14 +11,21 @@ from model import (
     is_unclassified,
     live_groups,
     nlikes,
+    nvisits,
     run_metric_defs,
     runs,
     systems,
     tool_family,
+    visits_known,
 )
 from render import page, primary_metric_html, tpl
 
 # ---- browse page (client-side search / facets / sort) ----
+# each run's place in arrival order, newest first: the order of the home
+# page's Freshly archived, and the tie-break of its Most liked and Most
+# viewed, which link here sorted the same way (?sort=archived|stars|views)
+arrival_rank = {r['id']: n for n, r in enumerate(sorted(
+    runs, key=lambda r: (archived_at(r), r.get('submitted') or '', r['id']), reverse=True))}
 index = []
 tool_names, tool_counts = {}, {}
 for r in sorted(runs, key=lambda r: (board_date(r), r.get('submitted') or ''), reverse=True):
@@ -42,6 +50,8 @@ for r in sorted(runs, key=lambda r: (board_date(r), r.get('submitted') or ''), r
         'metric': run_metric_defs(r)[0]['label'],
         'result': primary_metric_html(r),
         'stars': nlikes(r),
+        'ra': arrival_rank[r['id']],
+        **({'views': nvisits(r)} if visits_known else {}),
         # follows the same date logic used in author's runs / leaderboard (board_date)
         'date': board_date(r), 'state': 'verified' if state == 'imported' else state,
     })
@@ -56,7 +66,8 @@ tool_opts = sorted(((k, f'{n} ({tool_counts[k]})') for k, n in tool_names.items(
                    key=lambda opt: opt[1].lower())
 if 'none' in tool_names:
     tool_opts.append(('none', f'Not stated ({tool_counts["none"]})'))
-body = tpl('browse.html', index=index, sys_opts=sys_opts, group_opts=group_opts, tool_opts=tool_opts)
+body = tpl('browse.html', index=index, sys_opts=sys_opts, group_opts=group_opts, tool_opts=tool_opts,
+           visits_known=visits_known)
 (OUT / 'browse').mkdir(exist_ok=True)
 (OUT / 'browse' / 'index.html').write_text(page(
     'All TAS runs', body, '../', '', 'Runs',

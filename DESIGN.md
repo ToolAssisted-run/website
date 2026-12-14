@@ -520,10 +520,31 @@ the space to the right of the video player in a vertical scrollable column
 (YouTube style) with compact horizontal cards; on mobile/tablet viewports, it
 wraps down below the player as a horizontal scrolling reel.
 
-**Random picks** (home page) is the shelf for the runs the others never
+**The home page's run grids**: Freshly archived (every run, newest
+arrival first), Most liked (every starred run, most stars first) and Most
+viewed (every visited run, most visits first, only where visit counts
+live), then Random picks. None scrolls sideways: each is a grid four across
+(two on a phone) that starts with a few rows (two rows of four for the
+lists, four of two on a phone; six rows for Random picks). Its bottom-right
+slot is the **more tile**: the run that would come there, darkened under a
+heavy shade with a big plus. A press puts that run in its place and deals
+twenty rows more of the same list (as many cards as the grid is wide for
+each, plus as many as keep the tile in the bottom-right slot), and the tile
+moves to the new bottom-right; when a list is spent the tile goes. A
+list's title links to the runs list sorted the same way (`browse/?sort=`
+`archived`, `stars` or `views`; the runs list offers those orders, ties to
+the newer arrival as here, and keeps the order in its address), and so does
+its tile for a reader without scripting (with it, a press that asks for a
+new tab still opens the list). The lists ship their first seven cards and
+the tile in the page; the rest is written in order as files of ready-made
+cards (`assets/shelves/<list>/<n>.json`, 84 cards each, starting with the
+run under the tile), read one after another as far as the reader goes.
+
+**Random picks** (home page) is the grid for the runs the others never
 reach: Most liked and Most viewed only show what already has attention, so a
 run nobody has starred or opened has nowhere else to appear once it leaves
-Freshly archived. Its pool is every run on none of the other shelves with no
+Freshly archived. Its pool is every run the other grids do not start with
+(their first eight slots) with no
 stars and no visits (the rest join, quiet ones first, only while fewer than
 72 quiet runs remain), and only ever the best run of a category, the one its
 board puts first (an obsoleted run, a pending one or an author's slower
@@ -534,20 +555,19 @@ so the dice are the reader's: the pool is written as shard files of
 ready-made cards (`assets/picks/<n>.json`, at most 72 cards each, dealt round
 the pool so each mixes all of it, fetched under a stamp of their content
 because the pool moves with the archive and not with the site's commit), and
-the browser fetches one shard at random and deals 24 of its cards at random.
-Unlike the other shelves (one row of 30, scrolled sideways), Random picks is
-a fixed grid four across (two on a phone), six rows dealt at a time. Six
-rows more come by themselves as the reader scrolls to the grid's end, twice
-(they start a row early, and each answers a scroll of the reader's, so a
-screen tall enough to show the end at once spends none on arrival); after
-that a Load More button under it deals twenty rows a press (as many cards
-as the grid is wide for each: 80 across four, 40 across two), fetching as
-many shards as that takes. Two automatic deals keep the footer under the
-grid within reach, and they cost no request: a shard is three of them.
-Later deals come from the other shards in random order, so no card comes
-twice in one pass through the pool. The button never runs out: once every
-card has been dealt, the pool is shuffled anew and dealt again, as often as
-the reader presses. It reads "Loading…" while a deal is under way.
+the browser fetches one shard at random and fills 24 slots from it at
+random, the last the more tile. Six rows more come by themselves as the
+reader scrolls to the grid's end, twice (they start a row early, and each
+answers a scroll of the reader's, so a screen tall enough to show the end
+at once spends none on arrival; the lists above have none, so scrolling
+past them never grows them); after that the tile deals twenty rows a press
+(80 across four, 40 across two), fetching as many shards as that takes.
+Two automatic deals keep the footer under the grid within reach, and they
+cost no request: a shard is three of them. Later deals come from the other
+shards in random order, so no card comes twice in one pass through the
+pool. Its tile never goes: once every card has been dealt, the pool is
+shuffled anew and dealt again, as often as the reader presses. A tile
+shows "…" while a deal is under way.
 The page itself ships 24 cards of the pool inside `noscript`: a reader
 without scripting sees them as they are, and with scripting they are laid out
 at once with their thumbnails held back (the blurred placeholder shows) until
@@ -572,9 +592,7 @@ and rerecords (summed from what each movie states); the headline ends in a
 blinking frame-advance cursor (`steps()`, still under reduced motion); the
 counters sit on a scanlined, slightly see-through screen (the brand's plate
 in the dark, a pale one in the light); every
-shelf title carries a ▶| mark over a frame ruler, and a dial on the ruler
-marks the part of the shelf in view, moving as it scrolls, and dragging it
-scrolls the shelf; the shelf cards
+grid title carries a ▶| mark over a frame ruler; the cards
 are three parts picture to one part words (the system and Pending, when
 applicable, on the picture; Verified and Unclassified have no badge, leaving
 the upper right open. The length sits lower right, likes stacked above views

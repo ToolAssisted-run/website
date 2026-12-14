@@ -1,9 +1,20 @@
 {# A run as a shelf card. Home shelves put stars and views on the thumbnail;
    other horizontal rows keep them in the footer. #}
 {% macro run_card(r, prefix='runs/', counts_in_thumb=false) %}
+<a class="card" href="{{ prefix }}{{ r['id'] }}/">{{ card_body(r, counts_in_thumb) }}</a>
+{% endmacro %}
+
+{# The home grids' more tile: the bottom-right slot, showing the run that would
+   come there, darkened under a big plus. A press deals more of the same list
+   (page-home.js); without scripting it is a link to the whole list, sorted
+   the same way. The run is named in data-run, not linked: the tile is not it. #}
+{% macro more_tile(r, href, what) %}
+<a class="card moretile" href="{{ href }}" data-run="{{ r['id'] }}" aria-label="Show more: {{ what }}"><span class="moreprev" aria-hidden="true">{{ card_body(r, true) }}</span><span class="moreplus" aria-hidden="true">+</span></a>
+{% endmacro %}
+
+{% macro card_body(r, counts_in_thumb=false) %}
 {% set g = r['_game'] %}
 {% set rs, vs = eff_state(r) %}
-<a class="card" href="{{ prefix }}{{ r['id'] }}/">
 {% set dur %}<span class="dur">{{ primary_metric_text(r) }}</span>{% endset %}
 {% set metrics -%}
 {%- if counts_in_thumb -%}
@@ -17,5 +28,5 @@
    same game exists on several of them #}
 <span class="cbody"><span class="csys">{{ systems[g['system']]['name'] }}</span><b>{{ g['title'] }}</b>{% if is_unclassified(r) %}{% if r.get('goalDescription') %}<span class="ccat cgoal">{{ r['goalDescription'] }}</span>{% endif %}{% else %}<span class="ccat">{{ cat_label(r) }}</span>{% endif %}
 <span class="cauth">{{ r['authors']|map(attribute='user')|join(', ') }}</span>
-<span class="cfoot">{% if not counts_in_thumb %}<span><span class="starglyph">★</span>{{ nlikes(r) }}</span>{{ card_views(nvisits(r)) }}{% endif %}{% if counts_in_thumb %}{% if not is_unclassified(r) and not is_ranked(r) %}<span class="pendsm">Pending</span>{% endif %}{% elif is_unclassified(r) %}<span class="unclsm">Unclassified</span>{% elif is_ranked(r) %}<span class="versm">Verified</span>{% else %}<span class="pendsm">Pending</span>{% endif %}</span></span></a>
-{% endmacro %}
+<span class="cfoot">{% if not counts_in_thumb %}<span><span class="starglyph">★</span>{{ nlikes(r) }}</span>{{ card_views(nvisits(r)) }}{% endif %}{% if counts_in_thumb %}{% if not is_unclassified(r) and not is_ranked(r) %}<span class="pendsm">Pending</span>{% endif %}{% elif is_unclassified(r) %}<span class="unclsm">Unclassified</span>{% elif is_ranked(r) %}<span class="versm">Verified</span>{% else %}<span class="pendsm">Pending</span>{% endif %}</span></span>
+{%- endmacro %}

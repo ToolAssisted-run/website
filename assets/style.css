@@ -1433,8 +1433,8 @@ tr.lead td:first-child {
   margin-top: 32px;
 }
 
-/* a shelf: one row, dragged sideways; the scrollbar stays hidden and the
-   faint arrows carry the affordance (right first, left once scrolled) */
+/* a shelf: one row that scrolls sideways (a run's "You may also like"); the
+   scrollbar stays hidden */
 .hwrap {
   position: relative;
 }
@@ -1445,7 +1445,6 @@ tr.lead td:first-child {
   overflow-x: auto;
   scrollbar-width: none;
   padding: 2px;
-  cursor: grab;
 }
 
 .hrow::-webkit-scrollbar {
@@ -1453,6 +1452,16 @@ tr.lead td:first-child {
 }
 
 .hrow .card {
+  flex: 0 0 240px;
+}
+
+/* Random picks ships its fallback cards inside noscript (home.html); without
+   scripting they must still sit in the grid as its own items */
+.hrow > noscript {
+  display: contents;
+}
+
+.card {
   flex: 0 0 240px;
 }
 

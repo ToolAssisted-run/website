@@ -1,23 +1,28 @@
-// toolAssisted.run — the landing page: the drag-to-scroll shelves, the
-// Random picks grid and the Bluesky feed in the News & Events column. Moved
-// out of app.js: these ids (.hwrap, .picksmore, #bskyfeed) exist only on the
-// home page.
+// toolAssisted.run — the landing page: the run grids (the lists and Random
+// picks) and the Bluesky feed in the News & Events column. Moved out of
+// app.js: these (.homegrid, #bskyfeed) exist only on the home page.
 import { escapeHtml, rel } from './app.js';
 
-// ---- Random picks: the reader rolls the dice ----
-// A static build cannot deal a different hand to each visitor, so the page
-// ships a few cards of the pool and the pool itself as shard files of
-// ready-made cards (views/home.py). The shipped cards come inside noscript,
-// so with scripting on they are text and nothing of theirs downloads: they
-// are laid out here at once with their thumbnails held back (the blurred
-// placeholder shows), so the grid does not jump. One shard, chosen at random,
-// then replaces them with a random data-shuffle of its cards (six rows of
-// four), and as many again come as the reader scrolls to the grid's end,
-// twice, then from the Load More button under it: from the rest of that
-// shard, then from the other shards in random order. The shards split the
-// pool, so no card comes twice in one pass. Once the pool is spent, it is
-// shuffled and dealt again, so the button never runs out. Only if no shard
-// arrives do the held thumbnails load.
+// ---- the run grids: Freshly archived, Most liked, Most viewed, Random picks ----
+// Each is a grid four across (two on a phone) that starts with a few rows.
+// Its bottom-right slot is the more tile: the run that would come there,
+// darkened under a big plus. A press puts that run in its place and deals
+// twenty rows more of the same list, and the tile moves to the new
+// bottom-right; once a list is spent the tile goes. The cards come from
+// files of ready-made cards (views/home.py), fetched as they are needed.
+//
+// The lists (data-deck="ordered") ship their first cards in the page and
+// read their files in order. Random picks cannot: a static build cannot
+// deal a different hand to each visitor, so the page ships a few cards of
+// the pool inside noscript (with scripting on they are text, and nothing of
+// theirs downloads), laid out here at once with their thumbnails held back
+// (the blurred placeholder shows) so the grid does not jump. One shard,
+// chosen at random, then replaces them with a random hand of its cards, and
+// more come from the rest of it, then from the other shards in random
+// order, so no card comes twice in one pass through the pool. Once the pool
+// is spent it is shuffled and dealt again, so its tile never goes. Picks
+// also deal six rows by themselves as the reader scrolls to the grid's end,
+// twice. Only if no shard arrives do the held thumbnails load.
 function shuffled(items) {
   var list = items.slice();
   for (var i = list.length - 1; i > 0; i--) {
@@ -53,37 +58,71 @@ function releaseThumbs(grid) {
   });
 }
 
-// deals the grid makes by itself as the reader scrolls, before the button
-// takes over
+// deals Random picks makes by itself as the reader scrolls, before the tile
+// alone deals
 var PICKS_AUTO = 2;
-// rows one press of Load More deals, at the grid's current width
-var PICKS_CLICK_ROWS = 20;
+// rows one press of the more tile deals, at the grid's current width
+var MORE_ROWS = 20;
 
-document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
-  var deal = parseInt(grid.dataset.shuffle, 10) || 24;
-  var more = grid.parentElement.querySelector('.picksmore');
-  var fallback = grid.querySelector('noscript');
-  var shipped = fallback ? cardsOf(fallback.textContent) : [];
-  holdThumbs(shipped);
-  while (grid.firstChild) grid.removeChild(grid.firstChild);
-  shipped.slice(0, deal).forEach(function (card) {
-    grid.appendChild(card);
-  });
+function columnsOf(grid) {
+  return (
+    getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean)
+      .length || 4
+  );
+}
+
+// the more tile over a card: the run that would come next, under a plus.
+// The lists' tile is a link to the whole list (a middle click opens it);
+// Random picks has no such list, so its tile is a button.
+function makeTile(href, what) {
+  var tile = document.createElement(href ? 'a' : 'button');
+  if (href) tile.href = href;
+  else tile.type = 'button';
+  tile.className = 'card moretile';
+  tile.setAttribute('aria-label', 'Show more: ' + what);
+  var prev = document.createElement('span');
+  prev.className = 'moreprev';
+  prev.setAttribute('aria-hidden', 'true');
+  var plus = document.createElement('span');
+  plus.className = 'moreplus';
+  plus.setAttribute('aria-hidden', 'true');
+  plus.textContent = '+';
+  tile.appendChild(prev);
+  tile.appendChild(plus);
+  return tile;
+}
+
+function showUnder(tile, card) {
+  tile.querySelector('.moreprev').innerHTML = card.innerHTML;
+  var id = (card.getAttribute('href') || '').match(/M\d+/);
+  if (id) tile.dataset.run = id[0];
+}
+
+document.querySelectorAll('.homegrid').forEach(function (grid) {
+  var picks = grid.dataset.deck !== 'ordered';
+  var section = grid.closest('section');
+  var heading = section && section.querySelector('h2');
+  var what = heading ? heading.textContent.trim() : 'runs';
   var count = parseInt(grid.dataset.shards, 10) || 0;
   var shards = [];
   for (var k = 0; k < count; k++) shards.push(k);
-  shards = shuffled(shards);
+  if (picks) shards = shuffled(shards);
+  var base = picks
+    ? 'assets/picks/'
+    : 'assets/shelves/' + grid.dataset.key + '/';
   var queue = [];
-  // every card the shards brought, kept to deal again once the pool is spent
+  // every card Random picks' shards brought, to deal again once it is spent
   var deck = [];
+  var tile = grid.querySelector('.moretile');
 
-  // the next shard's cards, shuffled, onto the queue; a shard that does not
-  // arrive ends the fetching, so an offline reader is not sent round them all
+  // the next file's cards onto the queue (Random picks' shuffled); a file
+  // that does not arrive ends the fetching, so an offline reader is not sent
+  // round them all
   function fetchShard() {
     var shard = shards.shift();
     return fetch(
       rel +
-        'assets/picks/' +
+        base +
         shard +
         '.json?v=' +
         encodeURIComponent(grid.dataset.shardStamp || '')
@@ -94,16 +133,20 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
       .then(function (list) {
         var cards = Array.isArray(list) ? cardsOf(list.join('')) : [];
         if (!cards.length) shards = [];
-        deck = deck.concat(cards);
-        queue = queue.concat(shuffled(cards));
+        if (picks) {
+          deck = deck.concat(cards);
+          cards = shuffled(cards);
+        }
+        queue = queue.concat(cards);
       })
       .catch(function () {
         shards = [];
       });
   }
 
-  // n cards queued: from the shards while any is left, then the whole pool
-  // again, shuffled anew (copies: the cards dealt before stay on the grid)
+  // n cards queued: from the files while any is left, then (Random picks)
+  // the whole pool again, shuffled anew; copies, since the cards dealt
+  // before stay on the grid
   function fill(n) {
     if (queue.length >= n) return Promise.resolve();
     if (shards.length)
@@ -119,10 +162,62 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
     return Promise.resolve();
   }
 
-  function paintMore() {
-    if (more) more.hidden = !queue.length && !shards.length && !deck.length;
+  // the tile shows the card that comes next, or goes once nothing does
+  function paintTile() {
+    if (!tile) return;
+    if (queue.length) showUnder(tile, queue[0]);
+    else {
+      tile.remove();
+      tile = null;
+    }
   }
 
+  var busy = false;
+  // n cards more onto the grid, before the tile, and as many again as keep
+  // the tile in the bottom-right slot: the cards and the tile fill whole rows
+  function dealMore(n) {
+    if (busy || !tile) return Promise.resolve();
+    busy = true;
+    tile.setAttribute('aria-busy', 'true');
+    tile.querySelector('.moreplus').textContent = '…';
+    var cols = columnsOf(grid);
+    var cards = grid.querySelectorAll('.card:not(.moretile)').length;
+    var take = n + ((cols - ((cards + n + 1) % cols)) % cols);
+    return fill(take + 1).then(function () {
+      queue.splice(0, take).forEach(function (card) {
+        grid.insertBefore(card, tile);
+      });
+      busy = false;
+      if (tile) {
+        tile.removeAttribute('aria-busy');
+        tile.querySelector('.moreplus').textContent = '+';
+      }
+      paintTile();
+    });
+  }
+
+  // a press of the tile: twenty rows, as many cards as the grid is columns
+  // wide (four, or two on a phone) for each. A press that asks for a new
+  // tab is left to the link: the whole list, sorted the same way.
+  grid.addEventListener('click', function (ev) {
+    var hit = ev.target.closest && ev.target.closest('.moretile');
+    if (!hit) return;
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey)
+      return;
+    ev.preventDefault();
+    dealMore(MORE_ROWS * columnsOf(grid));
+  });
+
+  if (!picks) return;
+
+  var deal = parseInt(grid.dataset.shuffle, 10) || 24;
+  var fallback = grid.querySelector('noscript');
+  var shipped = fallback ? cardsOf(fallback.textContent) : [];
+  holdThumbs(shipped);
+  while (grid.firstChild) grid.removeChild(grid.firstChild);
+  shipped.slice(0, deal).forEach(function (card) {
+    grid.appendChild(card);
+  });
   if (!shards.length) {
     releaseThumbs(grid);
     return;
@@ -130,198 +225,59 @@ document.querySelectorAll('.hrow[data-shuffle]').forEach(function (grid) {
   fill(deal).then(function () {
     if (!queue.length) {
       releaseThumbs(grid);
-    } else {
-      while (grid.firstChild) grid.removeChild(grid.firstChild);
-      queue.splice(0, deal).forEach(function (card) {
-        grid.appendChild(card);
-      });
+      return;
     }
-    paintMore();
-  });
-  if (!more) return;
-  var label = more.textContent;
-  var busy = false;
-  // n cards more onto the grid
-  function dealMore(n) {
-    if (busy || more.hidden) return;
-    busy = true;
-    more.disabled = true;
-    more.textContent = 'Loading\u2026';
-    fill(n).then(function () {
-      queue.splice(0, n).forEach(function (card) {
-        grid.appendChild(card);
-      });
-      busy = false;
-      more.disabled = false;
-      more.textContent = label;
-      paintMore();
+    while (grid.firstChild) grid.removeChild(grid.firstChild);
+    queue.splice(0, deal - 1).forEach(function (card) {
+      grid.appendChild(card);
     });
-  }
-  // a press deals PICKS_CLICK_ROWS rows: as many cards as the grid is
-  // columns wide (four, or two on a phone) for each
-  more.addEventListener('click', function () {
-    var cols =
-      getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean)
-        .length || 4;
-    dealMore(PICKS_CLICK_ROWS * cols);
+    tile = makeTile(null, what);
+    grid.appendChild(tile);
+    paintTile();
+    if (tile) startAuto();
   });
 
   // The first PICKS_AUTO deals come by themselves as the reader scrolls to
-  // the end of the grid; after that only the button deals. Capped, so the
+  // the end of the grid; after that only the tile deals. Capped, so the
   // footer under the grid stays within reach. They start a row early, so the
   // cards are there on arrival, and each answers a scroll of the reader's:
-  // on a screen tall enough to show the button at once, nothing is dealt
+  // on a screen tall enough to show the tile at once, nothing is dealt
   // until the reader moves. The two cost no request: one shard is three
   // deals, and the first of them is already on the page.
-  if (!('IntersectionObserver' in window)) return;
-  var autoLeft = PICKS_AUTO,
-    inView = false,
-    scrolled = false;
-  var ahead = (grid.firstElementChild || {}).offsetHeight || 300;
-  var watch = new IntersectionObserver(
-    function (entries) {
-      inView = entries[entries.length - 1].isIntersecting;
+  function startAuto() {
+    if (!('IntersectionObserver' in window)) return;
+    var autoLeft = PICKS_AUTO,
+      inView = false,
+      scrolled = false;
+    var ahead = (grid.firstElementChild || {}).offsetHeight || 300;
+    var end = document.createElement('div');
+    end.className = 'gridend';
+    grid.after(end);
+    var watch = new IntersectionObserver(
+      function (entries) {
+        inView = entries[entries.length - 1].isIntersecting;
+        maybeAuto();
+      },
+      { rootMargin: '0px 0px ' + ahead + 'px 0px' }
+    );
+    function onScroll() {
+      scrolled = true;
       maybeAuto();
-    },
-    { rootMargin: '0px 0px ' + ahead + 'px 0px' }
-  );
-  function onScroll() {
-    scrolled = true;
-    maybeAuto();
-  }
-  function maybeAuto() {
-    if (!autoLeft) {
-      watch.disconnect();
-      window.removeEventListener('scroll', onScroll);
-      return;
     }
-    if (!inView || !scrolled || busy || more.hidden) return;
-    autoLeft--;
-    scrolled = false;
-    dealMore(deal);
-  }
-  watch.observe(more);
-  window.addEventListener('scroll', onScroll, { passive: true });
-});
-
-// ---- shelves: one row, dragged sideways (home page) ----
-// native touch panning is left alone; the mouse gets click-hold-drag,
-// and the faint arrows appear only on the side with more to see
-document.querySelectorAll('.hwrap > .hrow').forEach(function (row) {
-  var wrap = row.parentElement;
-  function makeArrow(dir) {
-    var b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'harr ' + (dir < 0 ? 'left' : 'right');
-    b.textContent = dir < 0 ? '\u2039' : '\u203a';
-    b.setAttribute('aria-label', dir < 0 ? 'scroll left' : 'scroll right');
-    b.addEventListener('click', function () {
-      row.scrollBy({ left: dir * row.clientWidth * 0.8, behavior: 'smooth' });
-    });
-    wrap.appendChild(b);
-    return b;
-  }
-  var left = makeArrow(-1),
-    right = makeArrow(1);
-  function paint() {
-    var max = row.scrollWidth - row.clientWidth - 1;
-    left.hidden = row.scrollLeft <= 0;
-    right.hidden = row.scrollLeft >= max;
-  }
-  row.addEventListener('scroll', paint, { passive: true });
-  window.addEventListener('resize', paint);
-  paint();
-  var down = false,
-    moved = false,
-    startX = 0,
-    startScroll = 0;
-  row.addEventListener('pointerdown', function (e) {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    down = true;
-    moved = false;
-    startX = e.clientX;
-    startScroll = row.scrollLeft;
-  });
-  row.addEventListener('pointermove', function (e) {
-    if (!down) return;
-    var dx = e.clientX - startX;
-    if (!moved && Math.abs(dx) > 4) {
-      moved = true;
-      row.classList.add('dragging');
-      // capture only once it IS a drag: capturing on pointerdown
-      // retargets the click at the row and kills the card links
-      try {
-        row.setPointerCapture(e.pointerId);
-      } catch (err) {}
-    }
-    if (moved) row.scrollLeft = startScroll - dx;
-  });
-  function lift() {
-    if (!down) return;
-    down = false;
-    setTimeout(function () {
-      moved = false;
-      row.classList.remove('dragging');
-    }, 0);
-  }
-  row.addEventListener('pointerup', lift);
-  row.addEventListener('pointercancel', lift);
-  row.addEventListener(
-    'click',
-    function (e) {
-      if (moved) {
-        e.preventDefault();
-        e.stopPropagation();
+    function maybeAuto() {
+      if (!autoLeft || !tile) {
+        watch.disconnect();
+        window.removeEventListener('scroll', onScroll);
+        return;
       }
-    },
-    true
-  );
-});
-
-// ---- the frame ruler under each shelf title: a dial rides it ----
-// it spans the part of the shelf in view and moves as the shelf scrolls, the
-// way a TAStudio playhead marks the frames on screen; no easing, it simply
-// is where the shelf is. Dragging it scrolls the shelf: a pixel of dial is
-// as much of the shelf as the ruler is scaled to
-document.querySelectorAll('.hwrap > .hrow').forEach(function (row) {
-  var title = row.parentElement.previousElementSibling;
-  if (!title || title.tagName !== 'H2') return;
-  var dial = document.createElement('span');
-  dial.className = 'rulerdial';
-  dial.setAttribute('aria-hidden', 'true');
-  title.appendChild(dial);
-  function place() {
-    var span = row.scrollWidth,
-      seen = row.clientWidth;
-    dial.hidden = span <= seen + 1;
-    if (dial.hidden) return;
-    dial.style.left = (row.scrollLeft / span) * 100 + '%';
-    dial.style.width = (seen / span) * 100 + '%';
+      if (!inView || !scrolled || busy) return;
+      autoLeft--;
+      scrolled = false;
+      dealMore(deal);
+    }
+    watch.observe(end);
+    window.addEventListener('scroll', onScroll, { passive: true });
   }
-  row.addEventListener('scroll', place, { passive: true });
-  window.addEventListener('resize', place);
-  place();
-  var grab = null;
-  dial.addEventListener('pointerdown', function (e) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    grab = { x: e.clientX, scroll: row.scrollLeft };
-    dial.classList.add('dragging');
-    try {
-      dial.setPointerCapture(e.pointerId);
-    } catch (err) {}
-  });
-  dial.addEventListener('pointermove', function (e) {
-    if (!grab) return;
-    var scale = row.scrollWidth / title.clientWidth;
-    row.scrollLeft = grab.scroll + (e.clientX - grab.x) * scale;
-  });
-  function drop() {
-    grab = null;
-    dial.classList.remove('dragging');
-  }
-  dial.addEventListener('pointerup', drop);
-  dial.addEventListener('pointercancel', drop);
 });
 
 // one Bluesky post, rendered in our own markup

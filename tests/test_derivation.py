@@ -466,7 +466,7 @@ def main():
            order[:2] == ['M900371', 'M900372'], str(order))
 
         # ---------------- Random picks: the overlooked shelf ----------------
-        # Fifty runs, one of them starred: thirty fill Freshly archived, the
+        # Fifty runs, one of them starred: eight start Freshly archived, the
         # starred one fills Most liked, and what is left is exactly the pool
         # the reader's browser draws from: the shard files hold all of it,
         # each run once, and the page ships a few of them for a reader
@@ -500,8 +500,9 @@ def main():
         build(arch10, out10)
         home10 = (out10 / 'index.html').read_text()
         def shelf_ids(page, title):
+            # the cards, and the run under the more tile (named, not linked)
             return list(dict.fromkeys(re.findall(
-                r'runs/(M\d+)/', page.split(title)[1].split('<section')[0])))
+                r'(?:runs/|data-run=")(M\d+)', page.split(title)[1].split('<section')[0])))
         def shard_ids(out):
             ids = []
             for f in sorted((out / 'assets' / 'picks').glob('*.json')):
@@ -541,6 +542,35 @@ def main():
            shard_attr10 is not None
            and int(shard_attr10.group(1)) == len(list((out10 / 'assets' / 'picks').glob('*.json'))),
            home10.split('Random picks')[1][:200])
+        # ---------------- the list grids: a few rows, then the more tile ----------------
+        fresh_sec10 = home10.split('Freshly archived')[1].split('<section')[0]
+        fresh_cards10 = re.findall(r'<a class="card" href="runs/(M\d+)/', fresh_sec10)
+        tile10 = re.search(r'<a class="card moretile" href="([^"]+)" data-run="(M\d+)"', fresh_sec10)
+        ck('a list grid starts with seven cards and the more tile over the eighth run',
+           len(fresh_cards10) == 7 and tile10 is not None and tile10.group(2) not in fresh_cards10,
+           fresh_sec10[:300])
+        ck("the list's title and its tile link to the runs list sorted the same way",
+           '<h2><a href="browse/?sort=archived"' in home10 and tile10 and tile10.group(1) == 'browse/?sort=archived',
+           re.findall(r'<h2>.{0,80}', home10)[:3])
+        files10 = sorted((out10 / 'assets' / 'shelves' / 'fresh').glob('*.json'), key=lambda f: int(f.stem))
+        rest10 = [re.findall(r'runs/(M\d+)/', c)[0] for f in files10 for c in json.loads(f.read_text())]
+        ck("the list's files hold the rest of it in order, from the run under the tile, each run once",
+           tile10 and rest10[:1] == [tile10.group(2)] and len(rest10) == len(set(rest10))
+           and set(fresh_cards10) | set(rest10) == {r['id'] for r in pick_runs}
+           and len(fresh_cards10) + len(rest10) == len(pick_runs),
+           f'{len(fresh_cards10)} + {len(rest10)} of {len(pick_runs)}')
+        ck('and the page names how many files there are',
+           f'data-key="fresh" data-shards="{len(files10)}"' in fresh_sec10, fresh_sec10[:200])
+        liked_sec10 = home10.split('Most liked')[1].split('<section')[0]
+        ck('a list that fits in its first slots is all cards, with no tile and no files',
+           'moretile' not in liked_sec10 and 'data-shards="0"' in liked_sec10
+           and not (out10 / 'assets' / 'shelves' / 'liked').exists(), liked_sec10[:200])
+        browse10 = (out10 / 'browse' / 'index.html').read_text()
+        ra10 = dict(re.findall(r'"id": "(M\d+)".*?"ra": (\d+)', browse10))
+        ck('the runs list knows the arrival order the home page uses',
+           [k for k, _ in sorted(ra10.items(), key=lambda kv: int(kv[1]))][:len(fresh_cards10)] == fresh_cards10,
+           str(sorted(ra10.items(), key=lambda kv: int(kv[1]))[:8]))
+
         out10b = td / 'o10b'
         build(arch10, out10b)
         ck('the pool is ordered by the archive, not by chance: builds match',
@@ -553,7 +583,7 @@ def main():
         many_runs = [mkarchive.run_spec(f'M901{i:03d}', game=f'nes/many{i}', frames=6000 + i,
                                         authors=['Ada'], submitted=d(210 - i), **best_of)
                      for i in range(200)]
-        for i in range(12, 50):   # thirty-eight starred: Most liked holds thirty
+        for i in range(12, 50):   # thirty-eight starred: Most liked starts with eight
             many_runs[i]['likes'] = [{'user': 'Fan', 'date': d(1)}]
         arch11 = mkarchive.make_archive(td / 'a11', many_runs)
         out11 = td / 'o11'

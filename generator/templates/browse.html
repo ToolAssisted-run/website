@@ -11,8 +11,10 @@
 <option value="pending">Pending</option>
 <option value="unclassified">Unclassified</option></select>
 <select id="bsort"><option value="date">Newest first</option>
+<option value="archived">Recently archived</option>
 <option value="stars">Most stars</option>
-<option value="title">By title</option></select>
+{% if visits_known %}<option value="views">Most viewed</option>
+{% endif %}<option value="title">By title</option></select>
 <span id="bcount" class="bcount"></span></div>
 <div class="tblwrap"><table class="btable"><thead><tr><th>Game</th><th>System</th><th>Authors</th>
 <th>Goal</th><th class="num">Value</th><th class="num"><span class="starglyph">★</span></th><th>Date</th><th>Status</th></tr></thead>
@@ -30,6 +32,10 @@ if (params.get('q')) q.value = params.get('q');
 if (params.get('sys')) sysf.value = params.get('sys');
 if (params.get('grp')) grpf.value = params.get('grp');
 if (params.get('tool')) toolf.value = params.get('tool');
+// the order a link asks for (the home page's titles link here sorted as
+// their grids are), when the list offers it
+if (params.get('sort') && sortf.querySelector('option[value="' + params.get('sort').replace(/[^a-z]/g, '') + '"]'))
+  sortf.value = params.get('sort');
 var curPage = parseInt(params.get('p') || '1', 10);
 if (isNaN(curPage) || curPage < 1) curPage = 1;
 
@@ -76,6 +82,8 @@ function syncUrl(){
       else u.searchParams.delete('grp');
       if (toolf && toolf.value) u.searchParams.set('tool', toolf.value);
       else u.searchParams.delete('tool');
+      if (sortf.value !== 'date') u.searchParams.set('sort', sortf.value);
+      else u.searchParams.delete('sort');
       history.replaceState(null, '', u.toString());
     }
   } catch(e){}
@@ -140,7 +148,10 @@ function render(resetPage){
     }
     return true;
   });
-  if (sortf.value === 'stars') rs.sort(function(a,b){ return b.stars - a.stars; });
+  // stars and views tie to the newer arrival, as the home page's grids do
+  if (sortf.value === 'stars') rs.sort(function(a,b){ return (b.stars - a.stars) || (a.ra - b.ra); });
+  else if (sortf.value === 'views') rs.sort(function(a,b){ return ((b.views || 0) - (a.views || 0)) || (a.ra - b.ra); });
+  else if (sortf.value === 'archived') rs.sort(function(a,b){ return a.ra - b.ra; });
   else if (sortf.value === 'title') rs.sort(function(a,b){ return a.title.localeCompare(b.title); });
   else rs.sort(function(a,b){ return b.date.localeCompare(a.date); });
 
