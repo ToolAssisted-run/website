@@ -118,7 +118,8 @@ def write_pick_shards(pool):
 
 def write_shelf_files(key, rest):
     """Write the part of a list past what the page shows as files of
-    ready-made cards, in order (assets/shelves/<key>/<n>.json), and return
+    ready-made cards, in order (assets/shelves/, a folder per list and a file
+    per 84 cards, numbered from 0), and return
     how many there are and a stamp of their content.
 
     The list is the whole of it: a press of the more tile deals the next
