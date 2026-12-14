@@ -20,9 +20,9 @@ import { escapeHtml, rel } from './app.js';
 // chosen at random, then replaces them with a random hand of its cards, and
 // more come from the rest of it, then from the other shards in random
 // order, so no card comes twice in one pass through the pool. Once the pool
-// is spent it is shuffled and dealt again, so its tile never goes. Picks
-// also deal six rows by themselves as the reader scrolls to the grid's end,
-// twice. Only if no shard arrives do the held thumbnails load.
+// is spent it is shuffled and dealt again, so its tile never goes. Only if
+// no shard arrives do the held thumbnails load. No grid grows by itself as
+// the reader scrolls: only the tile deals.
 function shuffled(items) {
   var list = items.slice();
   for (var i = list.length - 1; i > 0; i--) {
@@ -58,9 +58,6 @@ function releaseThumbs(grid) {
   });
 }
 
-// deals Random picks makes by itself as the reader scrolls, before the tile
-// alone deals
-var PICKS_AUTO = 2;
 // rows one press of the more tile deals, at the grid's current width
 var MORE_ROWS = 20;
 
@@ -210,7 +207,7 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
 
   if (!picks) return;
 
-  var deal = parseInt(grid.dataset.shuffle, 10) || 24;
+  var deal = parseInt(grid.dataset.shuffle, 10) || 32;
   var fallback = grid.querySelector('noscript');
   var shipped = fallback ? cardsOf(fallback.textContent) : [];
   holdThumbs(shipped);
@@ -234,50 +231,7 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
     tile = makeTile(null, what);
     grid.appendChild(tile);
     paintTile();
-    if (tile) startAuto();
   });
-
-  // The first PICKS_AUTO deals come by themselves as the reader scrolls to
-  // the end of the grid; after that only the tile deals. Capped, so the
-  // footer under the grid stays within reach. They start a row early, so the
-  // cards are there on arrival, and each answers a scroll of the reader's:
-  // on a screen tall enough to show the tile at once, nothing is dealt
-  // until the reader moves. The two cost no request: one shard is three
-  // deals, and the first of them is already on the page.
-  function startAuto() {
-    if (!('IntersectionObserver' in window)) return;
-    var autoLeft = PICKS_AUTO,
-      inView = false,
-      scrolled = false;
-    var ahead = (grid.firstElementChild || {}).offsetHeight || 300;
-    var end = document.createElement('div');
-    end.className = 'gridend';
-    grid.after(end);
-    var watch = new IntersectionObserver(
-      function (entries) {
-        inView = entries[entries.length - 1].isIntersecting;
-        maybeAuto();
-      },
-      { rootMargin: '0px 0px ' + ahead + 'px 0px' }
-    );
-    function onScroll() {
-      scrolled = true;
-      maybeAuto();
-    }
-    function maybeAuto() {
-      if (!autoLeft || !tile) {
-        watch.disconnect();
-        window.removeEventListener('scroll', onScroll);
-        return;
-      }
-      if (!inView || !scrolled || busy) return;
-      autoLeft--;
-      scrolled = false;
-      dealMore(deal);
-    }
-    watch.observe(end);
-    window.addEventListener('scroll', onScroll, { passive: true });
-  }
 });
 
 // one Bluesky post, rendered in our own markup

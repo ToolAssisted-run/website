@@ -33,8 +33,8 @@ def viewed_selection(all_runs, slots=None):
 
 HOME_START = 8       # slots each list grid starts with: two rows of four, four of two on a phone
 SHELF_CHUNK = 84     # cards in one file of a list, read in order as its more tile is pressed
-PICKS_SHOWN = 24     # slots Random picks starts with and deals as the reader scrolls: six rows of four
-PICKS_SHARD = 72     # cards in one shard file the browser draws them from: three deals
+PICKS_SHOWN = 32     # slots Random picks starts with: eight rows of four, sixteen of two on a phone
+PICKS_SHARD = 72     # cards in one shard file the browser draws them from: the first hand and more
 
 def random_selection(all_runs, shown):
     """The pool for the runs the other shelves never reach.

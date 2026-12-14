@@ -1462,51 +1462,6 @@ tr.lead td:first-child {
 }
 
 .card {
-  flex: 0 0 240px;
-}
-
-/* Random picks ships its fallback cards inside noscript (home.html); without
-   scripting they must still sit in the row as its own flex items */
-.hrow > noscript {
-  display: contents;
-}
-
-.hrow.dragging {
-  cursor: grabbing;
-  user-select: none;
-}
-
-.harr {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 46px;
-  border: 0;
-  cursor: pointer;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 1.7rem;
-  color: var(--ink);
-  opacity: 0.4;
-  background: linear-gradient(to left, var(--ground) 20%, transparent);
-}
-
-.harr:hover {
-  opacity: 0.85;
-}
-
-.harr.left {
-  left: 0;
-  background: linear-gradient(to right, var(--ground) 20%, transparent);
-}
-
-.harr.right {
-  right: 0;
-}
-
-.card {
   background: var(--bg);
   border: 4px solid var(--hair);
   border-radius: 12px;

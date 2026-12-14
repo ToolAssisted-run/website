@@ -524,8 +524,13 @@ wraps down below the player as a horizontal scrolling reel.
 arrival first), Most liked (every starred run, most stars first) and Most
 viewed (every visited run, most visits first, only where visit counts
 live), then Random picks. None scrolls sideways: each is a grid four across
-(two on a phone) that starts with a few rows (two rows of four for the
-lists, four of two on a phone; six rows for Random picks). Its bottom-right
+(two on a phone) that starts with a few rows (eight slots for the lists:
+two rows of four, four of two on a phone; 32 for Random picks: eight rows
+of four, sixteen of two). No grid grows by itself as the reader scrolls.
+Each sits under a title bar that stands out however deep the grid above
+it was opened: a wide gap, then a bar on the counters' screen with a
+heavy green edge, the title large beside the ▶| mark, and a frame ruler
+along its foot. Its bottom-right
 slot is the **more tile**: the run that would come there, darkened under a
 heavy shade with a big plus. A press puts that run in its place and deals
 twenty rows more of the same list (as many cards as the grid is wide for
@@ -555,20 +560,14 @@ so the dice are the reader's: the pool is written as shard files of
 ready-made cards (`assets/picks/<n>.json`, at most 72 cards each, dealt round
 the pool so each mixes all of it, fetched under a stamp of their content
 because the pool moves with the archive and not with the site's commit), and
-the browser fetches one shard at random and fills 24 slots from it at
-random, the last the more tile. Six rows more come by themselves as the
-reader scrolls to the grid's end, twice (they start a row early, and each
-answers a scroll of the reader's, so a screen tall enough to show the end
-at once spends none on arrival; the lists above have none, so scrolling
-past them never grows them); after that the tile deals twenty rows a press
-(80 across four, 40 across two), fetching as many shards as that takes.
-Two automatic deals keep the footer under the grid within reach, and they
-cost no request: a shard is three of them. Later deals come from the other
-shards in random order, so no card comes twice in one pass through the
-pool. Its tile never goes: once every card has been dealt, the pool is
+the browser fetches one shard at random and fills 32 slots from it at
+random, the last the more tile. The tile deals twenty rows a press (80
+across four, 40 across two), fetching as many shards as that takes. Later
+deals come from the rest of the first shard, then from the other shards in
+random order, so no card comes twice in one pass through the pool. Its tile never goes: once every card has been dealt, the pool is
 shuffled anew and dealt again, as often as the reader presses. A tile
 shows "…" while a deal is under way.
-The page itself ships 24 cards of the pool inside `noscript`: a reader
+The page itself ships 32 cards of the pool inside `noscript`: a reader
 without scripting sees them as they are, and with scripting they are laid out
 at once with their thumbnails held back (the blurred placeholder shows) until
 the shard replaces them, so a visit downloads only the thumbnails it shows.
@@ -591,8 +590,8 @@ emulator's on-screen readout gives the archive's real totals of movie frames
 and rerecords (summed from what each movie states); the headline ends in a
 blinking frame-advance cursor (`steps()`, still under reduced motion); the
 counters sit on a scanlined, slightly see-through screen (the brand's plate
-in the dark, a pale one in the light); every
-grid title carries a ▶| mark over a frame ruler; the cards
+in the dark, a pale one in the light), and so do the grids' title bars;
+the cards
 are three parts picture to one part words (the system and Pending, when
 applicable, on the picture; Verified and Unclassified have no badge, leaving
 the upper right open. The length sits lower right, likes stacked above views
