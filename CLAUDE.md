@@ -4,6 +4,12 @@
 purpose, design decisions, and implementation plan. Do not re-litigate settled decisions
 with the user unless they reopen them; do not contradict it in mocks or copy.
 
+**Then read `AGENTS.md`**: the handbook for how work is done here (the rules
+that never bend, where each kind of change lives, setup, the contribution
+loop, conventions, CI and its queue trap, operations, and the lessons that
+each cost an outage once). Keep it current the same way as `DESIGN.md`:
+rewrite the section a practice belongs to, never append dated entries.
+
 **Keep `DESIGN.md` updated, snapshot-style**: it is a continuously maintained
 snapshot of the site's entire rationale, not a decision log. When a decision is
 made or changed, rewrite the section it belongs to so the document always
@@ -36,10 +42,15 @@ Working rules:
   git history). `generator/build.py <archive> <outdir>` builds it from a
   checkout of `ToolAssisted-run/archive` (default `~/ToolAssisted-archive`);
   `stage-build/`/`site-build/` are gitignored output.
-- Deploy: push to main → GitHub workflow (`deploy.yml`) builds and publishes
-  to **GitHub Pages** (custom domain `toolassisted.run`, TLS from GitHub).
-  Never deploy by hand unless CI is broken. Since 2026-08-20 everything works
-  on the archive's `main` branch (staging merged in and frozen; its old links
+- Deploy: push to main → GitHub workflow (`deploy.yml`) runs the suites,
+  then its `sync-vps` job installs the code on the community server, which
+  **serves toolassisted.run** (nginx behind Cloudflare, from the archivist's
+  freshest build). Every run also publishes **GitHub Pages**, the hot
+  standby (custom domain `toolassisted.run`, TLS from GitHub): repointing
+  DNS brings the site back if the server dies. Archive content goes live on
+  its own: each archivist write rebuilds the site on the server. Never
+  deploy by hand unless CI is broken. Since 2026-08-20 everything works on
+  the archive's `main` branch (staging merged in and frozen; its old links
   still resolve).
 - Brand: follow `DESIGN.md §2` and the branding kit in the `ToolAssisted-run/.github`
   repo. Signal Green #22C55E accent; JetBrains Mono + Inter; frame-quantized motion
