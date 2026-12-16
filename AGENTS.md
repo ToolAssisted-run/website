@@ -65,11 +65,12 @@ dated entries; never attribute practices to people.
    maintainer's judgement that the fix worked. No `Closes #N` / `Fixes #N`
    trailers (they auto-close on merge), no `gh issue close`. Write `(#N)`
    or "see #N". If one closes by accident, reopen it.
-7. **Privileged and production actions belong to the operator.** SSH into
-   the server, `sudo`, service rebuilds, secrets, DNS, `authorized_keys`:
-   hand the maintainer a ready one-line command and let them run it. When
-   the maintainer or a permission system declines an action, do not route
-   around it by another path.
+7. **Privileged and production actions belong to the operator.** `sudo`,
+   service restarts or rebuilds, mutating server writes, secrets, DNS, and
+   `authorized_keys`: hand the maintainer a ready one-line command and let
+   them run it. Read-only SSH log and status checks on the VPS are allowed
+   for diagnostics. When the maintainer or a permission system declines an
+   action, do not route around it by another path.
 8. **History is rewritten only deliberately, by a human.** No force
    pushes, no rebases of published history by tooling.
 9. **Personal data stays private.** Never put a member's or the
