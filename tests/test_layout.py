@@ -153,7 +153,22 @@ async function look(url, width, view) {
         folded: toggleEl ? getComputedStyle(toggleEl).display !== 'none' : false,
         linksShown: shown(document.getElementById('navlinks')),
       } : null;
+      // Expanded news must keep the original gaps, including the boundary
+      // between the first ten entries and the previously hidden entries.
+      const more = document.querySelector('.newsbox .newsmore');
+      let news = null;
+      if (more) {
+        const lines = [...document.querySelectorAll('.newsbox .newsline')];
+        const measure = () => lines.filter(shown).map((el) => el.getBoundingClientRect());
+        const gaps = (rects) => rects.slice(1).map((r, i) => r.top - rects[i].bottom);
+        const before = measure();
+        more.click();
+        const after = measure();
+        news = { before: before.length, after: after.length,
+          beforeGaps: gaps(before), afterGaps: gaps(after) };
+      }
       return {
+        news,
         docWidth: document.documentElement.scrollWidth,
         viewport: window.innerWidth,
         tiles, collages, collapsed, nav, stats, h1,
@@ -237,7 +252,9 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         td = pathlib.Path(td)
         arch = mkarchive.make_archive(td / 'a', [
-            mkarchive.run_spec('M900901', frames=6000, authors=['Ada']),
+            mkarchive.run_spec('M900901', frames=6000, authors=['Ada'],
+                               likes=[{'user': f'Fan{i:02d}', 'date': '2026-01-02'}
+                                      for i in range(12)]),
             mkarchive.run_spec('M900902', game='nes/second', frames=6100, authors=['Bo']),
             mkarchive.run_spec('M900903', game='nes/third', frames=6200, authors=['Cy']),
             mkarchive.run_spec('M900904', game='dos/fourth', frames=6300, authors=['Dee']),
@@ -360,6 +377,14 @@ def main():
                 ck(f'{name}: each counter and its label are centred in their column',
                    st['offCentre'] <= 2,
                    f"furthest is {st['offCentre']}px off its column centre")
+
+        news = data['author']['news']
+        ck('profile news reveals the remaining entries',
+           news and news['before'] == 10 and news['after'] == 12, str(news))
+        ck('profile news keeps the same spacing after expansion',
+           news and news['beforeGaps'] and len(news['afterGaps']) == 11
+           and all(abs(gap - news['beforeGaps'][0]) < 0.1
+                   for gap in news['beforeGaps'] + news['afterGaps']), str(news))
 
         groups = data['groups']
         ck('the groups view draws a card per group', groups['cards'] == 2, str(groups['cards']))

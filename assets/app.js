@@ -1129,10 +1129,12 @@ export function initMetricsEd(root, initial) {
       row.updateTimeLock();
       var isTime = (row.label.value || '').trim().toLowerCase() === 'time';
       var div = el('div', 'mrow' + (isTime ? ' mrow-time' : ''));
-      div.appendChild(row.label);
-      div.appendChild(row.type);
-      div.appendChild(row.better);
-      div.appendChild(row.unit);
+      var fields = el('div', 'mfields');
+      fields.appendChild(row.label);
+      fields.appendChild(row.type);
+      fields.appendChild(row.better);
+      fields.appendChild(row.unit);
+      div.appendChild(fields);
       div.appendChild(row.badge);
       [
         ['↑', -1],
@@ -1188,7 +1190,10 @@ export function initMetricsEd(root, initial) {
         }
       },
     };
-    row.label.placeholder = 'Metric name, e.g. Score';
+    row.label.placeholder = 'Name (e.g., Score)';
+    row.label.setAttribute('aria-label', 'Metric name');
+    row.type.setAttribute('aria-label', 'Metric type');
+    row.better.setAttribute('aria-label', 'Ranking direction');
     [
       ['number', 'number'],
       ['time', 'time (h:mm:ss)'],
@@ -1207,7 +1212,8 @@ export function initMetricsEd(root, initial) {
       op.textContent = o[1];
       row.better.appendChild(op);
     });
-    row.unit.placeholder = 'unit, e.g. pts';
+    row.unit.placeholder = 'Unit (e.g., pts)';
+    row.unit.setAttribute('aria-label', 'Metric unit');
     if (def) {
       row.label.value = def.label || (def.key === 'time' ? 'Time' : '');
       row.type.value = def.type || 'number';
@@ -2618,7 +2624,62 @@ export function initDatePickers(root) {
   }
 }
 
+// Delegate so filtered, sorted and paginated rows work without rebinding.
+function rowLink(event) {
+  if (event.defaultPrevented || !event.target.closest) return null;
+  if (
+    event.target.closest(
+      'a, button, input, select, textarea, label, summary, [contenteditable], [role="button"], [role="link"]'
+    )
+  ) return null;
+  return event.target.closest('tr[data-row-href]');
+}
+
+function navigateRow(event) {
+  if (event.type === 'auxclick' ? event.button !== 1 : event.button !== 0) return;
+  var row = rowLink(event);
+  if (!row) return;
+  var explicitNewTab = event.button === 1 || event.ctrlKey || event.metaKey;
+  // Ordinary text selection is not navigation. Explicit new-tab gestures
+  // still work when Firefox has selected table cells or text is already selected.
+  var selection = window.getSelection && window.getSelection();
+  if (
+    !explicitNewTab &&
+    selection &&
+    !selection.isCollapsed &&
+    selection.anchorNode &&
+    row.contains(selection.anchorNode)
+  ) return;
+  event.preventDefault();
+  var href = row.dataset.rowHref;
+  if (
+    explicitNewTab ||
+    event.shiftKey ||
+    row.dataset.rowTarget === '_blank'
+  ) {
+    window.open(href, '_blank', 'noopener');
+  } else {
+    window.location.assign(href);
+  }
+}
+
+function initRowNavigation() {
+  document.addEventListener('click', navigateRow);
+  document.addEventListener('auxclick', navigateRow);
+  // Firefox uses Ctrl/Cmd+mousedown on a table cell to select cells.
+  // Reserve that gesture for row navigation, and suppress middle-button
+  // autoscroll/paste. Leave native links, controls and ordinary selection alone.
+  document.addEventListener('mousedown', function (event) {
+    if (
+      (event.button === 1 ||
+        (event.button === 0 && (event.ctrlKey || event.metaKey))) &&
+      rowLink(event)
+    ) event.preventDefault();
+  });
+}
+
 function initApp() {
+  initRowNavigation();
   initSortableTables();
   initNavSearch();
   initBlurhashes();

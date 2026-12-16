@@ -521,6 +521,12 @@ a {
   margin-bottom: 20px;
 }
 
+.ghead.browse-head {
+  border-bottom: none;
+  padding-bottom: 4px;
+  margin-bottom: 8px;
+}
+
 .ghead > div:first-child,
 .ghead-main {
   flex: 1 1 540px;
@@ -1285,8 +1291,18 @@ tr:hover td {
   background: var(--panel);
 }
 
-tbody tr[onclick] {
+tbody tr[data-row-href] {
   cursor: pointer;
+}
+
+/* Primary links retain the table's existing title colour. */
+a.row-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.row-link:hover {
+  text-decoration: underline;
 }
 
 tr.lead td {
@@ -2945,7 +2961,8 @@ input.bad {
   line-height: 1.3;
 }
 
-.newsbox {
+.newsbox,
+.newsbox .newsrest {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3684,6 +3701,10 @@ footer a {
 }
 
 /* the metrics editor on the creation pages and game editor */
+.metriced .mrows {
+  container-type: inline-size;
+}
+
 .metriced .mrow {
   display: flex;
   align-items: center;
@@ -3692,10 +3713,33 @@ footer a {
   flex-wrap: wrap;
 }
 
-.metriced .mrow input,
-.metriced .mrow select {
+.metriced .mfields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+@container (min-width: 720px) {
+  .metriced .mfields {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 370px) {
+  .metriced .mfields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.metriced .mrow .mfields input,
+.metriced .mrow .mfields select {
   margin: 0;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
   font-size: 0.88rem;
+  line-height: normal;
   color: var(--ink);
   background-color: var(--bg);
   border: 4px solid var(--hair);
@@ -3704,34 +3748,20 @@ footer a {
   font-family: inherit;
 }
 
-.metriced .mrow input {
-  padding: 8px 12px;
-  height: 38px;
+.metriced .mrow .mfields input {
+  padding: 0 12px;
 }
 
-.metriced .mrow select {
-  height: 38px;
-  padding: 8px 36px 8px 12px;
+.metriced .mrow .mfields select {
+  padding: 0 36px 0 12px;
+  align-items: center;
   cursor: pointer;
-  flex: 1;
-  min-width: 140px;
 }
 
 .metriced .mrow input:focus,
 .metriced .mrow select:focus {
   outline: none;
   border-color: var(--accent-text);
-}
-
-.metriced .mlabel {
-  flex: 2;
-  min-width: 140px;
-}
-
-.metriced .munit {
-  flex: 1;
-  min-width: 80px;
-  max-width: 120px;
 }
 
 .metriced .mmove {

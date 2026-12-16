@@ -35,7 +35,9 @@ guards, and the few things deliberately left open.
 that assert exact numbers or "nothing anywhere contains X" use it so real
 member content cannot drown the signal.
 
-**Tier 1 — output invariants**: no dead internal links · every page is
+**Tier 1 — output invariants**: no dead internal links (actual HTML attributes,
+including row targets; JavaScript-generated Browse links are checked after
+rendering) · every page is
 `folder/index.html` · `.htaccess` shipped · assets resolve · cache-busting
 token on every page · beta banner present with `ARCHIVE_REF=staging` and
 absent on main · hostile author names and notes escaped · malformed markup

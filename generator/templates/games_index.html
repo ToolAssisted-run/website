@@ -3,7 +3,7 @@
 {% from '_game_cards.html' import system_card, group_card with context %}
 <header class="ghead"><div><h1>Games</h1>
 <p class="authline">{{ games|length }} games across <a href="../systems/">{{ by_sys|length }} systems</a>. Anyone can create a game;
-experts curate afterwards.</p></div>
+experts curate afterwards</p></div>
 <div class="hbtns"><a class="btn" href="../create-game/">Create a game</a></div></header>
 <div class="dimrow gcontrols">
 <span class="dimsub nogap" id="gsortrow"><span class="dimname">Sort</span>
@@ -21,8 +21,8 @@ experts curate afterwards.</p></div>
 {% if live_groups %}
 <div class="gview" id="v-groups" hidden><div class="grid">{% for gr in live_groups %}{{ group_card(gr) }}{% endfor %}</div>
 <div id="pag-groups" class="pag-wrap"></div>
-<p class="authline">{{ ngroups }} groups, and every game belongs to one:
-those no group has claimed yet are gathered under Uncategorized.</p></div>
+<p class="authline">{{ ngroups }} groups, and every game belongs to one.
+Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
 {% endif %}
 <div class="gview" id="v-systems"><div class="grid">{% for skey in sys_keys %}{{ system_card(skey, by_sys[skey]) }}{% endfor %}</div>
 <div id="pag-systems" class="pag-wrap"></div>
@@ -35,7 +35,7 @@ those no group has claimed yet are gathered under Uncategorized.</p></div>
 {% if visits_known %}<th class="num" data-key="views" data-type="num">Views</th>{% endif %}</tr></thead>
 <tbody>
 {% for g, mine in list_games %}
-<tr onclick="if(!event.target.closest('a'))location='{{ g['key'] }}/'"
+<tr data-row-href="{{ g['key'] }}/"
  data-title="{{ g['title'].lower() }}" data-sys="{{ systems[g['system']]['name'].lower() }}"
  data-grp="{{ mine|map(attribute='title')|map('lower')|join(', ') }}"
  data-runs="{{ g['runs']|length }}" data-stars="{{ stars_of(g['runs']) }}" data-views="{{ views_of(g['runs']) }}">

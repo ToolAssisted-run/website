@@ -58,4 +58,4 @@ body = tpl('contribute.html', need_repro=need_repro, need_verify=need_verify,
          'description': ('The public worklist: verify and reproduce tool-assisted speedruns, '
                          'earn tAr points, no assignment needed; and the full table of '
                          'what earns tAr points.')},
-    styles=['page-contribute.css']), encoding='utf-8')
+    styles=['page-contribute.css'], scripts=['page-core.js', 'page-contribute.js']), encoding='utf-8')

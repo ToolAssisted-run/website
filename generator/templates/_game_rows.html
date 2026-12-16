@@ -4,7 +4,7 @@
 {% for a in r['authors'] %}{{ author_chip(a['user'], rel) }}{% if not loop.last %} · {% endif %}{% endfor %}
 {% endmacro %}
 
-{% macro onclick(r, rel) %}onclick="if(!event.target.closest('a'))location='{{ rel }}runs/{{ r['id'] }}/'"{% endmacro %}
+{% macro row_href(r, rel) %}data-row-href="{{ rel }}runs/{{ r['id'] }}/"{% endmacro %}
 {% macro metric_cells(r, mdefs) %}
 {% for m in mdefs %}<td class="num">{{ fmt_metric(metric_value(r, m), m) }}</td>{% endfor %}
 {% endmacro %}

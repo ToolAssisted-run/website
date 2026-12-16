@@ -385,14 +385,18 @@ function initSearchPage() {
     resRuns.innerHTML = slice
       .map(function (r) {
         return (
-          '<tr onclick="location=\'' +
+          '<tr data-row-href="' +
           (rel || '') +
           'runs/' +
           escapeHtml(r.id) +
-          '/\'">' +
-          '<td><b>' +
+          '/">' +
+          '<td><b><a class="row-link" href="' +
+          (rel || '') +
+          'runs/' +
+          escapeHtml(r.id) +
+          '/">' +
           escapeHtml(r.t) +
-          '</b><span class="bcat">' +
+          '</a></b><span class="bcat">' +
           escapeHtml(r.c) +
           '</span></td>' +
           '<td class="bsys">' +

@@ -10,7 +10,7 @@ from config import OUT, ARCHIVIST
 from model import games, systems
 from render import page, tpl
 
-sys_list = sorted(systems.items(), key=lambda kv: kv[1]['name'])
+sys_list = sorted(systems.items(), key=lambda kv: kv[1]['name'].lower())
 game_body = tpl('create_pages_game.html', ARCHIVIST=ARCHIVIST, sys_list=sys_list)
 
 gamedata = {key: f'{systems[g["system"]]["name"]} · {g["title"]}'

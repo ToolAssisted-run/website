@@ -1,6 +1,37 @@
 /* toolAssisted.run — /contribute/ page stylesheet.
    Shipped verbatim by the generator. */
 
+/* The two disclosures share the width below the worklists. */
+.contrib-info {
+  margin-top: 20px;
+}
+
+.contrib-info-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.contrib-info-controls button[aria-expanded="true"] {
+  border-color: var(--accent);
+  box-shadow: none;
+}
+
+.contrib-info-controls button[aria-expanded="true"]::before {
+  content: "−";
+}
+
+.contrib-info-panel {
+  margin-top: 12px;
+  min-width: 0;
+}
+
+#points {
+  scroll-margin-top: 65px;
+}
+
 /* the tAr points tables: one short table per family of acts, under a
    heading of its own, so the whole reads as one list */
 #points h3 {

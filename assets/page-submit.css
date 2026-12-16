@@ -63,16 +63,14 @@
   color: #dc2626;
 }
 
-.authpick input,
-.gamepick input {
+.authpick input {
   border: 0;
   background: none;
   width: 100%;
   padding: 4px 6px;
 }
 
-.authpick input:focus,
-.gamepick input:focus {
+.authpick input:focus {
   outline: none;
 }
 
@@ -187,6 +185,13 @@
 .enc-wait {
   color: var(--faint);
   font-size: 0.88rem;
+}
+
+/* The game picker positions its suggestions; the input itself is the field. */
+#submitform .gamepick {
+  border: 0;
+  padding: 0;
+  background: none;
 }
 
 /* selector + "not there? create" question, side by side */
