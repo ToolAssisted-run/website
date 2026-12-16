@@ -1311,9 +1311,13 @@ archivist, module responsibilities). What matters designwise:
   JSON. A body that is not JSON (a proxy's error page, or anything that slips
   past the rule above) is reported as "the archivist answered (HTTP 502) with
   nothing this page can read", states that it is reachable and that nothing
-  is confirmed as written, and asks for a reload before another try. Only a
-  fetch that rejects is called a network error, because only then is "the
-  archivist may be unreachable" a thing the page knows.
+  is confirmed as written, and asks for a reload before another try. Before
+  sending a form and again if `fetch` rejects, `post()` also probes selected
+  upload files so a file that changed, moved, or was removed on disk names the
+  file and asks the member to re-select it rather than calling the archivist
+  unreachable. Only a fetch that rejects with readable files is called a
+  network error, because only then is "the archivist may be unreachable" a
+  thing the page knows.
 - **Three derivations must always agree** (change all or none):
   `archivist/records.py::sync_status`, the archive's `validate.py`, and
   `generator/model.py::eff_state`. Same for rename resolution

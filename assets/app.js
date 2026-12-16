@@ -311,25 +311,100 @@ export function unreadable(r) {
     'confirmed as written: reload to see what stands before trying again'
   );
 }
+function probeFile(file) {
+  if (!file?.name) return Promise.resolve(true);
+  try {
+    const slice =
+      typeof file.slice === 'function'
+        ? file.size > 0
+          ? file.slice(0, 1)
+          : file
+        : file;
+    if (typeof slice.arrayBuffer === 'function') {
+      return slice.arrayBuffer().then(
+        () => true,
+        () => false
+      );
+    }
+    if (typeof FileReader !== 'undefined') {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(true);
+        reader.onerror = () => resolve(false);
+        try {
+          reader.readAsArrayBuffer(slice);
+        } catch {
+          resolve(false);
+        }
+      });
+    }
+  } catch {
+    return Promise.resolve(false);
+  }
+  return Promise.resolve(true);
+}
+function firstUnreadableFile(fd) {
+  if (!fd || typeof fd.forEach !== 'function') return Promise.resolve(null);
+  const items = [];
+  fd.forEach((v, k) => {
+    if (
+      v &&
+      typeof v === 'object' &&
+      typeof v.name === 'string' &&
+      v.name &&
+      (typeof v.arrayBuffer === 'function' || typeof v.slice === 'function')
+    ) {
+      items.push({ key: k, file: v });
+    }
+  });
+  let i = 0;
+  function next() {
+    if (i >= items.length) return Promise.resolve(null);
+    const item = items[i++];
+    return probeFile(item.file).then((ok) => (ok ? next() : item));
+  }
+  return next();
+}
+function fileUnreadableError(item) {
+  const base = `could not read "${item.file.name}": the file changed, moved or was removed since you picked it. `;
+  if (item.key === 'attachments') {
+    return `${base}Remove it from the attachments list, add it again and retry`;
+  }
+  return `${base}Re-select it and try again`;
+}
 // POST a form to the archivist; resolves {ok, j} and never rejects
 export function post(path, fd, btn) {
   busy(btn, true);
-  return fetch(api + path, { method: 'POST', body: fd, credentials: 'include' })
-    .then(function (r) {
-      return r.json().then(
-        function (j) {
-          return { ok: r.ok, j: j };
-        },
-        function () {
-          return { ok: false, j: { error: unreadable(r) } };
-        }
-      );
-    })
-    .catch(function () {
-      return {
-        ok: false,
-        j: { error: 'network error; the archivist may be unreachable' },
-      };
+  return firstUnreadableFile(fd)
+    .then((bad) => {
+      if (bad) {
+        return { ok: false, j: { error: fileUnreadableError(bad) } };
+      }
+      return fetch(api + path, {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+      })
+        .then(function (r) {
+          return r.json().then(
+            function (j) {
+              return { ok: r.ok, j: j };
+            },
+            function () {
+              return { ok: false, j: { error: unreadable(r) } };
+            }
+          );
+        })
+        .catch(() =>
+          firstUnreadableFile(fd).then((changed) => ({
+            ok: false,
+            j: {
+              error: changed
+                ? fileUnreadableError(changed)
+                : 'network error; the archivist may be unreachable',
+            },
+          }))
+        );
     })
     .then(function (res) {
       busy(btn, false);

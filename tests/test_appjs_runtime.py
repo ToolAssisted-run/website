@@ -1103,6 +1103,90 @@ results.proxied = await post('/api/submit', null, null);
 answering(() => Promise.reject(new TypeError('Failed to fetch')));
 results.offline = await post('/api/system/create', null, null);
 
+function fakeForm(entries) {
+  return {
+    forEach(cb) {
+      entries.forEach(([k, v]) => cb(v, k));
+    },
+  };
+}
+
+let beforeMovie = asked.length;
+results.changedMovie = await post(
+  '/api/submit',
+  fakeForm([['movie', {
+    name: 'run.chimeraProject',
+    size: 100,
+    slice() {
+      return { arrayBuffer: () => Promise.reject(new Error('NotReadableError')) };
+    },
+  }]]),
+  null
+);
+results.changedMovieAsked = asked.length - beforeMovie;
+
+let beforeAtt = asked.length;
+results.changedAttachment = await post(
+  '/api/submit',
+  fakeForm([['attachments', {
+    name: 'extra.chimeraProject',
+    size: 50,
+    slice() {
+      return { arrayBuffer: () => Promise.reject(new Error('NotReadableError')) };
+    },
+  }]]),
+  null
+);
+results.changedAttachmentAsked = asked.length - beforeAtt;
+
+answering(() => Promise.reject(new TypeError('Failed to fetch')));
+let beforeReadableOffline = asked.length;
+results.readableOffline = await post(
+  '/api/submit',
+  fakeForm([['movie', {
+    name: 'ok.bk2',
+    size: 10,
+    slice() {
+      return { arrayBuffer: () => Promise.resolve(new ArrayBuffer(1)) };
+    },
+  }]]),
+  null
+);
+results.readableOfflineAsked = asked.length - beforeReadableOffline;
+
+let midReads = 0;
+answering(() => Promise.reject(new TypeError('Failed to fetch')));
+let beforeMid = asked.length;
+results.changedMidUpload = await post(
+  '/api/submit',
+  fakeForm([['movie', {
+    name: 'mid.bk2',
+    size: 10,
+    slice() {
+      return {
+        arrayBuffer: () => (++midReads === 1
+          ? Promise.resolve(new ArrayBuffer(1))
+          : Promise.reject(new Error('NotReadableError'))),
+      };
+    },
+  }]]),
+  null
+);
+results.changedMidUploadAsked = asked.length - beforeMid;
+
+answering(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) }));
+let beforeEmpty = asked.length;
+results.emptyFileInput = await post(
+  '/api/submit',
+  fakeForm([['movie', {
+    name: '',
+    size: 0,
+    arrayBuffer: () => Promise.reject(new Error('should not read empty input')),
+  }]]),
+  null
+);
+results.emptyFileInputAsked = asked.length - beforeEmpty;
+
 results.asked = asked;
 console.log(JSON.stringify(results));
 """, encoding='utf-8')
@@ -1132,6 +1216,32 @@ console.log(JSON.stringify(results));
                pres['offline']['ok'] is False
                and 'network error' in str(pres['offline']['j'].get('error', '')),
                str(pres['offline']))
+            cm_err = str(pres['changedMovie']['j'].get('error', ''))
+            ck('an unreadable movie skips fetch and names the file',
+               pres['changedMovieAsked'] == 0 and pres['changedMovie']['ok'] is False
+               and 'run.chimeraProject' in cm_err and 'Re-select' in cm_err
+               and 'unreachable' not in cm_err and 'network error' not in cm_err
+               and 'attachment' not in cm_err,
+               str(pres['changedMovie']))
+            ca_err = str(pres['changedAttachment']['j'].get('error', ''))
+            ck('an unreadable attachment skips fetch, names the file, and mentions attachments',
+               pres['changedAttachmentAsked'] == 0 and pres['changedAttachment']['ok'] is False
+               and 'extra.chimeraProject' in ca_err and 'attachments' in ca_err
+               and 'unreachable' not in ca_err,
+               str(pres['changedAttachment']))
+            ro_err = str(pres['readableOffline']['j'].get('error', ''))
+            ck('a readable movie with a failed fetch still reports network error',
+               pres['readableOfflineAsked'] == 1 and pres['readableOffline']['ok'] is False
+               and 'network error' in ro_err,
+               str(pres['readableOffline']))
+            cmu_err = str(pres['changedMidUpload']['j'].get('error', ''))
+            ck('a movie changed mid-upload reports the file change instead of unreachable',
+               pres['changedMidUploadAsked'] == 1 and pres['changedMidUpload']['ok'] is False
+               and 'mid.bk2' in cmu_err and 'unreachable' not in cmu_err,
+               str(pres['changedMidUpload']))
+            ck('an unselected empty file input is ignored and posts normally',
+               pres['emptyFileInputAsked'] == 1 and pres['emptyFileInput']['ok'] is True,
+               str(pres['emptyFileInput']))
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)
