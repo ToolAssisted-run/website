@@ -681,9 +681,11 @@ def main():
         members6 = (out / 'authors' / 'index.html').read_text()
         ck('members index carries a Views column only with visit counts',
            'Views</th>' in members6c and 'Views</th>' not in members6)
-        ada_row = [ln for ln in members6c.split('<tr') if '<b>Ada</b>' in ln][0]
+        ada_row = next((ln for ln in members6c.split('<tr')
+                        if 'data-row-href="ada/"' in ln), '')
         ck('the member row sums the views of their runs, right of the stars',
            '<td class="num">7</td>' in ada_row
+           and 'starglyph' in ada_row
            and ada_row.index('starglyph') < ada_row.index('<td class="num">7</td>'),
            ada_row[:300])
         prof6c = (out2 / 'authors' / 'ada' / 'index.html').read_text()
