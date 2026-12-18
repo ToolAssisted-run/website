@@ -1429,8 +1429,11 @@ archivist, module responsibilities). What matters designwise:
   `archivist/providers.py`: hosts + id pattern (both must match) + embed URL
   + thumbnail source. Everything (validation, players, submit copy, client
   host list, import resolution) derives from the registry; adding a platform
-  is one entry. Twitch absent (authenticated thumbnails); Dailymotion cannot
-  prove existence (community catches dead links).
+  is one entry. Internet Archive thumbnails are resolved from `/metadata/{id}`
+  (the derived `.thumbs/` video frame, falling back to `__ia_thumb.jpg`) rather
+  than `/services/img/{id}`, which returns placeholder PNGs for missing and
+  still-deriving items. Twitch absent (authenticated thumbnails); Dailymotion
+  cannot prove existence (community catches dead links).
 - **A run has one verification encode and may have alternates beside it.**
   The first entry of `encodes` is the **verification encode**: mandatory,
   the one a verifier judges, and the run's `thumbnail` is a frame of it; it

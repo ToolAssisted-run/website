@@ -205,9 +205,9 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
             return jsonify({'ok': False,
                             'error': 'not a link from ' + ', '.join(providers.names())})
         cached = ENCODE_CACHE.get(url)
-        if cached and time.time() - cached[0] < 300:
+        if cached and time.time() - cached[0] < (300 if cached[1].get('ok') else 10):
             return jsonify(cached[1])
-        thumb = providers.thumbnail_url(encode_provider['kind'], encode_provider['id'])
+        thumb = providers.thumbnail_url(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
         if not thumb and providers.BY_KIND[encode_provider['kind']].get('thumbs'):
             # a direct template needs fetching to know whether the video is real;
             # the page then loads the candidate that actually answered (#29)
@@ -216,7 +216,7 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
                     'id': encode_provider['id'], 'thumb': thumb,
                     'seconds': providers.duration_seconds(encode_provider['kind'], encode_provider['id'])} if thumb else
                    {'ok': False, 'kind': encode_provider['kind'], 'name': encode_provider['name'],
-                    'error': f'that {encode_provider["name"]} video does not exist, or is private'})
+                    'error': f'that {encode_provider["name"]} video does not exist, is private, or is still processing'})
         ENCODE_CACHE[url] = (time.time(), payload)
         return jsonify(payload)
 

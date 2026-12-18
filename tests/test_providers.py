@@ -176,6 +176,74 @@ def main():
        providers.thumbnail_url('bilibili', 'BVprotorel')
        == 'https://i0.hdslb.example/rel.jpg')
 
+    # ---- Internet Archive: /metadata/{id} derived frames & fallbacks ----
+    ROUTES['https://archive.org/metadata/ia-wolf3d'] = json.dumps({'files': [
+        {'name': '__ia_thumb.jpg', 'format': 'Item Tile', 'size': '7475'},
+        {'name': 'ia-wolf3d.thumbs/run_000001.jpg', 'format': 'Thumbnail', 'size': '2507'},
+        {'name': 'ia-wolf3d.thumbs/run_000030.jpg', 'format': 'Thumbnail', 'size': '56118'},
+        {'name': 'ia-wolf3d.thumbs/run_000060.jpg', 'format': 'Thumbnail', 'size': '55369'},
+    ]}).encode()
+    ROUTES['https://archive.org/download/ia-wolf3d/ia-wolf3d.thumbs/run_000030.jpg'] = JPEG + b'frame2'
+    ROUTES['https://archive.org/download/ia-wolf3d/__ia_thumb.jpg'] = JPEG + b'tile'
+    ck('internet archive metadata picks the second derived frame first',
+       providers.thumbnail_url('archive', 'ia-wolf3d')
+       == 'https://archive.org/download/ia-wolf3d/ia-wolf3d.thumbs/run_000030.jpg',
+       str(providers.thumbnail_url('archive', 'ia-wolf3d')))
+    data, ext = providers.thumbnail('archive', 'ia-wolf3d')
+    ck('internet archive thumbnail downloads that derived frame',
+       data == JPEG + b'frame2' and ext == '.jpg', repr(data))
+
+    ROUTES['https://archive.org/metadata/ia-spaces'] = json.dumps({'files': [
+        {'name': 'ia-spaces.thumbs/my run_000001.jpg', 'format': 'Thumbnail', 'size': '1000'},
+        {'name': 'ia-spaces.thumbs/my run_000030.jpg', 'format': 'Thumbnail', 'size': '2000'},
+    ]}).encode()
+    ck('internet archive percent-encodes spaces in thumbnail paths',
+       providers.thumbnail_url('archive', 'ia-spaces')
+       == 'https://archive.org/download/ia-spaces/ia-spaces.thumbs/my%20run_000030.jpg',
+       str(providers.thumbnail_url('archive', 'ia-spaces')))
+
+    ROUTES['https://archive.org/metadata/ia-oversized'] = json.dumps({'files': [
+        {'name': '__ia_thumb.jpg', 'format': 'Item Tile', 'size': '5000'},
+        {'name': 'ia-oversized.thumbs/big_000001.jpg', 'format': 'Thumbnail', 'size': '400000'},
+        {'name': 'ia-oversized.thumbs/big_000030.jpg', 'format': 'Thumbnail', 'size': '450000'},
+    ]}).encode()
+    ROUTES['https://archive.org/download/ia-oversized/__ia_thumb.jpg'] = JPEG + b'tile'
+    ck('internet archive falls back to item tile when derived frames exceed cap',
+       providers.thumbnail_url('archive', 'ia-oversized', 256 * 1024)
+       == 'https://archive.org/download/ia-oversized/__ia_thumb.jpg'
+       and providers.thumbnail('archive', 'ia-oversized', 256 * 1024) == (JPEG + b'tile', '.jpg'))
+
+    ROUTES['https://archive.org/metadata/ia-deriving'] = json.dumps({'files': [
+        {'name': 'run.mp4', 'format': 'MPEG4', 'size': '123456'},
+        {'name': 'ia-deriving_meta.xml', 'format': 'Metadata', 'size': '900'},
+    ]}).encode()
+    ck('internet archive item still deriving thumbnails returns none',
+       providers.thumbnail_url('archive', 'ia-deriving') is None
+       and providers.thumbnail('archive', 'ia-deriving') == (None, None))
+
+    ROUTES['https://archive.org/metadata/ia-missing'] = b'{}'
+    ck('nonexistent internet archive item returns none',
+       providers.thumbnail_url('archive', 'ia-missing') is None
+       and providers.thumbnail('archive', 'ia-missing') == (None, None))
+
+    ROUTES['https://archive.org/metadata/ia-one-thumb'] = json.dumps({'files': [
+        {'name': 'ia-one-thumb.thumbs/short_000001.jpg', 'format': 'Thumbnail', 'size': '2000'},
+    ]}).encode()
+    ROUTES['https://archive.org/download/ia-one-thumb/ia-one-thumb.thumbs/short_000001.jpg'] = JPEG + b'f1'
+    ck('internet archive single-frame item picks its only derived frame',
+       providers.thumbnail_url('archive', 'ia-one-thumb')
+       == 'https://archive.org/download/ia-one-thumb/ia-one-thumb.thumbs/short_000001.jpg'
+       and providers.thumbnail('archive', 'ia-one-thumb') == (JPEG + b'f1', '.jpg'))
+
+    ROUTES['https://archive.org/metadata/ia-tile-only'] = json.dumps({'files': [
+        {'name': '__ia_thumb.jpg', 'format': 'Item Tile', 'size': '4000'},
+    ]}).encode()
+    ROUTES['https://archive.org/download/ia-tile-only/__ia_thumb.jpg'] = JPEG + b'onlytile'
+    ck('internet archive item-tile-only item picks __ia_thumb.jpg',
+       providers.thumbnail_url('archive', 'ia-tile-only')
+       == 'https://archive.org/download/ia-tile-only/__ia_thumb.jpg'
+       and providers.thumbnail('archive', 'ia-tile-only') == (JPEG + b'onlytile', '.jpg'))
+
     # the site's own copy comes from the same list, so it cannot drift
     ck('every provider is named for the page copy',
        len(providers.names()) == len(providers.PROVIDERS))

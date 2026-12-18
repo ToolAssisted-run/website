@@ -93,7 +93,7 @@ PROVIDERS = [
         'id': re.compile(r'archive\.org/(?:details|embed|download)/([A-Za-z0-9._-]{3,80})'),
         'watch': 'https://archive.org/details/{id}',
         'embed': 'https://archive.org/embed/{id}',
-        'thumbs': ('https://archive.org/services/img/{id}',),
+        'thumb_api': ('https://archive.org/metadata/{id}', 'archive', 'files'),
     },
 ]
 
@@ -210,7 +210,61 @@ def _json_duration(kind, vid):
     return int(dur) if isinstance(dur, (int, float)) and dur > 0 else None
 
 
-def thumbnail_url(kind, vid):
+def _archive_thumb_urls(vid, body, max_bytes=256 * 1024):
+    """Candidate thumbnail URLs from an Internet Archive /metadata/{id} payload.
+
+    Prefer derived video frames (frame 2 first like IA's embed poster, then
+    frame 1), falling back to the item tile (__ia_thumb.jpg), keeping entries
+    whose stated size fits within max_bytes ahead of any oversized ones.
+    """
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return []
+    if not isinstance(doc, dict):
+        return []
+    files = doc.get('files')
+    if not isinstance(files, list):
+        return []
+    thumbs = sorted(
+        (f for f in files
+         if isinstance(f, dict) and f.get('format') == 'Thumbnail'
+         and isinstance(f.get('name'), str) and f['name']),
+        key=lambda f: f['name'])
+    tiles = [
+        f for f in files
+        if isinstance(f, dict)
+        and (f.get('format') == 'Item Tile' or f.get('name') == '__ia_thumb.jpg')
+        and isinstance(f.get('name'), str) and f['name']]
+    ordered = []
+    if len(thumbs) >= 2:
+        ordered.extend([thumbs[1], thumbs[0]])
+    elif thumbs:
+        ordered.append(thumbs[0])
+    ordered.extend(tiles)
+
+    fits, rest = [], []
+    for entry in ordered:
+        raw_size = entry.get('size')
+        if raw_size is None or isinstance(raw_size, bool):
+            fits.append(entry)
+            continue
+        try:
+            (fits if int(raw_size) <= max_bytes else rest).append(entry)
+        except (TypeError, ValueError):
+            fits.append(entry)
+
+    urls, seen = [], set()
+    for entry in fits + rest:
+        name = entry['name'].lstrip('/')
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        urls.append(f'https://archive.org/download/{vid}/{urllib.parse.quote(name, safe="/")}')
+    return urls
+
+
+def thumbnail_url(kind, vid, max_bytes=256 * 1024):
     """Where the still frame lives, asking the platform's API when needed."""
     p = BY_KIND.get(kind)
     if not p:
@@ -222,6 +276,9 @@ def thumbnail_url(kind, vid):
     body = fetch_text(tmpl.format(id=vid))
     if not body:
         return None
+    if fmt == 'archive':
+        urls = _archive_thumb_urls(vid, body, max_bytes)
+        return urls[0] if urls else None
     found = _thumbnail_field(body, fmt, path)
     if not found:
         return None
@@ -255,10 +312,16 @@ def thumbnail(kind, vid, max_bytes=256 * 1024):
     if not p:
         return None, None
     candidates = [t.format(id=vid, ytbase=YT_THUMB_BASE) for t in p.get('thumbs', ())]
-    if p.get('thumb_api'):
-        found = thumbnail_url(kind, vid)
-        if found:
-            candidates.append(found)
+    api = p.get('thumb_api')
+    if api:
+        if api[1] == 'archive':
+            body = fetch_text(api[0].format(id=vid))
+            if body:
+                candidates.extend(_archive_thumb_urls(vid, body, max_bytes))
+        else:
+            found = thumbnail_url(kind, vid)
+            if found:
+                candidates.append(found)
     for url in candidates:
         data = fetch_bytes(url)
         if not data or len(data) > max_bytes:
