@@ -1,5 +1,5 @@
 {# The contribute page: the public worklist (needs verification / reproduction), the tAr points table, latest acts, open cases. #}
-{% macro run_cell(r) %}<td><b>{{ r['_game']['title'] }}</b><span class="bcat">{{ cat_label(r) }}</span></td>
+{% macro run_cell(r) %}<td><b><a class="row-link" href="../runs/{{ r['id'] }}/" target="_blank" rel="noopener">{{ r['_game']['title'] }}</a></b><span class="bcat">{{ cat_label(r) }}</span></td>
 <td>{{ systems[r['_game']['system']]['name'] }}</td>
 <td>{{ r['authors']|map(attribute='user')|join(', ') }}</td>
 {% endmacro %}
@@ -85,7 +85,7 @@
 {% endmacro %}
 <header class="ghead"><div><h1>Contribute</h1>
 <p class="authline">The public worklist. No claiming, no assignment; anyone may do anything,
-anytime; the first to finish earns the most. <a href="#points">How tAr points work</a>.</p></div></header>
+anytime; the first to finish earns the most. <a href="#points">How tAr points work</a></p></div></header>
 <div class="cols">
 <div class="main">
 <section><h2>Needs verification</h2>
@@ -95,7 +95,7 @@ wrong one. The bounty <b>rises one point per day</b> the run waits, up to {{ '{:
 {% if need_verify %}
 <div class="contscroll" id="nv-scroll"><table><thead><tr><th>Run</th><th>System</th><th>Authors</th><th class="num">Bounty</th></tr></thead><tbody>
 {% for r in need_verify %}
-<tr data-sys="{{ r['_game']['system'] }}" onclick="window.open('../runs/{{ r['id'] }}/', '_blank')">
+<tr data-sys="{{ r['_game']['system'] }}" data-row-href="../runs/{{ r['id'] }}/" data-row-target="_blank">
 {{ run_cell(r) }}
 <td class="num"><b class="bounty">{{ verify_bounty(r) }}</b> pts</td></tr>
 {% endfor %}
@@ -168,7 +168,7 @@ unreproduced</b>, up to {{ '{:,}'.format(PT_REPRO_MAX) }}: the obscure long tail
 {% if need_repro %}
 <div class="contscroll nrgap" id="nr-scroll"><table><thead><tr><th>Run</th><th>System</th><th>Authors</th><th>Waiting</th><th class="num">Bounty</th></tr></thead><tbody>
 {% for r in need_repro %}
-<tr data-sys="{{ r['_game']['system'] }}" onclick="window.open('../runs/{{ r['id'] }}/', '_blank')">
+<tr data-sys="{{ r['_game']['system'] }}" data-row-href="../runs/{{ r['id'] }}/" data-row-target="_blank">
 {{ run_cell(r) }}
 <td>{{ days_pending(r) }} day{{ 's' if days_pending(r) != 1 else '' }}</td>
 <td class="num"><b class="bounty">{{ repro_bounty(r) }}</b> pts</td></tr>
@@ -179,14 +179,47 @@ unreproduced</b>, up to {{ '{:,}'.format(PT_REPRO_MAX) }}: the obscure long tail
 <p class="emptynote">Nothing waiting: every archived run has been reproduced. New submissions will appear here the moment they arrive.</p>
 {% endif %}
 </section>
-{# The one table of what earns tAr points, in full, where the worklist ends:
+
+</div>
+<aside class="side">
+{# The board says who has done the most; this says what was done last. A
+   worklist with nothing moving on it looks abandoned, and the contribution
+   that lands today is the best argument that the next one is worth making. #}
+<div class="factbox"><h4>Latest contributions</h4>
+{% for a in latest_acts %}
+<p class="statline newsline"><span class="newsico {{ a.cls }}">{{ a.icon }}</span> {{ member_chip(a.who, '../') }} {{ a.verb }} <a href="../runs/{{ a.run['id'] }}/">{{ a.run['_game']['title'] }}</a><span class="actmeta"> {{ moment(a.date) }} · +{{ a.pts }}</span></p>
+{% else %}
+<p class="emptynote">Nothing yet. The first reproduction or verification here will be the first thing on this list.</p>
+{% endfor %}
+</div>
+
+{% if open_cases %}
+<div class="factbox"><h4>Open cases</h4>
+{% for r, c in open_cases %}
+<p class="statline"><a href="../runs/{{ r['id'] }}/">{{ r['_game']['title'] }} · case {{ c['id'] }}</a> ({{ c.get('reaffirmations', [])|length }} of {{ c['verifiers']|length }} votes)</p>
+{% endfor %}
+</div>
+{% endif %}
+</aside></div>
+<div class="contrib-info">
+<div id="contrib-info-controls" class="contrib-info-controls" hidden>
+<button type="button" class="actbtn-link" aria-expanded="false" aria-controls="contribute-rules">Rules</button>
+<button type="button" class="actbtn-link" aria-expanded="false" aria-controls="points">How tAr points work</button>
+</div>
+<section id="contribute-rules" class="factbox contrib-info-panel" aria-label="Rules">
+<ul class="factlist">
+<li>You cannot verify or confirm reproduction for your own run</li>
+<li>One reproduction and one verification per member per run</li>
+<li>You keep the points, even if an expert later overrules your contribution</li>
+<li>Contradictions open a case; nothing is removed automatically</li>
+<li>One <b>Contributor</b> badge, earned by the first tAr point; medals on the Members page for the week's and the month's top earner, for tens and hundreds of reproductions, verifications and firsts (hover one to read it)</li>
+</ul></section>
+{# The one table of what earns tAr points, in full:
    the Members page ranks by it and every profile links here. Every figure
    is the model's constant, so the page can never disagree with the build.
    Four short tables, one per family of acts, each under its own heading. #}
-<section id="points"><h2>How tAr points work</h2>
-<p class="rules fullw">One number for what you do here. It ranks the <a href="../authors/">Members page</a> and buys
-nothing. Every point is recomputed at each build from the archive's own records, so it can
-always be traced to a run, an act, a star or a post.</p>
+<section id="points" class="factbox contrib-info-panel"><h2>How tAr points work</h2>
+<p class="rules fullw">There are many ways to contribute to the site, each of which can earn you tAr points. Your total determines your ranking on the <a href="../authors/">Members page</a>, but does not affect what you can do on the site. Every point earned can be traced back to the archive's records.</p>
 <h3>Making runs</h3>
 <div class="tblwrap pointstbl"><table><thead><tr><th>What</th><th>Who earns</th><th class="num">tAr points</th></tr></thead><tbody>
 <tr><td>Authorship of an archived run, imported ones included</td><td>each credited member author</td><td class="num">{{ PT_AUTHORSHIP }}</td></tr>
@@ -214,40 +247,12 @@ always be traced to a run, an act, a star or a post.</p>
 <tr><td>A member's first post in your run's topic</td><td>each author, per member</td><td class="num">{{ PT_COMMENT_RECEIVED }}</td></tr>
 </tbody></table></div>
 <ul class="factlist">
-<li>Never on your own run: you cannot star, verify, reproduce, or be counted as a commenter on a run you are credited on.</li>
-<li>Importing a run, submitting one on somebody's behalf, editing records, reporting, moderating and holding a role pay nothing. Imported runs refuse acts, so only their authorship, stars and comments count.</li>
-<li>Points once earned are kept: an invalidation changes the run's status, never anybody's points. A star taken back or a post the forum deleted takes its points with it, because the record is gone.</li>
-<li>A game, group, system or category that an expert deletes as junk pays nothing: its record leaves with it.</li>
-<li>Commenting counts for members only: a forum account that has never logged in here has no record to earn under.</li>
-<li>The weights are provisional; the community settles them (Governance 2.7).</li>
+<li>Never on your own run: you cannot star, verify, reproduce, or be counted as a commenter on a run you are credited on</li>
+<li>Importing a run, submitting one on somebody's behalf, editing records, reporting, moderating and holding a role pay nothing. Imported runs refuse acts, so only their authorship, stars and comments count</li>
+<li>Points once earned are kept: an invalidation changes the run's status, never anybody's points. A star taken back or a post the forum deleted takes its points with it, because the record is gone</li>
+<li>A game, group, system or category that an expert deletes as junk pays nothing: its record leaves with it</li>
+<li>Commenting counts for members only: a forum account that has never logged in here has no record to earn under</li>
+<li>The weights are provisional; the community settles them (<a href="https://github.com/ToolAssisted-run#27-the-community">Governance 2.7</a>)</li>
 </ul>
 </section>
-
 </div>
-<aside class="side">
-{# The board says who has done the most; this says what was done last. A
-   worklist with nothing moving on it looks abandoned, and the contribution
-   that lands today is the best argument that the next one is worth making. #}
-<div class="factbox"><h4>Latest contributions</h4>
-{% for a in latest_acts %}
-<p class="statline newsline"><span class="newsico {{ a.cls }}">{{ a.icon }}</span> {{ member_chip(a.who, '../') }} {{ a.verb }} <a href="../runs/{{ a.run['id'] }}/">{{ a.run['_game']['title'] }}</a><span class="actmeta"> {{ moment(a.date) }} · +{{ a.pts }}</span></p>
-{% else %}
-<p class="emptynote">Nothing yet. The first reproduction or verification here will be the first thing on this list.</p>
-{% endfor %}
-</div>
-<div class="factbox"><h4>The rules</h4>
-<ul class="factlist">
-<li>You cannot verify or confirm reproduction for your own run.</li>
-<li>One reproduction and one verification per member per run.</li>
-<li>You keep the points, even if an expert later overrules your contribution.</li>
-<li>Contradictions open a case; nothing is removed automatically.</li>
-<li>One <b>Contributor</b> badge, earned by the first tAr point; medals on the Members page for the week's and the month's top earner, for tens and hundreds of reproductions, verifications and firsts (hover one to read it).</li>
-</ul></div>
-{% if open_cases %}
-<div class="factbox"><h4>Open cases</h4>
-{% for r, c in open_cases %}
-<p class="statline"><a href="../runs/{{ r['id'] }}/">{{ r['_game']['title'] }} · case {{ c['id'] }}</a> ({{ c.get('reaffirmations', [])|length }} of {{ c['verifiers']|length }} votes)</p>
-{% endfor %}
-</div>
-{% endif %}
-</aside></div>

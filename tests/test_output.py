@@ -17,6 +17,7 @@ Phase C runs the structural checks against the REAL archive, where the
 Usage: tests/test_output.py [real_archive_dir]
 """
 import json
+from html.parser import HTMLParser
 import pathlib
 import re
 import shutil
@@ -137,8 +138,36 @@ def get_valid_targets(out):
     return _targets_cache[key]
 
 
+class LinkAttributes(HTMLParser):
+    """Collect actual markup attributes, not HTML-looking JavaScript strings."""
+
+    def __init__(self):
+        super().__init__()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        self.links.extend((name, value) for name, value in attrs
+                          if name in ('href', 'src', 'data-row-href') and value)
+
+
+def link_attributes(html):
+    parser = LinkAttributes()
+    parser.feed(html)
+    parser.close()
+    return parser.links
+
+
+def check_link_attributes():
+    html = """<script>var row = '<tr data-row-href="../runs/' + id + '/">';</script>
+    <tr data-row-href="../runs/M1/"><td><a href="../runs/M1/">Run</a></td></tr>
+    <img src='image.png'><!-- <a href="missing/"> -->"""
+    ck('link checker reads actual href/src and row targets, not script or comment text',
+       link_attributes(html) == [('data-row-href', '../runs/M1/'),
+                                 ('href', '../runs/M1/'), ('src', 'image.png')])
+
+
 def dead_links(out):
-    """Every internal href/src must resolve to a file (or dir/index.html)."""
+    """Every internal href/src and row target resolves to a file (or dir/index.html)."""
     dead = []
     valid = get_valid_targets(out)
     all_pages = get_pages(out)
@@ -147,8 +176,8 @@ def dead_links(out):
         page_dir = page.parent.relative_to(out).as_posix()
         if page_dir == '.':
             page_dir = ''
-        for m in re.finditer(r'(?:href|src)="([^"]+)"', html):
-            url = m.group(1).split('#')[0].split('?')[0]
+        for _, value in link_attributes(html):
+            url = value.split('#')[0].split('?')[0]
             if not url or url.startswith(('http://', 'https://', 'mailto:', 'data:', '//')):
                 continue
             clean = url.lstrip('/')
@@ -319,6 +348,7 @@ def check_markup_lives_in_templates():
 
 
 def main():
+    check_link_attributes()
     check_stylesheet_rules()
     check_markup_lives_in_templates()
     with tempfile.TemporaryDirectory() as td:
@@ -789,6 +819,10 @@ def main():
         claim_page = all_html[out / 'claim' / 'index.html']
         ck('the claim page carries the attestation form for site experts',
            'id="f-attest"' in claim_page and 'id="siteexperts"' in claim_page)
+        ck('the claim page keeps policy in a closed More about identity claims section below the form',
+           '<details class="secfold menufold"><summary><h2>More about identity claims</h2></summary>' in claim_page
+           and 0 <= claim_page.find('id="f-claim"') < claim_page.find('id="claim-faq"')
+           < claim_page.find('Ask here, and the Steering Committee answers.'))
         ck('there is no separate experts page; a role travels with its member',
            not (out / 'experts').exists())
         members_html = all_html[out / 'authors' / 'index.html']
@@ -1059,8 +1093,8 @@ def main():
         vlist = gindex[gindex.index('id="v-list"'):]
         # five games now: the four with runs (the subcategory game included),
         # and the runless one an expert created while filling out a group
-        ck('the list view has one row per game', vlist.count('<tr onclick') == 5,
-           str(vlist.count('<tr onclick')))
+        ck('the list view has one row per game', vlist.count('<tr data-row-href') == 5,
+           str(vlist.count('<tr data-row-href')))
         ck('the list view names each game system', vlist.count('Nintendo Entertainment System') == 3)
         gamepage = all_html[out / 'games' / 'nes' / 'testgame' / 'index.html']
         ck("a game's page links to the group it belongs to",
@@ -1138,7 +1172,7 @@ def main():
         ck('authors index table is marked sortable with initial tAr points sort',
            '<table class="sortable">' in members_page
            and 'class="num sort-desc">tAr points' in members_page)
-        member_rows = re.findall(r'<tr onclick[^>]*>\s*<td><b>([^<]+)</b>.*?<td class="num">([\d,]+)</td>',
+        member_rows = re.findall(r'<tr data-row-href[^>]*>\s*<td><b><a class="row-link"[^>]*>([^<]+)</a></b>.*?<td class="num">([\d,]+)</td>',
                                  members_page, re.S)
         member_pts = [int(n.replace(',', '')) for _, n in member_rows]
         ck('the members page ranks by tAr points, most first',
@@ -1529,21 +1563,36 @@ def main():
         # ---------- contribute: what happened last, and what earns what ----------
         # A worklist with nothing visibly moving on it reads as abandoned.
         contrib_page = all_html[out / 'contribute' / 'index.html']
-        aside = contrib_page[contrib_page.find('<aside'):]
+        aside = contrib_page[contrib_page.find('<aside'):contrib_page.find('</aside>') + len('</aside>')]
         ck('the contribute page leads its side rail with the latest contributions',
            aside.find('Latest contributions') >= 0
-           and aside.find('Latest contributions') < aside.find('The rules'),
+           and 'id="contribute-rules"' not in aside,
            aside[:160])
         ck('the contributor board is gone; the Members page is the one ranking',
            'Contributor board' not in contrib_page, 'board still rendered')
         ck('an achievement wears a tooltipped medal on the members page',
            re.search(r'<span class="medal medal-(gold|silver|bronze)" title="[^"]+: [^"]+"', members_page) is not None,
            members_page[:400])
-        main_col = contrib_page[contrib_page.find('<div class="main">'):contrib_page.find('<aside')]
-        table = main_col[main_col.find('id="points"'):]
-        ck('the tAr points table closes the main column, after both worklists',
-           table and main_col.find('Needs reproduction') < main_col.find('id="points"'),
-           main_col[-300:])
+        info_start = contrib_page.find('<div class="contrib-info">')
+        info = contrib_page[info_start:]
+        table = info[info.find('<section id="points"'):]
+        ck('rules and points are disclosures below the worklists and side rail',
+           0 <= contrib_page.find('<div class="cols">') < contrib_page.find('</aside>') < info_start
+           and 'id="contrib-info-controls"' in info
+           and 'aria-expanded="false" aria-controls="contribute-rules">Rules</button>' in info
+           and 'aria-expanded="false" aria-controls="points"' in info
+           and '<section id="contribute-rules"' in info
+           and '<section id="points"' in info
+           and 'page-contribute.js' in contrib_page,
+           info[:300])
+        rules = info[info.find('<section id="contribute-rules"'):info.find('</section>')]
+        bullets = re.findall(r'<li>(.*?)</li>', rules + table, re.S)
+        ck('rules have no duplicate heading and panel bullets omit trailing periods',
+           '<h2>' not in rules and 'aria-label="Rules"' in rules
+           and len(bullets) == 11 and all(not b.rstrip().endswith('.') for b in bullets),
+           rules[:180])
+        ck('the points panel links to the community governance section',
+           'href="https://github.com/ToolAssisted-run#27-the-community">Governance 2.7</a>' in table)
         # the page's figures are the model's constants, every one: read off
         # the source rather than imported, since importing the model loads
         # an archive
@@ -1558,7 +1607,7 @@ def main():
            table.count('<h3>') == 4 and table.count('class="tblwrap pointstbl"') == 4,
            str((table.count('<h3>'), table.count('pointstbl'))))
         feed = aside[aside.find('Latest contributions'):]
-        feed = feed[:feed.find('The rules')]
+        feed = feed[:feed.find('</div>')]
         entries = re.findall(r'<p class="statline newsline">(.*?)</p>', feed, re.S)
         ck('it shows a handful, not a history', 0 < len(entries) <= 10, str(len(entries)))
         dates = [re.search(r'(\d{4}-\d{2}-\d{2})', e).group(1) for e in entries
@@ -1624,6 +1673,7 @@ def main():
             r0 = subprocess.run([node0, '-e',
                                  stub + m0.group(1)
                                  + '\nconsole.log(JSON.stringify({rows: els.brows.innerHTML.length,'
+                                   ' html: els.brows.innerHTML,'
                                    ' broken: /undefined|null|NaN/.test(els.brows.innerHTML),'
                                    ' count: els.bcount.textContent}))'],
                                 capture_output=True, text=True, encoding='utf-8', timeout=60)
@@ -1632,7 +1682,15 @@ def main():
             if r0.returncode == 0:
                 out0 = json.loads(r0.stdout.strip().splitlines()[-1])
                 ck('and every run lands, none of the cells broken',
-                   out0['rows'] > 0 and not out0['broken'], str(out0))
+                   out0['rows'] > 0 and not out0['broken'], str(out0)[:300])
+                links = link_attributes(out0['html'])
+                row_targets = [url for name, url in links if name == 'data-row-href']
+                anchors = [url for name, url in links if name == 'href']
+                ck('rendered browse row targets and native links agree and resolve',
+                   bool(row_targets) and row_targets == anchors and
+                   all(url.startswith('../runs/') and
+                       (out / 'browse' / url / 'index.html').is_file()
+                       for url in row_targets), str(row_targets[:4]))
 
         # ---------- site-wide search ----------
         s_idx_path = out / 'assets' / 'search-index.json'
@@ -1658,7 +1716,7 @@ def main():
         if node0:
             match_test_code = """
 global.window = { TAR: {} };
-global.document = { querySelectorAll: () => [], getElementById: () => null };
+global.document = { querySelectorAll: () => [], getElementById: () => null, addEventListener: () => {} };
 const { querySearchIndex } = await import(""" + json.dumps((out / 'assets' / 'page-search.js').as_uri()) + """);
 const mock = {
   games: [{ k: 'nes/m', t: 'Super Mario', s: 'nes', sn: 'NES', g: ['Mario Family'] }],

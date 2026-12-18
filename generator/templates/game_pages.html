@@ -63,7 +63,7 @@
 {% if c.table_runs %}
 <div class="tblwrap"><table><thead><tr><th>#</th><th>Author</th><th class="num">Frames</th>{% for m in c.mdefs %}<th class="num">{{ m['label'] }}</th>{% endfor %}<th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
 {% for r in c.table_runs %}
-<tr class="{% if loop.first %}lead{% endif %}" {{ row.onclick(r, rel) }}>
+<tr class="{% if loop.first %}lead{% endif %}" {{ row.row_href(r, rel) }}>
 <td class="rank">{{ loop.index }}</td><td>{{ row.authors(r, rel) }}</td>
 {{ row.frames_cell(r, rel) }}
 {{ row.metric_cells(r, c.mdefs) }}
@@ -78,7 +78,7 @@
 {% if c.pend %}
 <h3 class="pendh">Pending: awaiting verification</h3><div class="tblwrap"><table><tbody>
 {% for r in c.pend %}
-<tr {{ row.onclick(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
+<tr {{ row.row_href(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
 {{ row.frames_cell(r, rel) }}
 {{ row.metric_cells(r, c.mdefs) }}
 {{ row.stars_cell(r) }}
@@ -90,7 +90,7 @@
 {% if c.history %}
 <h3 class="histh">History: earlier runs superseded by the same authors</h3><div class="tblwrap"><table class="sortable paginated" data-pagesize-key="game-history" data-item-label="historical run"><thead><tr><th class="rank"></th><th>Author</th><th class="num">Frames</th><th class="num">Behind</th><th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
 {% for r, dtxt in c.history %}
-<tr {{ row.onclick(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
+<tr {{ row.row_href(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
 {{ row.frames_cell(r, rel) }}
 <td class="num muted">{{ dtxt }}</td>
 {{ row.stars_cell(r) }}
@@ -114,7 +114,7 @@ its own. Never verified; ranked purely by ★ likes.</p>
 <th class="num">Frames</th><th class="num">Time</th><th>Date</th><th class="ctr">Repro</th></tr></thead>
 <tbody>
 {% for r in uncl_runs %}
-<tr class="{% if loop.first %}lead{% endif %}" {{ row.onclick(r, rel) }}>
+<tr class="{% if loop.first %}lead{% endif %}" {{ row.row_href(r, rel) }}>
 <td class="rank">{{ loop.index }}</td><td>{{ row.authors(r, rel) }}</td>
 <td class="udesc">{{ r.get('goalDescription') or '' }}</td>
 <td class="num"><span class="starglyph">★</span> {{ nlikes(r) }}</td>

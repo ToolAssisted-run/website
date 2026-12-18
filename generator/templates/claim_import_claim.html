@@ -1,10 +1,30 @@
 {# The claim page: policy text, the claim form, and the Committee's attest form. #}
 <header class="ghead"><div><h1>Claim your identity</h1>
-<p class="authline">To protect the identity of authors from other TAS sites, their names are
-held for them here: nobody else can take one. Claiming links yours to your account, hands
-you the held username, and lets you bring your own runs over. If signup said your name was
-not available, this is why: register under any other name, claim it here, and a granted
-claim renames your account to it.</p></div></header>
+<p class="authline">To protect the identity of authors from other TAS sites, their usernames are
+reserved for them here. If you were told during signup that your username was not available,
+this is why.</p>
+<p class="authline">To claim your username from another site, register under a different name
+and fill out the form below. Someone from the Steering Committee will review your claim
+shortly. If approved, your account will be renamed accordingly, allowing you to import your
+own runs to this site.</p></div></header>
+<div id="claim-form-wrap" class="actzone" hidden>
+<form id="f-claim" class="actform">
+  <h3>Claim a name</h3>
+  <p class="rules">While your claim is open, the Committee only sees a masked form of your forum
+  email address, cf. the "More about identity claims" section below</p>
+  {# no list here, ever: the held names are the names of people who have not
+     come here, and a page that offers them hands over that roll #}
+  <label>Name you are claiming</label><input name="identity" required
+         placeholder="the name as it is written at the source site">
+  <label>What shows it is yours (public)</label>
+  <textarea name="evidence" rows="3" required
+            placeholder="e.g. I posted this request from that account at the source site"></textarea>
+  <button class="btn">Submit</button>
+</form>
+<p id="claim-msg" class="actmsg" hidden></p></div>
+<p class="statline" id="claim-login" hidden><a class="btn" href="{{ ARCHIVIST }}/login">Log in to
+claim a name</a></p>
+<section id="claim-faq"><details class="secfold menufold"><summary><h2>More about identity claims</h2></summary>
 <div class="policy">
 <p><b>Ask here, and the Steering Committee answers.</b> Say what shows the name is yours: a
 post from the account that name belongs to, a channel hosting your encodes, an account we have
@@ -16,10 +36,10 @@ answer is public in the <a href="../policy/site-log/#claims">site log</a>.</p>
 identity they can vouch for directly, naming themselves and what they checked. That is their
 judgement on the record rather than a claim you filed, and it is logged separately.</p>
 <p><b>An obfuscated form of your email address is shown to the Steering Committee while
-your claim is open.</b> Not the whole address: <code>johndoe@email.com</code> reaches
-them as <code>jo***oe@e****.com</code>. It is enough for somebody to tell whether it is
-the address that author would have, which is the point of it, and not enough to write to you
-or to work out who you are from nothing.
+your claim is open</b>, e.g., <code>johndoe@email.com</code> reaches them as
+<code>jo***oe@e****.com</code>. It is enough for somebody to tell whether it is the address
+that author would have -- which is the point of it -- but not enough to write to you or to
+work out who you are from nothing.
 (<a href="https://github.com/ToolAssisted-run#6-privacy-policy">Privacy 6.4.1</a>.) Neither
 form is written into the archive, shown on the site, or kept anywhere: it is worked out at
 the moment they look. Filing a claim is how you agree to that; if you would rather not, ask
@@ -34,23 +54,7 @@ publications come over, co-authored ones included; importing a co-authored work 
 responsibility (<a href="https://github.com/ToolAssisted-run#4-terms-of-use">Terms
 4.7</a>).</p>
 </div>
-<div id="claim-form-wrap" class="actzone" hidden>
-<form id="f-claim" class="actform">
-  <h3>Claim a name</h3>
-  <p class="rules">One open claim at a time. While it is open the Committee sees a masked
-  form of your forum email address, as above.</p>
-  {# no list here, ever: the held names are the names of people who have not
-     come here, and a page that offers them hands over that roll #}
-  <label>Name you are claiming</label><input name="identity" required
-         placeholder="the name as it is written at the source site">
-  <label>What shows it is yours (public)</label>
-  <textarea name="evidence" rows="3" required
-            placeholder="e.g. I posted this request from that account at the source site"></textarea>
-  <button class="btn">File</button>
-</form>
-<p id="claim-msg" class="actmsg" hidden></p></div>
-<p class="statline" id="claim-login" hidden><a class="btn" href="{{ ARCHIVIST }}/login">Log in to
-claim a name</a></p>
+</details></section>
 {# identity is the Steering Committee's to assess, on both routes: the filed
    claim it answers, and the direct attestation this page offers its members #}
 <script type="application/json" id="siteexperts">{{ json_blob(site_experts) }}</script>

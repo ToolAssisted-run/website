@@ -20,7 +20,7 @@
 <section><details class="secfold" open><summary><h2>Runs ({{ mine|length }})</h2></summary>
 <div class="tblwrap" data-pagesize-key="author-runs" data-item-label="run"><table class="sortable"><thead><tr><th>Game</th><th>Category</th><th class="num"></th><th class="num"><span class="starglyph">★</span></th><th class="sort-desc">Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead>
 <tbody>{% for r in mine %}{% set g = r._game %}{% set st2 = eff_state(r) %}
-<tr onclick="if(!event.target.closest('a'))location='../../runs/{{ r.id }}/'"><td><a href="../../games/{{ g.key }}/">{{ g.title }}</a></td>
+<tr data-row-href="../../runs/{{ r.id }}/"><td><a href="../../games/{{ g.key }}/">{{ g.title }}</a></td>
 <td>{{ cat_label(r) }}</td>
 <td class="num"><a href="../../runs/{{ r.id }}/">{{ primary_metric_html(r) }}</a></td>
 <td class="num"><span class="starglyph">★</span>{{ nlikes(r) }}</td>
@@ -32,7 +32,7 @@
 <p class="statline muted">{% for words, n in breakdown %}{{ '{:,}'.format(n) }} from {{ words }}{{ ' · ' if not loop.last }}{% endfor %}. <a href="../../contribute/#points">How tAr points work</a>.</p>
 <div class="tblwrap" data-pagesize-key="author-acts" data-item-label="entry"><table class="sortable"><thead><tr><th class="sort-desc">Date</th><th>What</th><th>Where</th><th class="num">tAr points</th></tr></thead>
 <tbody>{% for e in acts %}
-<tr{% if e.run %} onclick="if(!event.target.closest('a'))location='../../runs/{{ e.run.id }}/'"{% endif %}><td>{{ moment(e.date) if e.date else '' }}</td><td>{{ e.desc }}</td>
+<tr{% if e.run %} data-row-href="../../runs/{{ e.run.id }}/"{% endif %}><td>{{ moment(e.date) if e.date else '' }}</td><td>{{ e.desc }}</td>
 <td>{% if e.run %}<a href="../../runs/{{ e.run.id }}/">{{ e.run._game.title }} ({{ e.run.id }})</a>{% elif e.href %}<a href="../../{{ e.href }}">{{ e.where }}</a>{% else %}{{ e.where }}{% endif %}</td>
 <td class="num">+{{ '{:,}'.format(e.pts) }}</td></tr>
 {% endfor %}</tbody></table></div>

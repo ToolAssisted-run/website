@@ -35,6 +35,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 STUB = r"""
 const ids = JSON.parse(process.argv[2]);
 const calls = { fetched: [], errors: [], html: {} };
+const docHandlers = {};
 
 function makeEl(id) {
   const el = {
@@ -68,7 +69,7 @@ global.document = {
   querySelectorAll: () => [],
   createElement: (tag) => makeEl('created:' + tag),
   createTextNode: () => makeEl('created:#text'),
-  addEventListener(){},
+  addEventListener(type, fn){ (docHandlers[type] ||= []).push(fn); },
   cookie: '',
 };
 global.window = {
@@ -111,6 +112,44 @@ try {
   await import(MODULE_URL_HERE);
 } catch (e) {
   calls.errors.push('threw: ' + (e && e.stack ? e.stack.split('\n')[0] : e));
+}
+if (ids.includes('__row_navigation_test__')) {
+  const visits = [];
+  window.open = (href, target, features) => visits.push(['new', href, target, features]);
+  window.location.assign = (href) => visits.push(['same', href]);
+  const row = { dataset: { rowHref: '../runs/M900801/' }, contains: () => true };
+  const target = { closest: (sel) => sel === 'tr[data-row-href]' ? row : null };
+  const interactive = { closest: (sel) => sel === 'tr[data-row-href]' ? row : {} };
+  function fire(type, options = {}) {
+    const event = { type, target, button: 0, defaultPrevented: false,
+      preventDefault(){ this.defaultPrevented = true; }, ...options };
+    for (const fn of docHandlers[type] || []) fn(event);
+    return event.defaultPrevented;
+  }
+  fire('click');
+  fire('click', { ctrlKey: true });
+  fire('click', { metaKey: true });
+  fire('auxclick', { button: 1 });
+  fire('auxclick', { button: 2 });
+  fire('click', { target: interactive });
+  fire('click', { defaultPrevented: true });
+  window.getSelection = () => ({ isCollapsed: false, anchorNode: target });
+  fire('click');
+  // Firefox can leave a non-collapsed table-cell selection on Ctrl-click.
+  fire('click', { ctrlKey: true });
+  fire('click', { metaKey: true });
+  fire('auxclick', { button: 1 });
+  window.getSelection = () => ({ isCollapsed: true });
+  row.dataset.rowHref = '../runs/M900802/';
+  row.dataset.rowTarget = '_blank';
+  fire('click');
+  calls.rowNavigation = visits;
+  calls.middleDefaultPrevented = fire('mousedown', { button: 1 });
+  calls.linkDefaultPrevented = fire('mousedown', { button: 1, target: interactive });
+  calls.ctrlDefaultPrevented = fire('mousedown', { ctrlKey: true });
+  calls.metaDefaultPrevented = fire('mousedown', { metaKey: true });
+  calls.plainDefaultPrevented = fire('mousedown');
+  calls.ctrlLinkDefaultPrevented = fire('mousedown', { ctrlKey: true, target: interactive });
 }
 setImmediate(() => {
   setImmediate(() => console.log(JSON.stringify(calls)));
@@ -442,6 +481,24 @@ def main():
         ck('the script runs on a page with only the nav', bare is not None, err)
         if bare:
             ck('no exception on a bare page', not bare['errors'], str(bare['errors'][:2]))
+
+        row_nav, err = run_page(node, assets_dir, td, 'row-navigation',
+                                ['__row_navigation_test__'])
+        ck('row navigation runs without exceptions', row_nav is not None and not row_nav['errors'], err)
+        if row_nav:
+            first = '../runs/M900801/'
+            new = ['new', first, '_blank', 'noopener']
+            ck('row navigation handles plain, modified and middle clicks, preserves controls and selection',
+               row_nav['rowNavigation'] == [['same', first], new, new, new,
+                                            new, new, new,
+                                            ['new', '../runs/M900802/', '_blank', 'noopener']],
+               str(row_nav['rowNavigation']))
+            ck('middle-click suppresses autoscroll only on non-link cells',
+               row_nav['middleDefaultPrevented'] and not row_nav['linkDefaultPrevented'])
+            ck('Ctrl/Cmd-click suppresses Firefox cell selection only on non-link cells',
+               row_nav['ctrlDefaultPrevented'] and row_nav['metaDefaultPrevented']
+               and not row_nav['plainDefaultPrevented']
+               and not row_nav['ctrlLinkDefaultPrevented'])
 
         # the submit page, wired as a logged-in member sees it (page-submit.js,
         # the module submit.py wires). Preview must be usable and Submit must

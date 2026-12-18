@@ -176,7 +176,7 @@ function enterMoveMode(gameData, form) {
   document.getElementById('p-agree-title').innerHTML =
     '<span class="pnum">2</span> Agreement';
   document.getElementById('p-agree-waits').textContent =
-    'After you pick a different game and its category.';
+    'After you pick a different game and its category';
   var consent = form.querySelector('[name=consent]');
   var consentLabel = consent.closest('label');
   if (consentLabel) consentLabel.hidden = true;
@@ -2463,12 +2463,12 @@ if (submitForm) {
       var n = statedDefs().length;
       scoreNote.textContent =
         goalSelect.value === 'unclassified'
-          ? 'Unclassified runs rank by likes alone: nothing to score.'
+          ? 'Unclassified runs rank by likes alone: nothing to score'
           : stated
             ? n
-              ? 'This category ranks by time, which you state, and by the values below.'
-              : 'This category ranks by time, which you state.'
-            : 'This category ranks by the values below.';
+              ? 'This category ranks by time, which you state, and by the values below'
+              : 'This category ranks by time, which you state'
+            : 'This category ranks by the values below';
       // Segment inputs compose themselves on input. Do not compose here:
       // category loading can run after edit mode restores the archived time,
       // and an empty set of segments would otherwise erase that value.

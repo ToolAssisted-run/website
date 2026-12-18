@@ -171,7 +171,8 @@ A person can relate to the site in these ways, from lightest to heaviest:
   so nobody waits on git to log in). Every act on a run is performed by a
   member; the validator enforces that every actor has a record.
 - **An author**: a member credited on archived runs. Their profile lists their
-  runs, stars, contributions, news, and role history.
+  runs, stars, contributions, news, and role history. News shows ten entries
+  initially; expanding the rest preserves the same spacing between every entry.
 - **A contributor**: a member who has earned tAr points (§7): a run of
   their own, a reproduction, a verification, a creation, a star or a comment
   given, any one of them. The Contributor badge says exactly this, and this
@@ -824,7 +825,9 @@ submission notes field keeps Markdown as plain text and offers a toolbar for
 common inline and block constructs, links, and tables; its Ctrl/Cmd shortcuts
 work on both desktop platforms. Pasting an HTTP(S) URL over selected notes
 opens an editable link confirmation, and the Link action edits a link or bare
-URL at the caret. The formatting guide documents the common shortcuts.
+URL at the caret. The formatting guide documents the common shortcuts and briefly distinguishes
+standard Markdown, shared extensions and site-specific references; its
+intro identifies both run notes and game and category rules.
 
 **A run says which language its notes are in.** `run.json` carries
 `notesFormat: "markdown"`; absent means the notes are in the older dialect
@@ -1009,11 +1012,14 @@ A category defines what it ranks by.
 - **Creation is everybody's; curation is the experts'**: any logged-in
   member creates a game (`/create-game/`: title, system, plus the first
   category) or a category (`/create-category/?game=<key>`, game locked).
+  The game creation system selector sorts by name, ignoring case.
   Both forms share the **metrics editor** (up to 4 rows: label, type,
-  direction, unit, reorder; time is a row like any other, locked to type time
-  and lower-is-better with a reserved badge, and a row labeled Time becomes the run's
-  classic time; keys derive from labels; `unclassified` refused; skipping metrics
-  yields the classic category). Entry points: "Create a game" on `/games/`,
+  direction, unit, reorder; fields use four columns when space permits, two
+  in the creation form and one on narrow screens, with short name/unit
+  examples and vertically centered controls; time is a row like any other,
+  locked to type time and lower-is-better with a reserved badge, and a row
+  labeled Time becomes the run's classic time; keys derive from labels;
+  `unclassified` refused; skipping metrics yields the classic category). Entry points: "Create a game" on `/games/`,
   "Create a category" on every game page, and a question + button BESIDE
   the submit form's selectors ("Game not there? Create it") opening in a
   new tab so a half-filled submission survives. The selectors themselves
@@ -1087,7 +1093,9 @@ A category defines what it ranks by.
   the **Steering Committee alone** decides (`/committee/` panel), seeing a
   **masked** form of the requester's forum email (`jo***oe@e****.com`),
   computed live, shown only to those entitled, **never stored**: the
-  validator refuses any `@` in `claims.json`. Approval renames the forum
+  validator refuses any `@` in `claims.json`. The claim form states the masked
+  email disclosure, with the full policy explanation in a collapsed
+  "More about identity claims" section below it. Approval renames the forum
   account to the claimed name, unlocks self-import, and PMs the person;
   denial requires a reason and PMs it. Committee members may also **attest**
   an identity directly, publicly naming how they verified it (the one place
@@ -1180,9 +1188,9 @@ and runs you commented on) and the itemised ledger (date, what, where,
 points), in which the audience lines are summed into "N stars given" and
 "N runs commented on", never listed run by run: a profile says how much
 somebody took part, not what they looked at. The Contribute page carries
-the whole table at the bottom of its main column (`#points`), where the
-worklist ends; the About page and every profile link there. The
-**Contributor board is retired**: the Members page is the one ranking.
+the whole table in a "How tAr points work" disclosure below the worklists
+(`#points`); the Members page, About page and profiles link there. Those
+links automatically open the panel. The **Contributor board is retired**: the Members page is the one ranking.
 
 **Badge and medals**: one plain **Contributor** badge, earned by the first
 tAr point, shown beside a name everywhere. **Medals** (#59) on the Members
@@ -1196,8 +1204,10 @@ family, the highest earned.
 The **Contribute page** is the public worklist: needs-verification and
 needs-reproduction tables with rising bounties, recent contributions in
 the side rail (the curation acts alone: the list sits beside the work it
-is about), open cases, and the points table. A run page carries the
-board's ask ("This run needs help") only while the run is still waiting
+is about), and open cases. Two controls below the worklists, "Rules"
+and "How tAr points work", open full-width panels, at most one at a time;
+both start closed unless a link targets `#points`. Without JavaScript, both
+sections remain readable. A run page carries the board's ask ("This run needs help") only while the run is still waiting
 for the verification that would rank it; an Unclassified run ranks by
 likes, so it never asks. **No claiming, no assignment**: anyone may do
 anything anytime; first to finish earns the most.
@@ -1356,8 +1366,8 @@ archivist, module responsibilities). What matters designwise:
   `ENCODE_HOSTS`/`ENCODE_NAMES` provider-name substitution, applied to
   whichever script actually names them): `assets/app.js` is the **shared,
   page-agnostic** ES module every page loads (nav, account menu, view-as,
-  the type-to-find picker, the busy/note/mark helpers, file rows, the
-  metrics editor, navbar instant search) — every page-specific behavior it used to carry has
+  the type-to-find picker, clickable table rows, the busy/note/mark helpers,
+  file rows, the metrics editor, navbar instant search) — every page-specific behavior it used to carry has
   moved out into a real per-page module (`assets/page-home.js`,
   `page-library.js`, `page-run.js`, `page-game-edit.js`, `page-submit.js`,
   `page-create.js`, `page-panels.js`, `page-member.js`, `page-import.js`,
@@ -1377,7 +1387,13 @@ archivist, module responsibilities). What matters designwise:
   already and paging only hides the rest, so a page shows plenty: 100 rows
   (50, 100, 250 or 500 to choose from) and 96 cards (48, 96, 192 or 384,
   plus All where a grid offers it), the reader's choice remembered per list
-  in the browser. Run arrival dates come from
+  in the browser. Navigable table rows share one delegated handler: left-click
+  follows the row, Ctrl/Cmd-click and middle-click open a new tab; actual
+  links and controls inside rows retain their native behaviour. Ctrl/Cmd-click
+  on other cells suppresses Firefox's native table-cell selection; ordinary
+  text selection is preserved. The Contribute
+  worklists keep opening runs in a new tab even on an ordinary click. The
+  primary destination is also a real link. Run arrival dates come from
   git history (`fetch-depth: 0` in CI), falling back to
   `importedAt`/`submitted`.
 - **The pipeline**: the archivist is the publisher. The moment a write
@@ -1656,7 +1672,9 @@ archivist, module responsibilities). What matters designwise:
   itself while they are empty); 5 submission notes: disclosures, notes, Preview;
   6 agreement and Submit, which appears once the notes have text, or once
   Preview was pressed for a run with none. An unfolded panel stays open, a
-  folded one says what it waits for. A save or a submission is reported in
+  folded one says what it waits for, without a trailing period. The game
+  search uses a single input border, with its suggestion list positioned
+  by an unstyled wrapper. A save or a submission is reported in
   two beats, like every other write: "Saved" at once, and the link to the
   run page only when the rebuilt site is serving that revision, so the link
   never opens the page as it was.
@@ -1894,7 +1912,9 @@ log), so the page never grows with the archive. Complementing the site log,
 dedicated audit logs provide unabridged history scoped to individual entities:
 runs at `/runs/<id>/logs/`, games at `/games/<key>/logs/`, groups at
 `/groups/<key>/logs/`, systems at `/systems/<key>/logs/`, and members at
-`/authors/<slug>/logs/`.
+`/authors/<slug>/logs/`. The empty-state messages for revisions, reports,
+cases and moderation on run, game, group and system logs omit trailing
+periods.
 
 **Write pacing (log-flooding defence)**: every member-triggered write is a
 commit, a rebuild and often a log entry, so the archivist paces writes per

@@ -1,6 +1,5 @@
 {# The browse page: filter controls, the run table shell, and the client-side search / facets / sort script over an embedded index. #}
-<header class="ghead"><div><h1>Runs</h1>
-<p class="authline">Every run in the archive, the moment it arrives.</p></div></header>
+<header class="ghead browse-head"><div><h1>Runs</h1></div></header>
 <div class="filters">
 <input id="bq" type="search" placeholder="Search game, category, author…">
 <select id="bsys"><option value="">All systems</option>{% for k, v in sys_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
@@ -165,8 +164,8 @@ function render(resetPage){
   var pageItems = rs.slice(start, start + pageSize);
 
   tbody.innerHTML = pageItems.map(function(r){
-    return '<tr onclick="location=\'../runs/' + r.id + '/\'">' +
-      '<td><b>' + r.title + '</b><span class="bcat">' + r.cat + '</span></td>' +
+    return '<tr data-row-href="../runs/' + r.id + '/">' +
+      '<td><b><a class="row-link" href="../runs/' + r.id + '/">' + r.title + '</a></b><span class="bcat">' + r.cat + '</span></td>' +
       '<td class="bsys">' + r.sysname + '</td>' +
       '<td>' + r.authors.join(', ') + '</td>' +
       '<td class="bsys">' + r.metric + '</td>' +
