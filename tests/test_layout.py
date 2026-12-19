@@ -167,11 +167,30 @@ async function look(url, width, view) {
         news = { before: before.length, after: after.length,
           beforeGaps: gaps(before), afterGaps: gaps(after) };
       }
+      const fileshas = [...document.querySelectorAll('.filesha')].map((el) => {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        const rects = [...r.getClientRects()].filter((b) => b.width > 0 && b.height > 0);
+        const mids = [];
+        for (const b of rects) {
+          const mid = (b.top + b.bottom) / 2;
+          if (!mids.some((m) => Math.abs(m - mid) < b.height * 0.5)) mids.push(mid);
+        }
+        const fb = el.closest('.factbox') && el.closest('.factbox').getBoundingClientRect();
+        const eb = el.getBoundingClientRect();
+        return {
+          lines: mids.length,
+          scrollW: Math.round(el.scrollWidth),
+          clientW: Math.round(el.clientWidth),
+          fitsBox: fb ? eb.right <= fb.right + 1 : true,
+          size: Number(parseFloat(getComputedStyle(el).fontSize).toFixed(1)),
+        };
+      });
       return {
         news,
         docWidth: document.documentElement.scrollWidth,
         viewport: window.innerWidth,
-        tiles, collages, collapsed, nav, stats, h1,
+        tiles, collages, collapsed, nav, stats, h1, fileshas,
         cards: [...document.querySelectorAll('.card')].filter(shown).length,
       };
     });
@@ -252,9 +271,13 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         td = pathlib.Path(td)
         arch = mkarchive.make_archive(td / 'a', [
-            mkarchive.run_spec('M900901', frames=6000, authors=['Ada'],
-                               likes=[{'user': f'Fan{i:02d}', 'date': '2026-01-02'}
-                                      for i in range(12)]),
+            mkarchive.run_spec(
+                'M900901', frames=6000, authors=['Ada'],
+                likes=[{'user': f'Fan{i:02d}', 'date': '2026-01-02'}
+                       for i in range(12)],
+                contract={'emulator': 'FCEUX 2.7.0',
+                          'files': [{'name': 'Boy and His Blob - Trouble on Blobolonia, A (U).nes',
+                                     'sha1': '74e43903d7b7a8d6b17e53f2774a4b2d26a2ea9a'}]}),
             mkarchive.run_spec('M900902', game='nes/second', frames=6100, authors=['Bo']),
             mkarchive.run_spec('M900903', game='nes/third', frames=6200, authors=['Cy']),
             mkarchive.run_spec('M900904', game='dos/fourth', frames=6300, authors=['Dee']),
@@ -296,6 +319,8 @@ def main():
             {'name': 'phone', 'url': f'{base}/games/', 'width': 360, 'view': 'groups'},
             {'name': 'home', 'url': f'{base}/', 'width': 360, 'view': None},
             {'name': 'run', 'url': f'{base}/runs/M900901/', 'width': 360, 'view': None},
+            {'name': 'run-desktop', 'url': f'{base}/runs/M900901/', 'width': 1280, 'view': None},
+            {'name': 'run-tablet', 'url': f'{base}/runs/M900901/', 'width': 900, 'view': None},
             {'name': 'group', 'url': f'{base}/groups/four/', 'width': 360, 'view': None},
             {'name': 'game', 'url': f'{base}/games/nes/testgame/', 'width': 360, 'view': None},
             {'name': 'games-list', 'url': f'{base}/games/', 'width': 360, 'view': 'list'},
@@ -414,6 +439,21 @@ def main():
                f'{page["docWidth"]} > {page["viewport"]}')
             ck(f'{name} at 360px has nothing collapsed',
                not page['collapsed'], str(page['collapsed'][:3]))
+
+        # ROM SHA1 stays on one line inside Reproduction info without clipping or
+        # widening the sidebar across desktop, tablet, and phone widths
+        for name in ('run-desktop', 'run-tablet', 'run'):
+            page = data[name]
+            shas = page.get('fileshas') or []
+            ck(f'{name}: ROM SHA1 rendered', len(shas) == 1, str(shas))
+            if shas:
+                f = shas[0]
+                ck(f'{name}: ROM SHA1 is a single line', f['lines'] == 1, str(f))
+                ck(f'{name}: ROM SHA1 fits inside factbox without horizontal scroll',
+                   f['fitsBox'] and f['scrollW'] <= f['clientW'] + 1, str(f))
+            ck(f'{name}: does not scroll sideways',
+               page['docWidth'] <= page['viewport'] + 1,
+               f'{page["docWidth"]} > {page["viewport"]}')
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)

@@ -4161,17 +4161,31 @@ th .eyeic {
   color: var(--faint);
 }
 
-.filefact {
+.factbox dt.filedt {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  margin-bottom: -2px;
+}
+
+.factbox dd.filefact {
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
+  text-align: left;
   gap: 2px;
+  container-type: inline-size;
 }
 
 .filefact .filesha {
-  font-size: 0.76rem;
+  display: block;
+  max-width: 100%;
+  font-size: clamp(0.54rem, 3.45cqi, 0.72rem);
   color: var(--faint);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .filefact .shalabel {

@@ -209,8 +209,9 @@ Log in (top right) to reply from here.</p></section>
     {% if not r.get('videoOnly') %}<p class="factfoot"><a class="btn" href="{{ ARCHIVE_RAW }}/games/{{ g['key'] }}/runs/{{ r['id'] }}/{{ r['movie']['file'] }}">Download movie file</a></p>{% endif %}</div>
   {% if not r.get('videoOnly') %}<div class="factbox"><h4>Reproduction info</h4><dl>
     <dt>Emulator</dt><dd>{{ r.get('contract', {}).get('emulator') or '—' }}</dd>
+    {% if files %}<dt class="filedt">Files</dt>{% endif %}
     {% for f in files %}
-    <dt>{{ 'Files' if loop.first else '' }}</dt><dd class="filefact"><span class="filename">{{ f['name'] }}</span>{% if f.get('sha1') %}<code class="filesha"><span class="shalabel">SHA1</span> {{ f['sha1'] }}</code>{% endif %}</dd>
+    <dd class="filefact">{% if f.get('name') %}<span class="filename">{{ f['name'] }}</span>{% endif %}{% if f.get('sha1') %}<code class="filesha"><span class="shalabel">SHA1</span> {{ f['sha1'] }}</code>{% endif %}</dd>
     {% endfor %}
 </dl></div>{% endif %}
   {% if atts %}<div class="factbox attbox"><h4>Attached files</h4>{% for a in atts %}<p class="statline attline"><a class="attname" href="{{ ARCHIVE_RAW }}/games/{{ g['key'] }}/runs/{{ r['id'] }}/{{ a['file'] }}" title="{{ a['file'].split('/')[-1] }}">{{ a['file'].split('/')[-1] }}</a>{% if a.get('role') %} · {{ a['role'] }}{% endif %}</p>{% endfor %}</div>{% endif %}
