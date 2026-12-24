@@ -53,6 +53,7 @@
   {"name": "DOSBox-X", "url": "https://github.com/ToolAssisted-run/chimera-core-dosbox-x", "shown": "MS-DOS, Windows 3.1/95/98", "systems": [{"id": "DOS", "name": "MS-DOS"}]},
   {"name": "PCem", "url": "https://github.com/ToolAssisted-run/chimera-core-pcem", "shown": "MS-DOS, Windows 3.1/95/98, Windows XP, Linux (x86)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
   {"name": "86Box", "url": "https://github.com/ToolAssisted-run/chimera-core-86box", "shown": "IBM PC, XT and AT, a 486 and a Pentium board (MS-DOS)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
+  {"name": "PCBox", "url": "https://github.com/ToolAssisted-run/chimera-core-pcbox", "shown": "Classic PC/XT/AT, 486, Pentium, Pentium II/III (i440BX) and Pentium 4 (i845) boards with NVIDIA RIVA TNT, GeForce 256 and GeForce2 cards (CPU software and Vulkan compute)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
   {"name": "QEMU", "url": "https://github.com/ToolAssisted-run/chimera-core-qemu", "shown": "A Pentium III-class PC with VGA, Sound Blaster 16 and floppy (MS-DOS, Windows 98, Linux)", "systems": [{"id": "PC", "name": "IBM PC compatible"}]},
   {"name": "Geardox", "url": "https://github.com/ToolAssisted-run/chimera-core-geardox", "shown": "Twelve PC/AT machines from a 386SX-20 to a Pentium 200 (MS-DOS)", "systems": [{"id": "DOS", "name": "MS-DOS"}]},
   {"name": "Ruffle", "url": "https://github.com/ToolAssisted-run/chimera-core-ruffle", "shown": "Flash", "systems": [{"id": "Flash", "name": "Flash"}]},
