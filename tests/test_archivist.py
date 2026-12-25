@@ -1443,7 +1443,7 @@ def main():
             c, r, _ = call(U + '/api/discussion?topic=900')
             ck('a 429 from the forum is waited out, not shown as an empty box',
                c == 200 and r.get('ok') and r.get('replyCount') is not None, str(r)[:200])
-            c, r, _ = call(U + '/api/discussion?topic=777')
+            c, r, _ = call(U + '/api/discussion?topic=999999999')
             ck('an unarchived forum topic id is refused with 404',
                c == 404, str(r)[:200])
 
@@ -3458,15 +3458,19 @@ def main():
             ck('a forum account with no record here earns nothing',
                r.get('comment') == 'not a member here', str(r))
             c, r = post(speaker, 6, post_type=4)
-            ck('a whisper is not a comment', r.get('comment') == 'not a regular post', str(r))
+            ck('a whisper is ignored as not a regular public post',
+               r.get('ignored') == 'not a regular public post', str(r))
             c, r = post(speaker, 7, topic_id=424242)
             ck('a topic that is no run is relayed and not recorded',
                c == 200 and r.get('comment') == 'not a run topic', str(r))
-            # every post above was relayed; the relay is held until the link
-            # answers, so wait for the last of them before counting
+            # every public post above was relayed (whispers never reach Discord);
+            # the relay is held until the link answers, so wait for the last of
+            # them before counting
             ck('every public post was relayed, whether or not it was recorded',
-               all(discord_saw(f'/t/{tid}/{n}>') for n in (2, 3, 4, 5, 6))
-               and discord_saw('/t/424242/7>'), str(DISCORD_MSGS[-6:]))
+               all(discord_saw(f'/t/{tid}/{n}>') for n in (2, 3, 4, 5))
+               and discord_saw('/t/424242/7>')
+               and not any(f'/t/{tid}/6>' in m for m in DISCORD_MSGS),
+               str(DISCORD_MSGS[-6:]))
             before = len(DISCORD_MSGS)
             c, r = post(speaker, 3, event='post_destroyed')
             ck('deleting a post that is not the recorded one changes nothing',
