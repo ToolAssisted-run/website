@@ -203,16 +203,18 @@ off), a member's roles (expert, Committee, Founder) are in force for
 a session only when the forum account behind it has two-factor
 authentication on. The forum is the one that knows, and it is asked at
 login, of everybody, since a member may be given a role tomorrow; the answer
-rides in the session. A session that logged in with a second factor keeps
-its roles for its life, so the forum being down takes nobody's powers away
-mid-session. One that logged in without, or when the forum could not be
-asked, is asked about again whenever a role is needed (a "no" is believed
-for a minute), so turning it on takes effect at once and without logging in
-again. **Not being able to ask counts as no**: the roles stay out of force
-until the forum answers. Out of force means the session is an ordinary
-member's: every role check answers no for the member making the request,
-and the refusal says why. Nothing is revoked and nothing is written; the
-record of who holds what is untouched, and the operator's key, which is no
+rides in the session. A session that logged in with a second factor re-checks
+the forum every twelve hours in a bounded cache; if the forum is unreachable
+during a re-check, the session keeps its roles so a forum outage takes nobody's
+powers away mid-session, whereas disabling two-factor authentication takes
+roles out of force at the next re-check. One that logged in without, or when
+the forum could not be asked, is asked about again whenever a role is needed
+(a "no" is believed for a minute), so turning it on takes effect at once and
+without logging in again. **Not being able to ask counts as no**: the roles
+stay out of force until the forum answers. Out of force means the session is an
+ordinary member's: every role check answers no for the member making the
+request, and the refusal says why. Nothing is revoked and nothing is written;
+the record of who holds what is untouched, and the operator's key, which is no
 session, is not asked. A role holder without a second factor sees a notice
 on every page: before the day, the day; after it, that their roles are out
 of force and what puts them back. `/api/me` carries what the notice needs
@@ -223,11 +225,15 @@ Committee thresholds (§2): **simple majority** = >50% of votes cast in a 7-day
 window, no quorum (grants, and every removal except a Committee seat's);
 **hard majority** = two thirds of all sitting members (unseating the
 Committee, veto override, amendments). The archivist reads decisions
-from Discourse polls (`/api/role/decide`, `/api/expert/annul`): the poll must
-be restricted to the committee group, public, closed, and meet the threshold:
-a simple majority is counted against the poll's own votes cast (`voters`),
-a hard majority against `committee_size()` counted from `roles.json`, never
-from a forum group's member count.
+from Discourse polls (`/api/role/decide`, `/api/expert/annul`): the caller must
+be a sitting Committee member or the Founder (with 2FA active), and the poll
+must be authored by a sitting Committee member or the Founder, single-choice,
+exclusively restricted to the `committee` group (no additional groups), public,
+closed, unused as proof for any earlier recorded decision, match affirmative
+options as whole non-negated words, and meet the threshold: a simple majority
+is counted against the poll's own votes cast (`voters`), a hard majority
+against `committee_size()` counted from `roles.json`, never from a forum
+group's member count.
 
 **Expert scopes** nest: `site` → system → `group:<key>` → `sys/slug` (game).
 Any covering scope can act. Group experts are assumed experts of the games
@@ -1062,8 +1068,10 @@ A category defines what it ranks by.
 - **Accounts are forum accounts** (Discourse, DiscourseConnect SSO). An
   account is a username, an email, a password (bcrypt). The site sets one
   session cookie (`tar_session`, signed, 14 days, Secure/HttpOnly/
-  SameSite=None) after the SSO round-trip; no cookie before login; no
-  analytics anywhere. Signup requires agreeing to the four constitutional
+  SameSite=Lax, since `toolassisted.run` and `forum.toolassisted.run` are
+  same-site) after the SSO round-trip, which binds a short-lived
+  `tar_sso_nonce` cookie (Secure/HttpOnly/SameSite=Lax) to prevent login
+  CSRF; no cookie before starting login; no analytics anywhere. Signup requires agreeing to the four constitutional
   sections and the age floor (13, or the country's higher digital-consent
   age).
 - **Held names**: every author name from the imported corpus (~1,284) is
@@ -1513,9 +1521,12 @@ archivist, module responsibilities). What matters designwise:
   **Games** (id 12) under its tag, and the tag page across categories
   (`/tag/<system>-<slug>`) IS the game's forum home, run topics included
   (`max_tag_length` raised to 60); a game that moves takes its tag along
-  (`move_game_tags`, at start and on every reconcile pass). Run pages proxy their thread through the
-  archivist (`/api/discussion`, 60 s cache) and accept replies session-only,
-  posting under the member's own Discourse name. Theme components on the
+  (`move_game_tags`, at start and on every reconcile pass). Run pages proxy
+  their thread through the archivist (`/api/discussion`, 60 s bounded cache),
+  fetching anonymously only for forum topic IDs recorded in the archive,
+  dropping non-regular topics, moderator whispers and hidden posts, sanitizing
+  post HTML server-side, and accepting replies session-only, posting under the
+  member's own Discourse name. Theme components on the
   default theme: our own "toolAssisted tweaks" and the official **DiscoTOC**
   (#70: automatic table of contents; auto-applied in General and Emulators
   for posts with 3+ headings, insertable by any author from the composer
@@ -1544,12 +1555,13 @@ archivist, module responsibilities). What matters designwise:
   an expert edit of a run, game, category or group, a cross-game move, and a
   system correction, each naming the fields that changed, what the change
   invalidated, and the public reason where one was owed (an author revising
-  their own work owes none). Forum posts relay through a
-  HMAC-verified Discourse webhook, skipping PMs and the bot's own posts;
-  the same hook writes the run's comment pointer first (§4, idempotent, so
-  a delivery the forum retries never reaches Discord twice) and handles
-  the forum's post deletions and restorations, which are recorded and never
-  relayed. `tools/backfill_comments.py` wrote the pointers for the replies
+  their own work owes none). Forum posts relay through a HMAC-verified
+  Discourse webhook, skipping PMs, moderator whispers, hidden posts,
+  non-public categories (checked against the forum's public category list),
+  and the bot's own posts; the same hook writes the run's comment pointer
+  first (§4, idempotent, so a delivery the forum retries never reaches Discord
+  twice) and handles the forum's post deletions and restorations, which are
+  recorded and never relayed. `tools/backfill_comments.py` wrote the pointers for the replies
   that predate the hook, once, from the forum's public JSON.
 - **Static-first is a commitment**: no server search endpoints, no
   server-rendered pages. Pages carry small indexes; per-game payloads are
@@ -1770,32 +1782,43 @@ archivist, module responsibilities). What matters designwise:
   serves from it (DNS-audited), but the domain's mail service rides its
   bundle, so terminating it risks the toolassisted.run mailboxes. Do not
   propose cancelling it.
-- **Hosting**: everything on the Infomaniak VPS (Ubuntu LTS). Host nginx
+- **Hosting**: everything on the Infomaniak VPS (Ubuntu 24.04 LTS). Host nginx
   terminates TLS (certbot) and serves three things: `toolassisted.run`
   statically from `/opt/archivist/site/current` (the archivist's freshest
   build; **`infra/nginx/` IS the live configuration** and the deploy installs
-  it: `tar-site-sync` copies the two vhosts, the hardening snippet, the gzip
-  and rate-limit conf.d files into place, runs `nginx -t`, puts the previous
-  files back if the test fails and exits non-zero so CI says so, and reloads
-  only when something changed. It therefore carries certbot's directives
-  verbatim, because the file has to be installable; a `certbot --nginx`
-  reconfiguration has to be committed back or the next deploy undoes it, and
-  `cloudflare-realip.conf` is left out because cron owns it. The files were
-  hand-managed until 2026-10-09, which is how the repo came to be missing the
-  rate limiting that was running), `forum.toolassisted.run` proxied to the
-  Docker Discourse in socketed mode (`web.socketed.template.yml`, unix
-  socket, no ports), and `/archivist/` on both hosts proxied to the
-  archivist on 8100. **GitHub Pages is the hot standby**: every build still
-  deploys there (`CNAME` shipped, TLS by GitHub), and repointing the apex A
-  records back at GitHub restores service if the VPS dies. Mail through
+  it: `tar-site-sync` copies the two vhosts, the hardening and shared
+  `/archivist/` proxy snippets (`hardening.conf`,
+  `tar-archivist-locations.conf`), and the gzip and rate-limit conf.d files
+  into place, runs `nginx -t`, captures any stderr and puts the previous files
+  back if the test fails and exits non-zero so CI says so, and reloads only
+  when something changed. It therefore carries certbot's directives verbatim,
+  because the file has to be installable; a `certbot --nginx` reconfiguration
+  has to be committed back or the next deploy undoes it, and
+  `cloudflare-realip.conf` is left out because cron owns it. `toolassisted.conf`
+  blocks dotfiles except `/.well-known/`, and `tar-archivist-locations.conf`
+  scopes 120 m upload limits and long timeouts strictly to upload, inspection
+  and import routes, defaults all other `/archivist/` routes to 2 m / 30 s,
+  and replaces client-supplied `X-Forwarded-For` with `$remote_addr`),
+  `forum.toolassisted.run` proxied to the Docker Discourse in socketed mode
+  (`web.socketed.template.yml`, unix socket, no ports), and `/archivist/` on
+  both hosts proxied to the archivist on 8100 (served in-process by Waitress,
+  single process, bounded thread pool, with hash-locked Python packages from
+  `requirements-lock.txt`). **GitHub Pages is the hot standby**: every build
+  still deploys there (`CNAME` shipped, TLS by GitHub), and repointing the apex
+  A records back at GitHub restores service if the VPS dies. Mail through
   Infomaniak (`mta-gw.infomaniak.ch`).
 - **Cloudflare in front (Free plan: unmetered DDoS protection, any site)**.
   The zone is proxied (orange cloud) for the apex, `www` and `forum`; SSL
   mode *Full (strict)* against the origin's Let's Encrypt certificates;
   mail records stay DNS-only. The origin trusts Cloudflare's published
   ranges for the real visitor address (`/etc/nginx/conf.d/cloudflare-realip.conf`,
-  regenerated monthly by `infra/vps/cloudflare-realip` from cron) so
-  Discourse's rate limits and IP logs still see people, not the edge. No
+  regenerated monthly by `infra/vps/cloudflare-realip` from cron, validating
+  every IPv4/IPv6 CIDR and minimum range count and rolling back on `nginx -t`
+  failure) so Discourse's rate limits and IP logs still see people, not the
+  edge. An optional two-step Cloudflare Authenticated Origin Pulls (mTLS)
+  snippet (`infra/nginx/cloudflare-aop.conf.example`, documented in
+  `infra/vps/RESTORE.md`) lets the operator require client-certificate
+  authentication from Cloudflare at the origin. No
   cache rules are needed: pages answer `Cache-Control: no-cache` (never
   cached at the edge), versioned assets carry `?v=`, and JSON is not in the
   edge's default cacheable set, so `buildstamp.json` stays live. certbot
@@ -1804,75 +1827,51 @@ archivist, module responsibilities). What matters designwise:
 - **Hardening headers** on both surfaces: nginx serves the site with
   nosniff, `X-Frame-Options: DENY`, a referrer policy, a frame-ancestors /
   object-src / base-uri CSP (a full CSP is impractical with inline scripts
-  and third-party embeds) and HSTS (`infra/nginx/hardening.conf`, a snippet
-  both server blocks include); the archivist adds the same on every answer
-  (`default-src 'none'` on the JSON API). Found and fixed by an OWASP ZAP
+  and third-party embeds) and HSTS (`infra/nginx/hardening.conf` included on
+  the static location of `toolassisted.conf`, plus HSTS on both vhosts); the
+  archivist adds its own security headers, strict `default-src 'none'` CSP,
+  `Cache-Control: no-store, private`, and `Vary: Origin, Cookie` on every API
+  answer without duplicating nginx headers. Found and fixed by an OWASP ZAP
   pass against a throwaway archivist (`tools/zap/`); never scan the live
   service, an active scan submits junk for good.
 - **Everything works on the archive's `main`**. The old `staging` branch
   was merged in (a two-parent commit whose tree is staging's; nothing left
   behind) and stays **frozen** so old forum links into it keep resolving.
-- **Deploying anything** = push to main or archive updates. The `sync-vps` job in
-  `deploy.yml` runs after the full suite passes (or when tests are skipped for
-  archive signals and scheduled backstops) and reaches the VPS through a
-  forced-command SSH key (`VPS_SYNC_KEY` secret) that can only ever run
-  `/usr/local/bin/tar-site-sync`: pull both the website checkout at
-  `/opt/archivist/website` and the archive checkout at `/opt/archivist/archive`
-  (**the archive as the checkout's owner, never as root**: the script is root
-  and the service is not, and whatever root's git rewrites comes back root's,
-  which the service can read and never write, so every `git` in that checkout
-  goes through `as_archive_owner`, which is `runuser` to whoever owns the
-  directory with that user's own `HOME`. The archive pull happens only on a
-  restart, between the stop and the start, and is only a head start, since the service keeps its own checkout current, so a fetch
-  that fails is said and is not a failed deploy. What does fail the deploy is
-  `archive_strays`: any entry in the checkout that is not its owner's is one
-  the service will fail to rewrite when a member asks, so it is counted,
-  listed with the `chown` that puts it right, and the job goes red. The
-  script reports and does not hand files back itself.)
-  (both over **SSH with read-only deploy keys**, `/opt/archivist/website_deploy_key`
-  and `/opt/archivist/archive_deploy_key`, set as the checkouts' own
-  `core.sshCommand`: GitHub began answering the host's anonymous HTTPS
-  git-upload-pack with 401, so every deploy failed at the pull while the
-  same URL still advertised its refs), update `/usr/local/bin/tar-site-sync`
-  from the repo, install `archivist/*.py`, its Python package directories,
-  and its templates in `/opt/archivist/`, and
-  restart the archivist (whose startup build republishes the site and runs the
-  backfill). **Only a run that brings new code restarts anything**: most runs
-  are the content dispatches each archive write fires, and an unconditional
-  restart cut off whatever request was in flight, so a verification landed
-  while its member read "network error" (#117). When the website checkout
-  did not move and the service is running, the script checks the archive's
-  ownership and exits; the service brings content in itself (its reads and
-  reconcile pass refresh the checkout, and a refresh that moves HEAD
-  rebuilds the site). When it does restart, it stops the service, resets
-  the archive checkout while nothing writes to it, and starts it again; and
-  the archivist drains on SIGTERM, taking the write lock so the write in
-  flight finishes and its answer leaves before the process exits. **The SSH path is the only one that deploys code.** GitHub's own
-  webhook reaches `POST /api/hooks/github` on the archivist, HMAC-verified
-  (`X-Hub-Signature-256`, `GITHUB_HOOK_SECRET`), and it recognises exactly
-  the condition code pushes need: a **successful `Build and deploy` run,
-  triggered by a push to main** (`workflow_run` completed), carrying **that
-  run's commit**, so main racing ahead to a red commit could not ride along.
-  What it can no longer do is act on it. The archivist runs unprivileged
-  (`User=archivist`), and installing code into `/opt/archivist` and
-  restarting the unit are root's work, so the hook answers `unprivileged`
-  and deploys nothing. It says so rather than reporting a sync: it once
-  spawned the child anyway, which died on its first write to the root-owned
-  checkout while the answer read `202 deploying`. A narrow sudo rule for
-  that one command would restore the door with no code change, and is
-  deliberately not granted: the webhook is reachable from the internet and
-  the service parses anonymous uploads, which is the whole reason it gave
-  up root. The same applies to the operator override (a signed
-  `repository_dispatch`-shaped body, action `deploy-now`, optional
-  `client_payload.sha`; GitHub itself never delivers that event to a
-  webhook), which answers **503** so the one path an operator reached for
-  cannot fail silently. **Break-glass is therefore `ssh ubuntu@… sync`**,
-  which runs the same forced command as root; the manual path (scp the same
-  files, restart) remains the last fallback, and the hosting console is the
-  way in if sshd itself will not start. The script
-  runs in a transient systemd unit, since it ends by restarting the
-  archivist and would otherwise kill its own parent; repeat calls inside
-  20 s fold together.
+- **Deploying anything** = push to main or archive updates. CI (`deploy.yml`)
+  pins every third-party Action by 40-character commit SHA with least-privilege
+  job permissions, installs hash-locked dependencies from
+  `requirements-lock.txt`, and scopes concurrency to the `sync-vps` and
+  `deploy` jobs so archive content dispatches never cancel queued push test
+  runs. The `sync-vps` job runs ONLY after `scope`, `test`, and
+  `test-archivist` succeed on code pushes (never on archive-content dispatches
+  or scheduled rebuilds, since the VPS archivist already rebuilds locally on
+  every archive commit) and reaches the VPS through a forced-command SSH key
+  (`VPS_SYNC_KEY` secret) with a pinned ed25519 host key (overridable via
+  `VPS_KNOWN_HOSTS`) that can only ever run `/usr/local/bin/tar-site-sync`.
+  `tar-site-sync` serializes overlapping calls with `flock`, pulls the website
+  checkout at `/opt/archivist/website`, skips restarting only when HEAD matches
+  both the previous commit and the completed `.last-synced-sha` marker while
+  the service is active, installs hash-locked dependencies, installs nginx
+  configs with test and rollback, atomically updates managed `/usr/local/bin/`
+  scripts (`tar-site-sync`, `cloudflare-realip`, `ship-site-backups`), stops
+  the archivist cleanly (draining any write in flight on SIGTERM), installs
+  updated `archivist/*.py`, packages, and templates, brings `/opt/archivist/archive`
+  up to date **as the checkout's owner, never as root** (via `as_archive_owner`
+  with `runuser` and the owner's `HOME`; checking `archive_strays` and failing
+  the deploy if any entry is not owned by the service user), starts the
+  archivist, verifies direct package imports as the service user, and verifies
+  `http://127.0.0.1:8100/api/health` answers ok before recording
+  `.last-synced-sha`. Both checkouts pull over **SSH with read-only deploy
+  keys** (`/opt/archivist/website_deploy_key` and `/opt/archivist/deploy_key`)
+  set in each checkout's own `core.sshCommand`. **The SSH path is the only one
+  that deploys code.** GitHub's own webhook reaches `POST /api/hooks/github` on
+  the archivist, HMAC-verified (`X-Hub-Signature-256`, `GITHUB_HOOK_SECRET`),
+  and answers `unprivileged` (`503` for `deploy-now`) because the archivist
+  runs unprivileged (`User=archivist`) with no sudo rule by design.
+  **Break-glass is therefore `ssh ubuntu@… sync`**, which runs the same forced
+  command as root; the manual path (scp the same files, restart) remains the
+  last fallback, and the hosting console is the way in if sshd itself will not
+  start.
 - **Secrets** (never committed): `/etc/archivist.env` on the VPS
   (`SUBMIT_KEY`, `DISCOURSE_*`, `SESSION_SECRET`, `SSO`, `DISCORD_WEBHOOK_URL`,
   `GITHUB_HOOK_SECRET`, `GIT_SSH_COMMAND`, `ARCHIVIST_BRANCH=main`,
@@ -1887,21 +1886,23 @@ archivist, module responsibilities). What matters designwise:
   six-hourly rebuild: check the token first. The retired FTP_* secrets are
   deleted from both repos (values survive in the operator's local netrc).
 - **Backups: one snapshot restores 100% of the site** (scripts and
-  `RESTORE.md` in `infra/vps/`). Two crons ship to Infomaniak Swiss Backup
-  over rclone/Swift (config in root's rclone.conf on the VPS): Discourse
-  dumps daily (04:30, `ship-discourse-backups` →
-  `swissbackup:discourse-backups`, 30-day retention; 5 kept locally), and
-  the whole site's state daily (04:45, `ship-site-backups` →
-  `swissbackup:site-backups`, 30-day retention): a full-history git bundle
-  of the archive, one of the website repo, and a state tarball carrying the
-  operational files (visits, spool, claims), the archivist env and keys,
-  nginx vhosts, certificates, cron files and the Discourse `app.yml` — it
-  contains secrets, which is the point of a restorable snapshot on private
-  storage. The TASVideos corpus (2.3 GB; also mirrored to a private GitHub
+  `RESTORE.md` in `infra/vps/`). Two crons ship to encrypted Infomaniak Swiss
+  Backup rclone crypt remotes (config in root's `rclone.conf` on the VPS; keep
+  the crypt passphrases / `rclone.conf` backed up offline in the operator's
+  password manager): Discourse dumps daily (04:30, `ship-discourse-backups`,
+  30-day retention; 5 kept locally), and the whole site's state daily (04:45,
+  `ship-site-backups` → `sitecrypt:`, 30-day retention): staged on disk-backed
+  `/var/tmp`, creating and verifying (`git bundle verify`, `tar -tzf`) a
+  full-history git bundle of the archive, one of the website repo, and a state
+  tarball carrying mandatory and optional operational files (visits, spool,
+  claims), the archivist env and deploy keys, `authorized_keys`, nginx vhosts,
+  snippets and certificates, cron files, managed `/usr/local/bin/` scripts, and
+  Discourse `app.yml`; failures abort before uploading or pruning older
+  snapshots. The TASVideos corpus (2.3 GB; also mirrored to a private GitHub
   repo, refreshed daily at 05:17 by the only cron that ever touches
-  tasvideos.org) ships as a weekly bundle (Mondays →
-  `swissbackup:corpus-backups`, 21-day retention). Ship logs are silent on
-  success; verify with `rclone ls`, not the log.
+  tasvideos.org) ships as a verified weekly bundle (Mondays → `corpuscrypt:`,
+  21-day retention). Ship logs are silent on success; verify with `rclone ls`,
+  not the log.
 - **History is rewritten only deliberately, for records about people**, and
   a force push is always a human hand, never tooling (the auto-mode
   classifier blocks it by design). After any rewrite: GitHub keeps old
@@ -1925,16 +1926,17 @@ periods.
 commit, a rebuild and often a log entry, so the archivist paces writes per
 member in memory (`pace_gate`: likes 12/10min, edits 40/h counting dry
 runs, acts 30/h, submissions 12/h, reports 6/h, creations 20/h; 429 with a
-plain sentence). The operator key is never paced (imports, tests). nginx
-holds a per-IP backstop in front (`limit_req` 5 r/s burst 20 on
-`/archivist/`; 30 r/s burst 80 on the whole site), keyed on the Cloudflare
-real IP; Cloudflare's own DDoS layer sits before all of it. The submit
-helpers (`/api/movie/inspect`, `/api/preview`, `/api/encode/check`) do real
-work (parsing uploads, fetching third-party pages), so they require a
-session: the form that uses them only shows to a logged-in member. The
-anonymous `/api/visit` counter counts each address once per run per hour,
-in memory only (no address is stored), so reload loops cannot inflate view
-counts. Account registration is the forum's: Discourse defaults apply
+plain sentence). The operator key is never paced (imports, tests). nginx holds per-IP rate and connection backstops in front (`limit_conn`
+40 per IP; `limit_req` 5 r/s burst 20 on `/archivist/`, 1 r/s on heavy
+parse/proxy/import routes, 2 r/s on `/api/visit`, and 30 r/s burst 80 on static
+pages), keyed on the Cloudflare real IP; Cloudflare's own DDoS layer sits
+before all of it. The submit helpers (`/api/movie/inspect`, `/api/preview`,
+`/api/encode/check`) do real work (parsing uploads, fetching third-party
+pages), so they require a session (with same-origin checks; operator key via
+`X-Submit-Key` header only, never query strings): the form that uses them only
+shows to a logged-in member. The anonymous `/api/visit` counter counts each
+address once per run per hour, in a bounded in-memory map (no address is
+stored), so reload loops cannot inflate view counts or exhaust memory. Account registration is the forum's: Discourse defaults apply
 (email verification, at most 3 accounts per IP per day, its own signup
 rate limits) with one deliberate exception, `min_username_length` lowered
 to 2; registration stays open by principle (§1.5).
