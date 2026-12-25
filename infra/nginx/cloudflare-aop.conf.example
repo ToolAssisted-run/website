@@ -1,0 +1,14 @@
+# Cloudflare Authenticated Origin Pulls (mTLS) — OPTIONAL ACTIVATION SNIPPET.
+#
+# Blocks all direct-to-origin HTTPS connections that bypass Cloudflare's edge
+# and WAF. Do NOT include this until BOTH prerequisites are complete:
+#   1. In Cloudflare Dashboard -> SSL/TLS -> Origin Server -> toggle
+#      "Authenticated Origin Pulls" ON for toolassisted.run.
+#   2. Download Cloudflare's official Authenticated Origin Pulls CA bundle onto
+#      the VPS at /etc/nginx/certs/cloudflare-aop.pem (see infra/vps/RESTORE.md).
+#
+# Once both steps are done, copy this file to
+# /etc/nginx/snippets/cloudflare-aop.conf, uncomment the include line in
+# toolassisted.conf and forum.conf, test with `sudo nginx -t`, and reload.
+ssl_client_certificate /etc/nginx/certs/cloudflare-aop.pem;
+ssl_verify_client on;
