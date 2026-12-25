@@ -1,68 +1,94 @@
 #!/bin/bash
-# Ship the WHOLE site's state to Infomaniak Swiss Backup, so one snapshot
-# restores 100% of toolassisted.run: the archive (full git history), the
-# operational state beside it, every secret and config a rebuild needs, and
-# the import corpus. Discourse dumps ship separately (ship-discourse-backups);
-# together the two remotes are the complete disaster-recovery set.
+# Ship the WHOLE site's state to Infomaniak Swiss Backup (encrypted rclone
+# remotes), verifying every git bundle and tarball before uploading and before
+# pruning older snapshots.
 #
-# Layout on the remote:
-#   sitecrypt: (= swissbackup:site-backups-enc, encrypted)/archive-YYYY-MM-DD.bundle      daily, kept 30d
-#   sitecrypt: (= swissbackup:site-backups-enc, encrypted)/website-YYYY-MM-DD.bundle      daily, kept 30d
-#   sitecrypt: (= swissbackup:site-backups-enc, encrypted)/state-YYYY-MM-DD.tar.gz        daily, kept 30d
-#   corpuscrypt: (= swissbackup:corpus-backups-enc, encrypted)/tasvideos-YYYY-MM-DD.bundle  Mondays, kept 21d
+# Layout on the encrypted remotes:
+#   sitecrypt:   archive-YYYY-MM-DD.bundle      daily, kept 30d
+#   sitecrypt:   website-YYYY-MM-DD.bundle      daily, kept 30d
+#   sitecrypt:   state-YYYY-MM-DD.tar.gz        daily, kept 30d
+#   corpuscrypt: tasvideos-YYYY-MM-DD.bundle    Mondays, kept 21d
 set -euo pipefail
 
 DAY=$(date -u +%F)
-WORK=$(mktemp -d /tmp/site-backup.XXXXXX)
+# Stage on /var/tmp (disk-backed) rather than /tmp (which may be a small tmpfs).
+WORK=$(mktemp -d /var/tmp/site-backup.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 
-# 1. the archive: a git bundle carries every run, note and byte of history
+# 1. Archive bundle: every run, note, and byte of git history.
 git -C /opt/archivist/archive bundle create -q "$WORK/archive-$DAY.bundle" --all
+git -C /opt/archivist/archive bundle verify -q "$WORK/archive-$DAY.bundle"
 
-# 2. the website repo as deployed here (generator + archivist + configs)
+# 2. Website bundle: generator, archivist, and infra configs as deployed.
 git -C /opt/archivist/website bundle create -q "$WORK/website-$DAY.bundle" --all
+git -C /opt/archivist/website bundle verify -q "$WORK/website-$DAY.bundle"
 
-# 3. everything a bare machine needs to become this machine again:
-#    operational state (visits, spool, claims), the archivist's env and
-#    keys, nginx vhosts, certificates, the Discourse container definition.
-#    This tarball contains SECRETS; the Swiss Backup space is private and
-#    that is the point: a snapshot that cannot restore the site is not a
-#    backup.
-tar -czf "$WORK/state-$DAY.tar.gz" \
-    --absolute-names \
-    /opt/archivist/visits.json \
-    /opt/archivist/notify-spool.json \
-    /opt/archivist/claims.json \
-    /opt/archivist/deploy_key /opt/archivist/deploy_key.pub \
-    /opt/archivist/backup_key /opt/archivist/backup_key.pub \
-    /opt/archivist/backup_key_rw /opt/archivist/backup_key_rw.pub \
-    /etc/archivist.env \
-    /etc/systemd/system/archivist.service \
-    /etc/nginx/sites-available \
-    /etc/nginx/conf.d \
-    /etc/nginx/snippets \
-    /etc/letsencrypt \
-    /etc/cron.d/discourse-backup-ship \
-    /etc/cron.d/site-backup-ship \
-    /etc/cron.d/tasvideos-backup-refresh \
-    /etc/cron.d/cloudflare-realip \
-    /var/discourse/containers/app.yml \
-    /usr/local/bin/ship-discourse-backups \
-    /usr/local/bin/ship-site-backups \
-    /usr/local/bin/tar-site-sync \
-    /usr/local/bin/cloudflare-realip \
-    2>/dev/null || true
+# 3. Host state tarball (SECRETS included — shipped ONLY to encrypted sitecrypt:).
+# Mandatory items must exist; optional items are included whenever present.
+required_paths=(
+    /etc/archivist.env
+    /etc/systemd/system/archivist.service
+    /opt/archivist/deploy_key
+    /opt/archivist/deploy_key.pub
+    /etc/nginx/sites-available
+    /etc/nginx/conf.d
+    /etc/nginx/snippets
+    /etc/letsencrypt
+    /var/discourse/containers/app.yml
+    /usr/local/bin/tar-site-sync
+    /usr/local/bin/ship-site-backups
+    /usr/local/bin/cloudflare-realip
+)
+optional_paths=(
+    /opt/archivist/visits.json
+    /opt/archivist/notify-spool.json
+    /opt/archivist/claims.json
+    /opt/archivist/website_deploy_key
+    /opt/archivist/website_deploy_key.pub
+    /opt/archivist/backup_key
+    /opt/archivist/backup_key.pub
+    /opt/archivist/backup_key_rw
+    /opt/archivist/backup_key_rw.pub
+    /home/ubuntu/.ssh/authorized_keys
+    /etc/nginx/certs
+    /etc/cron.d/discourse-backup-ship
+    /etc/cron.d/site-backup-ship
+    /etc/cron.d/tasvideos-backup-refresh
+    /etc/cron.d/cloudflare-realip
+    /usr/local/bin/ship-discourse-backups
+)
 
+tar_inputs=()
+missing_req=()
+for p in "${required_paths[@]}"; do
+    if [ -e "$p" ]; then
+        tar_inputs+=("$p")
+    else
+        missing_req+=("$p")
+    fi
+done
+if [ "${#missing_req[@]}" -gt 0 ]; then
+    echo "backup: missing mandatory state path(s): ${missing_req[*]}" >&2
+    exit 1
+fi
+for p in "${optional_paths[@]}"; do
+    [ -e "$p" ] && tar_inputs+=("$p")
+done
+
+# Never silence tar failures: a corrupt state backup must never upload or prune good ones.
+tar -czf "$WORK/state-$DAY.tar.gz" --absolute-names "${tar_inputs[@]}"
+tar -tzf "$WORK/state-$DAY.tar.gz" >/dev/null
+
+# Upload first; only prune snapshots older than 30d after upload succeeds.
 rclone copy "$WORK" sitecrypt: --transfers 2 --log-level ERROR
 rclone delete sitecrypt: --min-age 30d --log-level ERROR || true
 
-# 4. the TASVideos import corpus: 2.3 GB and mirrored to a private GitHub
-#    repo besides, so weekly here is belt-and-braces, not the only copy
-if [ "$(date -u +%u)" = 1 ]; then
-    git -C /opt/archivist/tasvideos-dumps bundle create -q \
-        "$WORK/tasvideos-$DAY.bundle" --all
-    rclone copy "$WORK/tasvideos-$DAY.bundle" corpuscrypt: \
-        --transfers 1 --log-level ERROR
+# 4. Weekly TASVideos import corpus (~2.3 GB, mirrored to private GitHub too).
+if [ "$(date -u +%u)" = 1 ] && [ -d /opt/archivist/tasvideos-dumps/.git ]; then
+    corpus_bundle="$WORK/tasvideos-$DAY.bundle"
+    git -C /opt/archivist/tasvideos-dumps bundle create -q "$corpus_bundle" --all
+    git -C /opt/archivist/tasvideos-dumps bundle verify -q "$corpus_bundle"
+    rclone copy "$corpus_bundle" corpuscrypt: --transfers 1 --log-level ERROR
     rclone delete corpuscrypt: --min-age 21d --log-level ERROR || true
 fi
 

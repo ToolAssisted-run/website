@@ -91,30 +91,44 @@ def main():
        str([l for l in code if '/opt/archivist/archive' in l]))
     last = [l for l in code if l.strip()][-1]
     ck('a checkout the service cannot write fails the deploy, as a bad vhost does',
-       last.startswith('exit ') and 'archive_failed' in last and 'nginx_failed' in last, last)
+       last.startswith('exit ') and 'archive_failed' in last and 'nginx_failed' in last
+       and 'health_failed' in last, last)
+    ck('deploy serializes concurrent invocations with flock',
+       any('flock' in l for l in code))
+    ck('deploy verifies /api/health after restarting archivist',
+       any('/api/health' in l for l in code))
+    ck('nginx -t stderr is captured before rollback',
+       any('nginx_err=$(nginx -t 2>&1)' in l for l in code))
 
-    # ---------- the generator's packages: installed, and checked ----------
-    # The host once had no pip, and the install line ended in
-    # `2>/dev/null || true`: every site build then failed on an import for two
-    # days while the deploy stayed green.
+    # ---------- the generator's packages: hash-locked, installed, and checked ----------
     pip_lines = [l for l in code if re.search(r'\bpip3 install\b', l)]
     ck('the generator\'s packages are installed by the deploy', bool(pip_lines), str(pip_lines))
     ck('and a failed install is never silenced',
        not [l for l in pip_lines if '2>/dev/null' in l or '|| true' in l], str(pip_lines))
+    ck('and packages are installed with --require-hashes from requirements-lock.txt',
+       any('--require-hashes' in l and 'req_lock' in l for l in pip_lines), str(pip_lines))
     ck('pip itself is installed when the host has none',
        any('python3-pip' in l and 'apt-get install' in l for l in code))
     ck('and the generator\'s imports are checked as the service user, failing the deploy',
-       any(l.strip().startswith('if ! as_archive_owner /usr/bin/python3 -c') and 'mdit_py_plugins' in l
+       any(l.strip().startswith('if ! as_archive_owner /usr/bin/python3 -c')
+           and 'mdit_py_plugins' in l and 'waitress' in l
            for l in code) and 'deps_failed' in last, last)
 
+    # ---------- backup and realip script hardening ----------
+    realip = (VPS / 'cloudflare-realip').read_text(encoding='utf-8')
+    ck('cloudflare-realip validates CIDRs and rolls back on nginx -t failure',
+       'set -euo pipefail' in realip and 'V4_RE=' in realip and 'V6_RE=' in realip
+       and 'rolled back' in realip)
+    backup = (VPS / 'ship-site-backups').read_text(encoding='utf-8')
+    ck('ship-site-backups verifies bundles and tarballs and never silences tar with || true',
+       'bundle verify' in backup and 'tar -tzf' in backup
+       and '2>/dev/null || true' not in backup)
+
     # ---------- a deploy cuts off no request it need not (issue 117) ----------
-    # Every content dispatch ran this script, and it ended in a restart that
-    # cut off whatever request was in flight: a verification landed and its
-    # member read "network error". A run with no new code restarts nothing,
-    # and the archive checkout is reset only while the service is stopped.
     joined = '\n'.join(code)
-    early = re.search(r'if \[ "\$code_before" = "\$code_after" \] && systemctl is-active --quiet archivist; then'
-                      r'(.*?)\n^fi$', joined, re.S | re.M)
+    early = re.search(
+        r'if \[ "\$code_before" = "\$code_after" \] && \[ "\$last_synced" = "\$code_after" \] && systemctl is-active --quiet archivist; then'
+        r'(.*?)\n^fi$', joined, re.S | re.M)
     ck('a run that brings no new code leaves the running service alone',
        bool(early) and re.search(r'^\s*exit\b', early.group(1), re.M)
        and 'systemctl' not in early.group(1).replace('systemctl is-active', ''),
@@ -122,10 +136,11 @@ def main():
     ck('nothing restarts the service outright', 'systemctl restart archivist' not in joined)
     stop_at = joined.find('systemctl stop archivist')
     start_at = joined.find('systemctl start archivist')
+    cp_at = joined.find('cp archivist/*.py /opt/archivist/')
     resets = [m.start() for m in re.finditer(r'as_archive_owner git -C "\$archive" (reset|clean|fetch)', joined)]
-    ck('the archive checkout is reset only between the stop and the start',
-       stop_at > 0 and start_at > stop_at and resets
-       and all(stop_at < r < start_at for r in resets), f'{stop_at} {resets} {start_at}')
+    ck('archivist code and archive checkout are updated only between stop and start',
+       stop_at > 0 and start_at > stop_at and stop_at < cp_at < start_at and resets
+       and all(stop_at < r < start_at for r in resets), f'{stop_at} {cp_at} {resets} {start_at}')
     arch = (REPO / 'archivist' / 'archivist.py').read_text(encoding='utf-8')
     ck('the archivist drains the write in flight on a stop before it exits',
        'signal.signal(signal.SIGTERM, _drain_and_exit)' in arch
