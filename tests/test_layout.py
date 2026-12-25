@@ -371,39 +371,11 @@ def main():
             # measurements rather than call the site broken
             print('NOTE layout checks skipped: ' + proc.stderr.strip().splitlines()[-1]
                   if proc.stderr.strip() else 'NOTE layout checks skipped: chrome would not start')
-                # Group and system sort pills (#128): every sort button on a row aligns
-        # at the exact same vertical height, active sort included
-        for name in ('group-desktop', 'system-desktop'):
-            lsorts = data[name].get('lsorts') or []
-            ck(f'{name}: library sort pills rendered with one active',
-               len(lsorts) >= 3 and sum(1 for b in lsorts if b['on']) == 1,
-               str(lsorts))
-            if lsorts:
-                tops = [b['top'] for b in lsorts]
-                heights = [b['h'] for b in lsorts]
-                ck(f'{name}: all sort pills share the same vertical alignment and height',
-                   max(tops) - min(tops) <= 1 and max(heights) - min(heights) <= 1,
-                   str(lsorts))
-
-    print('---', len(failures), 'failures')
+            print('---', len(failures), 'failures')
             sys.exit(1 if failures else 0)
         if proc.returncode != 0:
             ck('the browser drives the built site', False, proc.stderr[-400:])
-                # Group and system sort pills (#128): every sort button on a row aligns
-        # at the exact same vertical height, active sort included
-        for name in ('group-desktop', 'system-desktop'):
-            lsorts = data[name].get('lsorts') or []
-            ck(f'{name}: library sort pills rendered with one active',
-               len(lsorts) >= 3 and sum(1 for b in lsorts if b['on']) == 1,
-               str(lsorts))
-            if lsorts:
-                tops = [b['top'] for b in lsorts]
-                heights = [b['h'] for b in lsorts]
-                ck(f'{name}: all sort pills share the same vertical alignment and height',
-                   max(tops) - min(tops) <= 1 and max(heights) - min(heights) <= 1,
-                   str(lsorts))
-
-    print('---', len(failures), 'failures')
+            print('---', len(failures), 'failures')
             sys.exit(1)
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         ck('the browser drives the built site', True)
