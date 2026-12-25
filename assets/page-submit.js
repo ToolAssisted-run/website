@@ -797,9 +797,12 @@ if (submitForm) {
     }
     // what the archivist read from the picked movie (see /api/movie/inspect):
     // null until a file is picked; parsed=false for a known format it
-    // cannot read, in which case the time is stated by hand
+    // cannot read, in which case the time is stated by hand. movieChecking is
+    // true while the inspect upload is in flight so Step 3 never flashes red.
     var movieInfo = null;
-    var movieInput = movieWrap.querySelector('input');
+    var movieChecking = false;
+    var movieReq = 0;
+    var movieInput = movieWrap.querySelector('[name=movie]');
     var movieNote = document.getElementById('s-movienote');
     var movieMark = document.getElementById('s-moviemark');
     function setMovieMark(state, title) {
@@ -809,19 +812,23 @@ if (submitForm) {
     }
     movieInput.addEventListener('change', function () {
       var file = movieInput.files && movieInput.files[0];
+      var req = ++movieReq;
       movieInfo = null;
       autoFrom = null;
       if (!file) {
+        movieChecking = false;
         movieNote.hidden = true;
         setMovieMark('', '');
         paintKind();
         paintPanels();
         return;
       }
+      movieChecking = true;
       movieNote.hidden = false;
       movieNote.className = 'rules fullw';
       movieNote.textContent = 'reading ' + file.name + '…';
       setMovieMark('spin', 'reading the movie…');
+      paintPanels();
       var fd = new FormData();
       fd.append('movie', file);
       fd.append('game', gameSelect.value);
@@ -834,6 +841,8 @@ if (submitForm) {
           return r.json();
         })
         .then(function (j) {
+          if (req !== movieReq) return;
+          movieChecking = false;
           if (!j.ok) {
             movieInfo = { error: j.error || 'not a movie file' };
             movieNote.textContent = '✗ ' + movieInfo.error;
@@ -888,6 +897,8 @@ if (submitForm) {
           paintPanels();
         })
         .catch(function () {
+          if (req !== movieReq) return;
+          movieChecking = false;
           movieInfo = {
             error: 'could not reach the archivist to read the movie',
           };
@@ -3024,7 +3035,10 @@ if (submitForm) {
           ? 'the encode link is not valid'
           : altsProblem() || 'name at least one author';
       if (step === 3)
-        return 'the movie file could not be checked; pick it again or remove it';
+        return (
+          movieInfo?.error ||
+          'the movie file could not be checked; pick it again or remove it'
+        );
       if (step === 4)
         return timeStatedNeeded() &&
           !/^(\d+:)?\d{1,2}:\d{2}/.test(document.getElementById('s-time').value)
@@ -3065,10 +3079,10 @@ if (submitForm) {
       if (step === 3) {
         // Everything here is optional, and an unreadable file is a warning
         // and never a refusal: the archive keeps it exactly as it is. So
-        // this waits for the archivist to have LOOKED at the movie, not for
-        // it to have parsed every detail. An unreadable movie is retained as
-        // submitted, while a readable one can supply checked timing data.
-        if (movieInput.files && movieInput.files[0]) return movieInfo !== null;
+        // this waits for the archivist to have LOOKED at the movie (without
+        // refusing it), not for it to have parsed every detail.
+        if (movieInput.files?.[0])
+          return !movieChecking && movieInfo !== null && !movieInfo.error;
         return true;
       }
       if (step === 4) {
@@ -3100,6 +3114,22 @@ if (submitForm) {
           : submitForm.querySelector('[name=consent]').checked;
       return false;
     }
+    // Whether a step is waiting on an in-flight check (encode verification or
+    // movie inspection): waiting pauses Submit without flagging the step red.
+    const panelWaiting = (step) => {
+      if (step === 2) {
+        const encEl = document.getElementById('enc-status');
+        if (encEl?.className === 'enc-wait') return true;
+        return altRows().some((row) => row.dataset.checking === '1');
+      }
+      if (step === 3) return movieChecking;
+      return false;
+    };
+    const panelWaitingWhy = (step) => {
+      if (step === 2) return 'checking the encode link\u2026';
+      if (step === 3) return 'reading the movie file\u2026';
+      return '';
+    };
     // ---- alternate encodes: rows beside the verification encode ----
     // Each row is a link with the title and description the run page's
     // selector shows for it. The rows are plain named inputs, so a new run
@@ -3158,6 +3188,7 @@ if (submitForm) {
       var url = f.url.value.trim();
       row.dataset.checked = '';
       row.dataset.good = '';
+      row.dataset.checking = '';
       if (!url) {
         altSay(row, '', '');
         paintPanels();
@@ -3171,6 +3202,7 @@ if (submitForm) {
         paintPanels();
         return;
       }
+      row.dataset.checking = '1';
       altSay(row, 'checking…', '');
       paintPanels();
       fetch(api + '/api/encode/check?url=' + encodeURIComponent(url), {
@@ -3181,6 +3213,7 @@ if (submitForm) {
         })
         .then(function (j) {
           if (f.url.value.trim() !== url) return; // the field moved on
+          row.dataset.checking = '';
           row.dataset.checked = url;
           row.dataset.good = j.ok ? '1' : '';
           row.dataset.thumb = j.ok && j.thumb ? j.thumb : '';
@@ -3195,6 +3228,7 @@ if (submitForm) {
         })
         .catch(function () {
           if (f.url.value.trim() !== url) return;
+          row.dataset.checking = '';
           row.dataset.checked = url;
           altSay(
             row,
@@ -3264,6 +3298,7 @@ if (submitForm) {
         var mainInp = altMainInput();
         if (mainInp && row.classList.contains('altenc-main'))
           mainInp.value = f.url.value.trim();
+        row.dataset.checking = f.url.value.trim() ? '1' : '';
         clearTimeout(row.altTimer);
         row.altTimer = setTimeout(function () {
           altCheck(row);
@@ -3337,7 +3372,8 @@ if (submitForm) {
       });
     function paintPanels() {
       var chain = true; // a step counts only with every step before it
-      var broken = null; // the first step that is open but not done
+      var broken = null; // the first step that is open, not waiting, and not done
+      var waiting = null; // the first step waiting on an in-flight check
       panels.forEach(function (pn) {
         var step = +pn.dataset.step;
         var chainBefore = chain;
@@ -3346,13 +3382,16 @@ if (submitForm) {
         pn.classList.toggle('folded', !revealed[step]);
         pn.classList.toggle('done', done);
         // the first step undone while later ones are open: say so on its
-        // badge (the ones after it are merely waiting on it)
+        // badge unless it is actively checking (uploading a movie or
+        // verifying an encode link should never flash red; #124).
         // a plain yes or no: toggle(name, undefined) flips the class on
         // every call, which made the badge blink with each keystroke (#107)
         var later = !!revealed[step + 1];
-        var bad = !!(chainBefore && !done && revealed[step] && later);
+        var wait = !!(chainBefore && !done && panelWaiting(step));
+        var bad = !!(chainBefore && !done && !wait && revealed[step] && later);
         pn.classList.toggle('broken', bad);
         if (bad && !broken) broken = step;
+        if (wait && !waiting) waiting = step;
         chain = done;
       });
       // Submit only once every step is done (the movie is optional; a
@@ -3369,8 +3408,16 @@ if (submitForm) {
             ') needs attention: ' +
             panelWhy(broken) +
             '.'
-          : '';
+          : waiting
+            ? 'Step ' +
+              waiting +
+              ' (' +
+              panelNames[waiting] +
+              '): ' +
+              panelWaitingWhy(waiting)
+            : '';
         need.hidden = !why;
+        need.classList.toggle('waiting', !broken && !!waiting);
         need.textContent = why;
       }
     }
@@ -3725,7 +3772,8 @@ if (submitForm) {
     // staged/replaced local files) so live preview links match published pages.
     function previewAttachments() {
       var attMap = {};
-      var canLinkExisting = editRecord && editRecord.run && gameData && gameData.raw;
+      var canLinkExisting =
+        editRecord && editRecord.run && gameData && gameData.raw;
       existingAttachments.forEach(function (att) {
         if (deletedAttachments.has(att.name)) return;
         attMap[att.name] =

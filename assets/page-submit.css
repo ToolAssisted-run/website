@@ -515,6 +515,11 @@
   font-weight: 600;
 }
 
+.needline.waiting {
+  color: var(--muted);
+  font-weight: 400;
+}
+
 .epanel {
   border-top: 4px solid var(--hair);
   margin-top: 14px;

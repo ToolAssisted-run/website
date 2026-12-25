@@ -205,9 +205,23 @@ function makeEl(s) {
   const e = {
     id: s.id || '', tag: s.tag, className: s.className || '', name: s.name || '',
     disabled: false, hidden: true, value: '', checked: false, files: [],
-    textContent: s.text || (s.tag === 'script' ? '{}' : ''), style: {}, dataset: {}, options: [],
+    textContent: s.text || (s.tag === 'script' ? '{}' : ''), style: {},
+    dataset: Object.assign({}, s.dataset || {}), options: [],
     selectedIndex: -1, selectionStart: 0, selectionEnd: 0, handlers: {},
-    classList: { add(){}, remove(){}, toggle(){ return true; }, contains(){ return false; } },
+    classList: {
+      _set(){ return new Set(e.className.split(/\s+/).filter(Boolean)); },
+      add(...cs){ const set = this._set(); cs.forEach((c) => set.add(c)); e.className = [...set].join(' '); },
+      remove(...cs){ const set = this._set(); cs.forEach((c) => set.delete(c)); e.className = [...set].join(' '); },
+      toggle(c, force){
+        const set = this._set();
+        const has = set.has(c);
+        const on = force === undefined ? !has : !!force;
+        if (on) set.add(c); else set.delete(c);
+        e.className = [...set].join(' ');
+        return on;
+      },
+      contains(c){ return this._set().has(c); },
+    },
     addEventListener(type, fn){ (this.handlers[type] = this.handlers[type] || []).push(fn); },
     removeEventListener(){}, setAttribute(k, v){ this.dataset[k] = v; },
     getAttribute(k){ return this.dataset[k]; }, removeAttribute(){},
@@ -256,6 +270,13 @@ if (byId['s-notes']) {
 }
 Object.entries((session && session.__values) || {}).forEach(([id, value]) => {
   if (byId[id]) byId[id].value = String(value);
+});
+Object.entries((session && session.__classes) || {}).forEach(([id, cls]) => {
+  if (byId[id]) byId[id].className = String(cls);
+});
+Object.entries((session && session.__byName) || {}).forEach(([name, value]) => {
+  const target = els.find((el) => el.name === name);
+  if (target) target.value = String(value);
 });
 
 global.document = {
@@ -306,6 +327,16 @@ global.fetch = (url) => {
   if (session && session.__runRecord && String(url).includes('/api/run/record'))
     return Promise.resolve({ ok: true, status: 200,
       json: () => Promise.resolve(session.__runRecord) });
+  if (session && Object.hasOwn(session, '__encodeCheck') && String(url).includes('/api/encode/check')) {
+    if (session.__encodeCheck === 'pending') return new Promise(() => {});
+    return Promise.resolve({ ok: true, status: 200,
+      json: () => Promise.resolve(session.__encodeCheck) });
+  }
+  if (session && Object.hasOwn(session, '__inspect') && String(url).includes('/api/movie/inspect')) {
+    if (session.__inspect === 'pending') return new Promise(() => {});
+    return Promise.resolve({ ok: true, status: 200,
+      json: () => Promise.resolve(session.__inspect) });
+  }
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(session) });
 };
 const realTimeout = setTimeout;
@@ -323,10 +354,11 @@ try {
 }
 realTimeout(() => {                     // the page wires itself after the session probe
   const fire = (id, type, props = {}) => {
-    const el = byId[id];
+    const el = byId[id] || els.find((x) => x.name === id);
     if (!el) { calls.errors.push('no element ' + id); return; }
     if (props.nativeEdit) saveNativeEdit(el, snapshot(el));
     if (Object.hasOwn(props, 'value')) el.value = props.value;
+    if (Object.hasOwn(props, 'files')) el.files = props.files;
     if (Object.hasOwn(props, 'selectionStart')) el.selectionStart = props.selectionStart;
     if (Object.hasOwn(props, 'selectionEnd')) el.selectionEnd = props.selectionEnd;
     if (!el.handlers[type]) {
@@ -341,7 +373,12 @@ realTimeout(() => {                     // the page wires itself after the sessi
       delete event.clipboardText;
     }
     event.target = el;
-    try { el.handlers[type].forEach((fn) => fn(event)); }
+    try {
+      el.handlers[type].forEach((fn) => fn(event));
+      if (type === 'change' && el !== byId['submitform'] && byId['submitform'] && byId['submitform'].handlers.change) {
+        byId['submitform'].handlers.change.forEach((fn) => fn(event));
+      }
+    }
     catch (e) { calls.errors.push('handler ' + id + ': ' + e.message); }
     if (event.defaultPrevented) calls.prevented = (calls.prevented || []).concat(id + ':' + type);
     if (type === 'keydown' && !event.defaultPrevented &&
@@ -369,12 +406,16 @@ realTimeout(() => {                     // the page wires itself after the sessi
     }
   };
   JSON.parse(process.argv[4] || '[]').forEach(([id, type, props]) => fire(id, type, props || {}));
-  calls.state = {};
-  for (const e of els) if (e.id) calls.state[e.id] = {
-    disabled: e.disabled, hidden: e.hidden, textContent: e.textContent,
-    value: e.value, selectionStart: e.selectionStart, selectionEnd: e.selectionEnd
+  const emit = () => {
+    calls.state = {};
+    for (const e of els) if (e.id) calls.state[e.id] = {
+      disabled: e.disabled, hidden: e.hidden, textContent: e.textContent,
+      className: e.className, value: e.value,
+      selectionStart: e.selectionStart, selectionEnd: e.selectionEnd
+    };
+    console.log(JSON.stringify(calls));
   };
-  console.log(JSON.stringify(calls));
+  realTimeout(emit, 50);
 }, 200);
 """
 
@@ -396,9 +437,11 @@ def dom_of(html):
         nam = re.search(r'\bname="([^"]*)"', attrs)
         if gid or nam or (cls and tag == 'button'):
             key = gid.group(1) if gid else ''
+            step = re.search(r'\bdata-step="([^"]*)"', attrs)
             out.append({'id': key, 'tag': tag,
                         'className': cls.group(1) if cls else '',
                         'name': nam.group(1) if nam else '',
+                        'dataset': {'step': step.group(1)} if step else {},
                         'text': blobs.get(key, '')})
     return out
 
@@ -781,6 +824,63 @@ def main():
             ck('pressing Preview reveals the preview panel',
                pressed['state'].get('s-preview', {}).get('hidden') is False,
                str(pressed['state'].get('s-preview')))
+
+        # #124: uploading a movie file in step 3 must not mark the step broken
+        # (bright red badge) while /api/movie/inspect is still in flight
+        ready_steps = dict(
+            session,
+            __values={'s-game': 'nes/testgame', 's-goal': 'fastest',
+                      's-encode': 'https://youtu.be/dQw4w9WgXcQ'},
+            __encodeCheck={'ok': True, 'name': 'YouTube'},
+        )
+        setup_events = [('authors', 'change', {'value': 'Ada'}),
+                        ('submitform', 'input')]
+        uploading, err = run_real_page(
+            node, assets_dir, td, 'movie-uploading', sub_html,
+            dict(ready_steps, __inspect='pending'),
+            events=setup_events + [
+                ('movie', 'change', {'files': [{'name': 'run.bk2', 'size': 1234}]})],
+            module='page-submit.js')
+        ck('uploading a movie file runs without error',
+           uploading is not None and not uploading['errors'],
+           err or str((uploading or {}).get('errors')))
+        if uploading:
+            repro_cls = uploading['state'].get('p-repro', {}).get('className', '').split()
+            mark_cls = uploading['state'].get('s-moviemark', {}).get('className', '').split()
+            need_st = uploading['state'].get('s-need', {})
+            ck('step 3 does not turn red (broken) while movie inspection is in flight',
+               'broken' not in repro_cls and 'spin' in mark_cls,
+               str({'p-repro': repro_cls, 's-moviemark': mark_cls}))
+            ck('step 3 waiting notice is muted rather than an error',
+               'waiting' in need_st.get('className', '').split()
+               and 'reading the movie' in need_st.get('textContent', ''),
+               str(need_st))
+
+        parsed_movie, err = run_real_page(
+            node, assets_dir, td, 'movie-parsed', sub_html,
+            dict(ready_steps, __inspect={'ok': True, 'format': 'bk2', 'known': True,
+                                         'parsed': True, 'frames': 60, 'seconds': 1.0}),
+            events=setup_events + [
+                ('movie', 'change', {'files': [{'name': 'run.bk2', 'size': 1234}]})],
+            module='page-submit.js')
+        if parsed_movie:
+            repro_cls = parsed_movie['state'].get('p-repro', {}).get('className', '').split()
+            ck('step 3 becomes done once movie inspection succeeds',
+               'done' in repro_cls and 'broken' not in repro_cls, str(repro_cls))
+
+        bad_movie, err = run_real_page(
+            node, assets_dir, td, 'movie-bad', sub_html,
+            dict(ready_steps, __inspect={'ok': False, 'error': 'movie file is empty'}),
+            events=setup_events + [
+                ('movie', 'change', {'files': [{'name': 'empty.bk2', 'size': 0}]})],
+            module='page-submit.js')
+        if bad_movie:
+            repro_cls = bad_movie['state'].get('p-repro', {}).get('className', '').split()
+            need_st = bad_movie['state'].get('s-need', {})
+            ck('step 3 turns broken when movie inspection actually rejects the file',
+               'broken' in repro_cls and 'waiting' not in need_st.get('className', '').split()
+               and 'movie file is empty' in need_st.get('textContent', ''),
+               str({'p-repro': repro_cls, 's-need': need_st}))
 
         # a run page seen by a member who may contribute (page-run.js, the
         # module run_pages.py wires): the acts are folded away so the
