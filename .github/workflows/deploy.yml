@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
 
       - name: Install hash-locked test dependencies
-        run: pip install --quiet --require-hashes -r website/requirements-lock.txt
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
 
       - name: Cache Blurhash
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
@@ -213,7 +213,7 @@ jobs:
           persist-credentials: false
 
       - name: Install hash-locked test dependencies
-        run: pip install --quiet --require-hashes -r website/requirements-lock.txt
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
 
       - name: Archivist tests
         # The suite launches the archivist with a stripped env (fresh HOME), so
@@ -303,7 +303,7 @@ jobs:
           persist-credentials: false
 
       - name: Install hash-locked build dependencies
-        run: pip install --quiet --require-hashes -r website/requirements-lock.txt
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
 
       - name: Cache Blurhash
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
