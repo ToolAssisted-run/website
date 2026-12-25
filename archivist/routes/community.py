@@ -1239,14 +1239,22 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
                         'unpicked')
         if len(select) > 500:
             return fail('that is more than one member has ever published; check the list')
-        with lock:
-            checkout_branch()
-            result = selfimport.import_batch(DUMPS_DIR, ARCHIVE, user,
-                                          time.strftime('%Y-%m-%d', time.gmtime()),
-                                          THUMB_FETCH_BASE, limit=6, select=select)
-            if result['imported']:
-                result['topics'] = topics_for_imported(ARCHIVE, result['imported'])
-                commit_push(f"Self-import for {user}: {', '.join(result['imported'])}")
+        prepared, skipped, flags, remaining = selfimport.prepare_batch(
+            DUMPS_DIR, ARCHIVE, user, THUMB_FETCH_BASE, limit=6, select=select)
+        today = time.strftime('%Y-%m-%d', time.gmtime())
+        if prepared:
+            with lock:
+                checkout_branch()
+                result = selfimport.apply_batch(
+                    ARCHIVE, prepared, skipped, flags, remaining, user, today)
+                if result['imported']:
+                    result['topics'] = topics_for_imported(ARCHIVE, result['imported'])
+                    commit_push(f"Self-import for {user}: {', '.join(result['imported'])}")
+                else:
+                    checkout_branch()
+        else:
+            result = {'imported': [], 'skipped': skipped, 'flags': flags,
+                      'remaining': remaining}
         if result['imported']:
             # one line per batch, not per movie: a large import in six-movie
             # batches would otherwise flood the channel. The first few ids carry

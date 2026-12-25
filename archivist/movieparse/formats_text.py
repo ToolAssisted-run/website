@@ -66,7 +66,7 @@ def parse_gmv(data):
 
 def parse_vbm(data):
     """Parse VBM movie metadata and input length."""
-    if not data[:4].decode('latin-1').startswith('VBM'):
+    if len(data) < 23 or not data[:4].decode('latin-1').startswith('VBM'):
         return _err('vbm', 'Invalid file format, does not seem to be a vbm')
     frames, rerecords = struct.unpack_from('<ii', data, 12)
     t = data[20]
@@ -78,7 +78,7 @@ def parse_vbm(data):
 
 def parse_dtm(data):
     """Parse DTM movie metadata and input length."""
-    if data[:4] != b'DTM\x1a':
+    if len(data) < 245 or data[:4] != b'DTM\x1a':
         return _err('dtm', 'Invalid file format, does not seem to be a dtm')
     is_wii = data[10] > 0
     system = 'wii' if is_wii else 'gc'
@@ -101,7 +101,7 @@ def parse_dtm(data):
 
 def parse_m64(data):
     """Parse M64 movie metadata and input length."""
-    if data[:4] != b'M64\x1a':
+    if len(data) < 29 or data[:4] != b'M64\x1a':
         return _err('m64', 'Invalid file format, does not seem to be a m64')
     frames = struct.unpack_from('<I', data, 12)[0]
     rerecords = struct.unpack_from('<I', data, 16)[0]
@@ -115,17 +115,17 @@ def parse_m64(data):
 
 def parse_mar(data):
     """Parse MAR movie metadata and input length."""
-    if data[:8] != b'MAMETAS\x00':
+    if len(data) < 64 or data[:8] != b'MAMETAS\x00':
         return _err('mar', 'Invalid file format, does not seem to be a mar')
     fps = struct.unpack_from('<d', data, 48)[0]
     frames, rerecords = struct.unpack_from('<ii', data, 56)
     return _ok('mar', frames, rerecords, 'power-on', 'arcade',
-               fps if fps > 0 else None)
+               fps if (math.isfinite(fps) and fps > 0) else None)
 
 
 def parse_fbm(data):
     """Parse FBM movie metadata and input length."""
-    if data[:4] != b'FB1 ':
+    if len(data) < 13 or data[:4] != b'FB1 ':
         return _err('fbm', 'Invalid file format, does not seem to be a fbm')
     pos = 5
     start = 'power-on'
@@ -134,22 +134,30 @@ def parse_fbm(data):
     if nxt == b'FS1 ':
         start = 'savestate'
         pos += 16
+        if pos + 4 > len(data):
+            return _err('fbm', 'Truncated savestate header')
         state_len = struct.unpack_from('<i', data, pos)[0]
+        if state_len < 0:
+            return _err('fbm', 'Invalid savestate length')
         pos += 4 + 32 + 4 + 12 + state_len
+        if pos + 4 > len(data):
+            return _err('fbm', 'Input data not found')
         nxt = data[pos:pos + 4]
         pos += 4
     if nxt != b'FR1 ':
         return _err('fbm', 'Input data not found')
     pos += 4
+    if pos + 8 > len(data):
+        return _err('fbm', 'Truncated input header')
     frames, rerecords = struct.unpack_from('<ii', data, pos)
     return _ok('fbm', frames, rerecords, start, 'arcade')
 
 
 def parse_p2m2(data):
     """Parse P2M2 movie metadata and input length."""
-    if data[1:6] != b'PCSX2':
-        return _err('p2m2', 'Invalid file format, does not seem to be a p2m2')
     pos = 1 + 5 + 2 + 43 + 255 + 255
+    if len(data) < pos + 9 or data[1:6] != b'PCSX2':
+        return _err('p2m2', 'Invalid file format, does not seem to be a p2m2')
     frames, rerecords = struct.unpack_from('<ii', data, pos)
     start = 'savestate' if data[pos + 8] > 0 else 'power-on'
     return _ok('p2m2', frames, rerecords, start, 'ps2')
@@ -157,9 +165,9 @@ def parse_p2m2(data):
 
 def parse_ctm(data):
     """Parse CTM movie metadata and input length."""
-    if data[:4] != b'CTM\x1b':
-        return _err('ctm', 'Invalid file format, does not seem to be a ctm')
     pos = 4 + 8 + 20 + 8 + 8 + 32
+    if len(data) < pos + 12 or data[:4] != b'CTM\x1b':
+        return _err('ctm', 'Invalid file format, does not seem to be a ctm')
     rerecords = struct.unpack_from('<i', data, pos)[0]
     inputs = struct.unpack_from('<Q', data, pos + 4)[0]
     frame_rate = 268111856.0 / 4481136.0
@@ -169,7 +177,7 @@ def parse_ctm(data):
 
 def parse_wtf(data):
     """Parse WTF movie metadata and input length."""
-    if struct.unpack_from('<i', data, 0)[0] != 41374822:
+    if len(data) < 24 or struct.unpack_from('<i', data, 0)[0] != 41374822:
         return _err('wtf', 'Invalid file format, does not seem to be a wtf')
     rerecords = struct.unpack_from('<i', data, 8)[0]
     fps = struct.unpack_from('<I', data, 20)[0]
@@ -291,19 +299,19 @@ def _ltm_numeric(key, value, values):
         values[key] = float(value)
 
 
-def _ltm_members(archive):
-    """Read libTAS config and optional platform annotation from archive members."""
+def _ltm_members(data):
+    """Read libTAS config and optional platform annotation in one streaming pass."""
     values = {}
     system = 'pc'
-    for member in tar_files(archive):
-        base = member.name.split('/')[-1]
+    entries = tar_collect(
+        data, lambda m: m.name.split('/')[-1] in ('config.ini', 'annotations.txt'))
+    for name, raw in entries:
+        base = name.split('/')[-1]
         if base == 'config.ini':
-            text = tar_read(archive, member).decode('utf-8', 'replace')
-            _ltm_config(text, values)
+            _ltm_config(raw.decode('utf-8', 'replace'), values)
             system = values.get('system', system)
         elif base == 'annotations.txt':
-            text = tar_read(archive, member).decode('utf-8', 'replace')
-            for line in text.splitlines():
+            for line in raw.decode('utf-8', 'replace').splitlines():
                 if line.lower().startswith('platform:'):
                     system = line.split(':', 1)[1].strip().lower() or system
     return values, system
@@ -312,10 +320,9 @@ def _ltm_members(archive):
 def parse_ltm(data):
     """Parse LTM movie metadata and input length."""
     try:
-        tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:*')
+        values, system = _ltm_members(data)
     except tarfile.TarError:
         return _err('ltm', 'Invalid file format, does not seem to be a ltm')
-    values, system = _ltm_members(tf)
     frames = values.get('frame_count', 0)
     rerecords = values.get('rerecord_count')
     start = values.get('start', 'power-on')
@@ -332,42 +339,57 @@ def parse_ltm(data):
 
 def _omr_last_timestamp(replay):
     """Find the last non-EndLog MSX replay event's state-change timestamp."""
-    events = [it for ev in replay.iter('events') for it in ev.findall('item')]
     last = None
-    for it in events:
-        if it.attrib.get('type') != 'EndLog':
-            last = it
+    for ev in replay.iter('events'):
+        for it in ev.findall('item'):
+            if it.attrib.get('type') != 'EndLog':
+                last = it
     if last is None:
         return None
+    # Single linear pass over `last` to find the final <time> inside a <StateChange>.
     tnode = None
-    for sc in last.iter('StateChange'):
-        for tt in sc.iter('time'):
-            tnode = tt
-    if tnode is None:
-        return None
-    inner = list(tnode.iter('time'))
-    return int((inner[-1] if inner else tnode).text)
+    stack = [(last, False)]
+    while stack:
+        elem, in_sc = stack.pop()
+        here_sc = in_sc or elem.tag == 'StateChange'
+        if here_sc and elem.tag == 'time' and elem.text and elem.text.strip():
+            tnode = elem
+        for child in reversed(list(elem)):
+            stack.append((child, here_sc))
+    return int(tnode.text) if tnode is not None else None
 
 
 def parse_omr(data):
     """Parse OMR movie metadata and input length."""
     try:
         xml_text = inflate(data, None, 31).decode('utf-8', 'replace')
-    except (OSError, EOFError, zlib.error):
+    except UnpackTooLarge:
+        raise
+    except (OSError, EOFError, zlib.error, ValueError):
         return _err('omr', 'Invalid file format, does not seem to be a omr')
+    if re.search(r'<!(?:DOCTYPE|ENTITY)\b', xml_text, re.I):
+        return _err('omr', 'XML declarations/entities are not allowed in omr files')
     root = ET.fromstring(xml_text)
-    replay = root.iter('replay').__next__()
+    replay = next(root.iter('replay'))
     rerecords = int(next(replay.iter('reRecordCount')).text)
-    times = [t for sn in replay.iter('snapshots')
-             for t in sn.iter('time')]
-    is_power_on = any(t.text == '0' for sn in replay.iter('scheduler')
-                      for t in sn.iter('time'))
+    is_power_on = False
+    stack = [(replay, False)]
+    while stack:
+        elem, in_sched = stack.pop()
+        here_sched = in_sched or elem.tag == 'scheduler'
+        if here_sched and elem.tag == 'time' and elem.text == '0':
+            is_power_on = True
+            break
+        for child in reversed(list(elem)):
+            stack.append((child, here_sched))
     start = 'power-on' if is_power_on else 'savestate'
     pal = any(x.text == 'true' for x in replay.iter('palTiming'))
     stamp = _omr_last_timestamp(replay)
     if stamp is None:
-        events = [it for ev in replay.iter('events') for it in ev.findall('item')]
-        if any(it.attrib.get('type') != 'EndLog' for it in events):
+        has_event = any(
+            it.attrib.get('type') != 'EndLog'
+            for ev in replay.iter('events') for it in ev.findall('item'))
+        if has_event:
             return _err('omr', 'Could not find final timestamp')
         return _err('omr', 'No events found')
     seconds = stamp / 3579545.0 / 960.0
@@ -586,13 +608,15 @@ def parse_3ct(data):
 
 
 def _dft_step(unresolved, totals):
-    """Resolve one round of nonrecursive include references."""
+    """Resolve one round of nonrecursive include references, capping bignums."""
     progressed = False
     for name in list(unresolved):
         incs = unresolved[name]
         for inc in list(incs):
             if inc not in unresolved:
                 totals[name] += totals[inc] * incs[inc]
+                if totals[name] > MAX_FRAMES:
+                    raise ValueError('Implausible frame count')
                 del incs[inc]
                 progressed = True
         if not incs:
@@ -614,17 +638,24 @@ def _dft_totals(parsed):
 
 
 def parse_dft(data):
-    """Parse DFT movie metadata and input length."""
+    """Parse DFT movie metadata and input length in one streaming pass."""
     try:
-        tf = tarfile.open(fileobj=io.BytesIO(data), mode='r:*')
+        entries = tar_collect(data, lambda _m: True)
     except tarfile.TarError:
         return _err('dft', 'Invalid file format, does not seem to be a dft')
-    all_members = tar_files(tf)
+    # Index members by full name and path-component suffixes for O(1) lookup.
+    by_suffix = {}
+    for mname, raw in entries:
+        by_suffix.setdefault(mname, raw)
+        parts = mname.split('/')
+        for i in range(1, len(parts)):
+            sub = '/'.join(parts[i:])
+            by_suffix.setdefault(sub, raw)
 
     def find_member(path):
-        # includes reference relative paths; match by suffix like TASVideos does
-        """Find a named movie archive member by suffix."""
-        return next((m for m in all_members if m.name.endswith(path)), None)
+        if not path:
+            return None
+        return by_suffix.get(path)
 
     if find_member('main.txt') is None:
         return _err('dft', 'Invalid file format, does not seem to be a dft')
@@ -635,12 +666,14 @@ def parse_dft(data):
         """Count frames and include references in a script."""
         frames = 0
         includes = {}
-        text = tar_read(tf, find_member(name)).decode('utf-8', 'replace')
+        text = find_member(name).decode('utf-8', 'replace')
         for line in text.splitlines():
             if line.startswith('#') or line.startswith('MOUSE'):
                 continue
             if line.startswith('INCLUDE:'):
-                inc = line[8:]
+                inc = line[8:].strip()
+                if not inc:
+                    raise ValueError('Empty INCLUDE target')
                 includes[inc] = includes.get(inc, 0) + 1
             elif line.strip():
                 frames += 1
@@ -653,12 +686,18 @@ def parse_dft(data):
             continue
         if find_member(name) is None:
             return _err('dft', f'Missing included file {name}, cannot parse')
-        parsed[name] = parse_input_file(name)
+        try:
+            parsed[name] = parse_input_file(name)
+        except ValueError as exc:
+            return _err('dft', str(exc))
         for inc in parsed[name]['includes']:
             if inc not in parsed and inc not in pending:
                 pending.append(inc)
 
-    total = _dft_totals(parsed)
+    try:
+        total = _dft_totals(parsed)
+    except ValueError as exc:
+        return _err('dft', str(exc))
     if total is None:
         return _err('dft', 'Recursive includes detected, cannot parse')
     return _ok('dft', total, None, 'power-on', 'pc', 60.0)
@@ -842,11 +881,44 @@ def _p2tas_tick(line, current):
             else max(current, int(match.group(2))))
 
 
+def _strip_c_comments(text):
+    """Strip /* ... */ block comments in guaranteed linear O(N) time."""
+    out = []
+    pos = 0
+    while True:
+        start = text.find('/*', pos)
+        if start == -1:
+            out.append(text[pos:])
+            break
+        end = text.find('*/', start + 2)
+        if end == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:start])
+        pos = end + 2
+    return ''.join(out)
+
+
+def _p2tas_tick_op(line):
+    """Return one tick line's monoid element (rel_add, abs_floor): x -> max(x + rel, abs)."""
+    match = re.match(r'^(\+?)(\d+)\s*>', line)
+    if not match:
+        return 0, 0
+    val = int(match.group(2))
+    if val > MAX_FRAMES:
+        raise ValueError('Implausible tick value')
+    return (val, 0) if match.group(1) else (0, val)
+
+
 def parse_p2tas(data):
     """SourceAutoRecord (Portal 2, .p2tas): tickbulks at absolute or
-    +relative ticks, repeat/end blocks; 60 ticks per second."""
-    text = data.decode('utf-8', 'replace')
-    text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+    +relative ticks, repeat/end blocks; 60 ticks per second.
+
+    Every block composes operations of the form x -> max(x + R, C), so
+    repeating a block n times is exact in O(1): f^n(x) = max(x + n*R, C + (n-1)*R).
+    This evaluates arbitrary nested repeats in O(lines) time.
+    """
+    text = _strip_c_comments(data.decode('utf-8', 'replace'))
     lines = [ln.split('//', 1)[0].strip() for ln in text.splitlines()]
     lines = [ln for ln in lines if ln]
     if not lines or not lines[0].startswith('version'):
@@ -854,26 +926,55 @@ def parse_p2tas(data):
     if not any(ln.startswith('start') for ln in lines[:4]):
         return _err('p2tas', 'Not a p2tas script: no start line')
 
-    def walk(i, cur):
-        # one stretch of lines, until the matching end; returns (index of
-        # the end/eof, tick after the stretch)
-        """Count ticks through nested repeat blocks."""
+    max_depth = 64
+
+    def compose(a, b):
+        r1, c1 = a
+        r2, c2 = b
+        r = r1 + r2
+        c = max(c1 + r2, c2)
+        if r > MAX_FRAMES or c > MAX_FRAMES:
+            raise ValueError('Implausible tick count')
+        return r, c
+
+    def repeat_op(op, n):
+        if n <= 0:
+            return 0, 0
+        r, c = op
+        if n > MAX_FRAMES and (r > 0 or c > 0):
+            raise ValueError('Implausible repeat count')
+        nr = r * n
+        nc = c + (n - 1) * r if c > 0 else 0
+        if nr > MAX_FRAMES or nc > MAX_FRAMES:
+            raise ValueError('Implausible tick count')
+        return nr, nc
+
+    def walk(i, depth):
+        if depth > max_depth:
+            raise ValueError('Repeat nesting too deep')
+        acc = (0, 0)
         while i < len(lines):
             ln = lines[i]
             if ln.startswith('repeat'):
                 n = _p2tas_repeat_count(ln)
-                after, out = i + 1, cur
-                for _ in range(max(1, n)):
-                    after, out = walk(i + 1, out)
-                cur = out if n > 0 else cur
+                if n < 0:
+                    raise ValueError('Negative repeat count')
+                after, body_op = walk(i + 1, depth + 1)
+                if n > 0:
+                    acc = compose(acc, repeat_op(body_op, n))
                 i = after + 1   # past the matching end
                 continue
             if ln == 'end':
-                return i, cur
-            cur = _p2tas_tick(ln, cur)
+                return i, acc
+            acc = compose(acc, _p2tas_tick_op(ln))
             i += 1
-        return i, cur
-    _, ticks = walk(1, 0)
+        return i, acc
+
+    try:
+        _, (r, c) = walk(1, 0)
+    except ValueError as exc:
+        return _err('p2tas', str(exc))
+    ticks = max(r, c)
     if not ticks:
         return _err('p2tas', 'No tickbulks found')
     return _ok('p2tas', ticks, None, 'savestate', 'pc', 60.0)
@@ -1094,30 +1195,40 @@ def _lz4_length(src, i, length):
     return length, i
 
 
-def _lz4_block(src, out_size):
-    """LZ4 block decompression, the ~20 lines of it: enough to read an
-    OpenGMK replay without a native dependency."""
+def _lz4_block(src, out_size, stop_at=None):
+    """LZ4 block decompression, bounded and safe against invalid offsets or slow copies."""
     out = bytearray()
     i = 0
     n = len(src)
-    while i < n and len(out) < out_size:
+    target = min(out_size, stop_at) if stop_at is not None else out_size
+    while i < n and len(out) < target:
         token = src[i]; i += 1
         lit, i = _lz4_length(src, i, token >> 4)
-        if len(out) + lit > out_size:
+        if i + lit > n or len(out) + lit > out_size:
             raise ValueError('bad length')
-        out += src[i:i + lit]; i += lit
-        if i >= n:
+        take = min(lit, target - len(out))
+        out += src[i:i + take]
+        i += lit
+        if len(out) >= target or i >= n:
             break
+        if i + 2 > n:
+            raise ValueError('truncated offset')
         offset = src[i] | (src[i + 1] << 8); i += 2
-        if offset == 0:
+        if offset == 0 or offset > len(out):
             raise ValueError('bad offset')
         mlen, i = _lz4_length(src, i, token & 15)
         mlen += 4
         if len(out) + mlen > out_size:
             raise ValueError('bad length')
+        need = min(mlen, target - len(out))
         start = len(out) - offset
-        for k in range(mlen):
-            out.append(out[start + k])
+        if offset >= need:
+            out += out[start:start + need]
+        else:
+            # Overlapping RLE match: double slice copies in O(need) C speed.
+            pat = bytes(out[start:])
+            reps, rem = divmod(need, len(pat))
+            out += pat * reps + pat[:rem]
     return bytes(out)
 
 
@@ -1132,7 +1243,7 @@ def parse_gmtas(data):
     if out_size > UNPACK_WHOLE_MAX:
         raise _too_large(None, UNPACK_WHOLE_MAX)
     try:
-        raw = _lz4_block(data[12:], out_size)
+        raw = _lz4_block(data[12:], out_size, stop_at=36)
     except (ValueError, IndexError):
         return _err('gmtas', 'LZ4 stream is damaged')
     if len(raw) < 36:

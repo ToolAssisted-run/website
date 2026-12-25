@@ -1059,6 +1059,81 @@ def main():
     ck('chimeraProject: a bk2 under the wrong extension is refused',
        not res.get('ok'), str(res))
 
+    # --- parser security & DoS regression tests ---
+    import time as _time
+    t0 = _time.monotonic()
+    # C4: p2tas huge repeat + exponential nested repeats + exact mixed abs/rel arithmetic
+    p2_exact = (b'version 4\nstart map a\nrepeat 4\n10>a|\n+3>b|\nend\n')
+    res = movieparse.parse('exact.p2tas', p2_exact)
+    ck('p2tas: mixed abs+rel repeat arithmetic matches exact unrolled value (22)',
+       res.get('ok') and res.get('frames') == 22, str(res))
+    p2_huge = b'version 4\nstart map a\nrepeat 999999999999\n+1>a|\nend\n'
+    res = movieparse.parse('huge.p2tas', p2_huge)
+    ck('p2tas: huge repeat refuses cleanly without hanging',
+       not res.get('ok') and (_time.monotonic() - t0) < 1.0, str(res))
+    p2_nested = (b'version 4\nstart map a\n'
+                 + b'repeat 10\n' * 18 + b'+1>a|\n' + b'end\n' * 18)
+    res = movieparse.parse('nested.p2tas', p2_nested)
+    ck('p2tas: exponential nested repeats refuse cleanly in linear time',
+       not res.get('ok') and (_time.monotonic() - t0) < 1.0, str(res))
+    # H10: p2tas unclosed /* comment ReDoS
+    t1 = _time.monotonic()
+    p2_redos = b'version 4\nstart map a\n' + b'/*' * 10000 + b'\n10>a|\n'
+    res = movieparse.parse('redos.p2tas', p2_redos)
+    ck('p2tas: repeated unclosed /* strips in linear time (no ReDoS)',
+       (_time.monotonic() - t1) < 0.5, f'{_time.monotonic() - t1:.3f}s {res}')
+    # H10: multi-member gzip member cap in inflate()
+    empty_gz = __import__('gzip').compress(b'')
+    res = movieparse.parse('bomb.omr', empty_gz * 80)
+    ck('omr: excessive multi-member gzip count is rejected', not res.get('ok'), str(res))
+    # M6: omr XML DOCTYPE/ENTITY refusal
+    doctype_xml = b'<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x "y">]><replay/>'
+    res = movieparse.parse('xxe.omr', __import__('gzip').compress(doctype_xml))
+    ck('omr: DOCTYPE/ENTITY declarations are rejected',
+       not res.get('ok') and 'not allowed' in str(res.get('error', '')), str(res))
+    # H10: dft exponential DAG bignum & empty INCLUDE
+    dft_dag = [('main.txt', b'INCLUDE:a0.txt\n' * 10)]
+    for idx in range(15):
+        dft_dag.append((f'a{idx}.txt', f'INCLUDE:a{idx + 1}.txt\n'.encode() * 10))
+    dft_dag.append(('a15.txt', b'FRAME\n'))
+    res = movieparse.parse('dag.dft', tarred(dft_dag))
+    ck('dft: exponential include DAG is rejected cleanly', not res.get('ok'), str(res))
+    res = movieparse.parse('emptyinc.dft', tarred([('main.txt', b'INCLUDE:\nFRAME\n')]))
+    ck('dft: empty INCLUDE target is rejected', not res.get('ok'), str(res))
+    # H10: _ok finite / non-negative bounds
+    ck('_ok rejects NaN/Inf/negative fps, negative rerecords, huge frames',
+       not common._ok('x', 10, fps=float('nan'))['ok']
+       and not common._ok('x', 10, fps=float('inf'))['ok']
+       and not common._ok('x', 10, fps=-60.0)['ok']
+       and not common._ok('x', 10, rerecords=-1)['ok']
+       and not common._ok('x', 10**12)['ok'])
+    # H10: Chimera excessive analog axes rejected
+    many_axes_proj = json.dumps({
+        'title': 'x', 'rerecords': 1,
+        'headers': {'MovieVersion': 'Chimera v1', 'Platform': 'NES'},
+        'inputs': {'columns': [['P1 A']], 'entries': ['|.|' + ','.join(['0'] * 100) + '|']},
+    }).encode()
+    res = movieparse.parse('axes.chimeraProject', many_axes_proj)
+    ck('chimeraProject: excessive analog axes per frame is rejected',
+       not res.get('ok') and 'too many analog axes' in str(res.get('error', '')), str(res))
+    # M6: _lz4_block offset > len(out) rejected
+    try:
+        movieparse._lz4_block(b'\x10A\x05\x00', 16)
+        lz4_bad_rejected = False
+    except ValueError:
+        lz4_bad_rejected = True
+    ck('_lz4_block rejects offset exceeding decoded output length', lz4_bad_rejected)
+    # L1: fbm negative state_len and bk2 VsyncAttoseconds 0
+    fbm_neg = b'FB1 \x00FS1 ' + b'\0' * 16 + struct.pack('<i', -50) + b'\0' * 80
+    ck('fbm: negative savestate length is rejected',
+       not movieparse.parse('neg.fbm', fbm_neg).get('ok'))
+    bk2_zero = io.BytesIO()
+    with zipfile.ZipFile(bk2_zero, 'w') as zf:
+        zf.writestr('Header.txt', 'Core MAME\nVsyncAttoseconds 0\n')
+        zf.writestr('Input Log.txt', '|.|\n')
+    ck('bk2: VsyncAttoseconds 0 is rejected cleanly (no ZeroDivisionError)',
+       not movieparse.parse('z.bk2', bk2_zero.getvalue()).get('ok'))
+
     # --- the archive must accept every format intake does ---
     # An author may attach a second movie file, and the archivist takes any
     # format movieparse knows. The archive's own validator carries a copy of

@@ -95,7 +95,7 @@ def slugify(s):
     archivist's settings.slugify, so an import files a game where the site
     would."""
     s = re.sub(r"['’]", '', fold_accents(s.lower()))
-    s = re.sub(r'[^a-z0-9]+', '-', s).strip('-')
+    s = re.sub(r'[^a-z0-9]+', '-', s).strip('-')[:60].strip('-')
     return s or 'unknown'
 
 
@@ -123,7 +123,7 @@ def strip_judge_text(text):
     flags = []
     text = str(text or '').replace('\r\n', '\n').replace('\r', '\n')
     text = re.sub(r'\A(?:\[#\d+:[^\n]*\]\n|\[status:[^\n]*\]\n|\n)+', '', text)
-    m = re.search(r'^-{4,}\s*\n\s*\[user:', text, re.M)
+    m = re.search(r'^-{4,}[ \t]*\n[ \t]*\[user:', text, re.M)
     if m:
         text = text[:m.start()]
     else:

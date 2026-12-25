@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -7,7 +8,7 @@ import providers
 from .catalog import (SYSTEM_NAMES, EXACT_FPS, START_TYPES, HARD_SYSTEMS,
                       _pub_cache, slugify, disclaimer, strip_judge_text, _zip_movie_sizes,
                       pubs_for, archived_sources)
-from settings import movie_oversize, movie_refusal
+from settings import MOVIE_RAW_MAX, movie_ext_of, movie_oversize, movie_refusal
 
 def scan(dumps, archive, username):
     """What the backup holds for this author vs what the archive already has."""
@@ -120,11 +121,13 @@ def _import_game(archive, sys_slug, p, sub):
 
 def _import_notes(dumps, p, rid, flags):
     """Keep only author-written submission notes and flag uncertain boundaries."""
-    notes_file = dumps / 'submission-notes' / f'S{p["submissionId"]}.txt'
-    if notes_file.exists():
-        clean, nflags = strip_judge_text(notes_file.read_text(errors='replace'))
-        flags += [f'{rid}: {f}' for f in nflags]
-        return disclaimer(p['id']) + '\n' + clean
+    sub_id = p.get('submissionId')
+    if isinstance(sub_id, int) and not isinstance(sub_id, bool):
+        notes_file = dumps / 'submission-notes' / f'S{sub_id}.txt'
+        if notes_file.exists():
+            clean, nflags = strip_judge_text(notes_file.read_text(errors='replace'))
+            flags += [f'{rid}: {f}' for f in nflags]
+            return disclaimer(p['id']) + '\n' + clean
     flags.append(f'{rid}: no submission notes in the backup')
     return disclaimer(p['id'])
 
@@ -147,14 +150,14 @@ def _import_files(sub, notes_md):
 
 
 def _import_run(p, sub, rid, sys_slug, gslug, okey, authors, systems,
-                ext, thumb_name, files, encodes, username, today):
+                ext, movie_sha1, thumb_name, files, encodes, username, today):
     """Assemble the imported run record without writing it to disk."""
     start = START_TYPES.get(sub.get('movieStartType'), 'power-on')
     return {
         'id': rid, 'game': f'{sys_slug}/{gslug}', 'category': {'goal': okey},
         'authors': [{'user': a} for a in authors],
         'tools': [],
-        'movie': {'file': f'{rid}.{ext}', 'format': ext,
+        'movie': {'file': f'{rid}.{ext}', 'format': ext, 'sha1': movie_sha1,
                   'frames': p.get('frames') or 0,
                   **({'fps': float(p['systemFrameRate'])}
                      if p.get('systemFrameRate') and abs(
@@ -174,11 +177,37 @@ def _import_run(p, sub, rid, sys_slug, gslug, okey, authors, systems,
     }
 
 
-def import_one(dumps, archive, p, sub, username, today, thumb_base,
-               allow_multi=False):
-    """Write one publication into the archive checkout.
-    Returns (ok, run_id_or_reason, flags)."""
-    pid = p['id']
+def _read_backup_movie(zip_path, rid):
+    """Read one movie entry from a backup zip with strict size and name bounds."""
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            entries = [i for i in z.infolist()
+                       if not i.is_dir() and not i.filename.startswith('__MACOSX/')]
+            if not entries:
+                return None, None, f'{rid}: movie zip is empty'
+            info = entries[0]
+            ext = movie_ext_of(info.filename)
+            if not ext:
+                return None, None, f'{rid}: movie zip entry has no valid extension'
+            if info.file_size > MOVIE_RAW_MAX:
+                return None, None, f'{rid}: movie unpacks past {MOVIE_RAW_MAX >> 20} MiB; ask on the forum to have it archived'
+            with z.open(info) as f:
+                movie_bytes = f.read(MOVIE_RAW_MAX + 1)
+            if len(movie_bytes) > MOVIE_RAW_MAX:
+                return None, None, f'{rid}: movie unpacks past {MOVIE_RAW_MAX >> 20} MiB; ask on the forum to have it archived'
+            return movie_bytes, ext, None
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError):
+        return None, None, f'{rid}: movie zip is damaged or unreadable'
+
+
+def prepare_one(dumps, p, sub, thumb_base, allow_multi=False):
+    """Validate zip, resolves encodes and fetches thumbnail WITHOUT holding gitstore.lock.
+
+    Returns (ok, prepared_dict_or_reason, flags).
+    """
+    pid = p.get('id')
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False, 'invalid publication id', []
     rid = f'M{pid}'
     flags = []
 
@@ -187,62 +216,79 @@ def import_one(dumps, archive, p, sub, username, today, thumb_base,
         if extra.strip() and extra.strip() not in all_authors:
             all_authors.append(extra.strip())
     if len(all_authors) > 1 and not allow_multi:
-        # A blanket batch cannot speak for a collaboration. A member who
-        # explicitly ticks a co-authored work can: the selection is their act,
-        # the run records them as the importer, and the import page says
-        # plainly that the responsibility for it is theirs. Any co-author can
-        # still have it withdrawn, or erased with the rest of the authors.
         return (False, f'{rid}: {len(all_authors)} authors ({", ".join(all_authors)}); '
                        f'a collaborative work is only imported when you select it '
                        f'yourself, taking the responsibility for it', flags)
 
-
     zips = sorted((dumps / 'movies').glob(f'M{pid}-*.zip'))
     if not zips:
         return False, f'{rid}: movie zip not in the backup', flags
-    with zipfile.ZipFile(zips[0]) as z:
-        names = [n for n in z.namelist() if not n.endswith('/')]
-        if not names:
-            return False, f'{rid}: movie zip is empty', flags
-        movie_bytes = z.read(names[0])
-        ext = pathlib.Path(names[0]).suffix.lstrip('.').lower()
+    movie_bytes, ext, zip_err = _read_backup_movie(zips[0], rid)
+    if zip_err:
+        return False, zip_err, flags
     oversize = movie_refusal(movie_bytes)
     if oversize:
-        # the cap exists so the archive stays a repository people can clone;
-        # a movie past it is a decision for a person, not a batch job
         return False, f'{rid}: {oversize}; ask on the forum to have it archived', flags
 
-    encodes = [{'kind': 'youtube', 'url': u} for u in (p.get('urls') or []) if 'youtu' in u]
+    encodes = []
+    for u in (p.get('urls') or []):
+        pv = providers.resolve(u)
+        if pv:
+            encodes.append({'kind': pv['kind'], 'url': u})
     thumb_name, thumb_bytes = _thumbnail(dumps, pid, encodes, thumb_base)
     if not thumb_name:
-        return False, f'{rid}: no thumbnail obtainable (backup + YouTube)', flags
+        return False, f'{rid}: no thumbnail obtainable (backup + platform)', flags
     if not encodes:
-        flags.append(f'{rid}: no YouTube encode among the publication urls')
+        flags.append(f'{rid}: no supported encode among the publication urls')
 
-    sys_slug, systems = _import_system(archive, p, rid, flags)
-    gdir, gslug, okey = _import_game(archive, sys_slug, p, sub)
     notes_md = _import_notes(dumps, p, rid, flags)
     files = _import_files(sub, notes_md)
+    return True, {
+        'p': p, 'sub': sub, 'rid': rid, 'all_authors': all_authors,
+        'movie_bytes': movie_bytes, 'movie_sha1': hashlib.sha1(movie_bytes).hexdigest(),
+        'ext': ext, 'encodes': encodes, 'thumb_name': thumb_name,
+        'thumb_bytes': thumb_bytes, 'notes_md': notes_md, 'files': files,
+    }, flags
 
-    # Only the importer gets a record: they are a member here, having claimed
-    # this identity. Coauthors are credited by name in the run and nothing
-    # else, until they claim their own name.
+
+def write_one(archive, prep, username, today):
+    """Write one prepared publication into the archive checkout atomically with clash check first."""
+    rid = prep['rid']
+    flags = []
+    # Check clash BEFORE mutating systems.json, game.json, categories.json, or authors/.
+    clash = next(iter(archive.glob(f'games/*/*/runs/{rid}')), None)
+    if clash is not None:
+        return False, f'{rid}: a run with this id already exists ({clash.parent.parent.name}); not overwriting', flags
+
+    p, sub = prep['p'], prep['sub']
+    sys_slug, systems = _import_system(archive, p, rid, flags)
+    gdir, gslug, okey = _import_game(archive, sys_slug, p, sub)
+
     adir = archive / 'authors'
     adir.mkdir(exist_ok=True)
     afile = adir / f'{slugify(username)}.json'
     if not afile.exists():
         afile.write_text(json.dumps({'username': username, 'claimed': True},
-                                    indent=1) + '\n')
+                                    indent=1, allow_nan=False) + '\n')
 
-    run = _import_run(p, sub, rid, sys_slug, gslug, okey, all_authors,
-                      systems, ext, thumb_name, files, encodes, username, today)
-    clash = next(iter(archive.glob(f'games/*/*/runs/{rid}')), None)
-    if clash is not None:
-        return False, f'{rid}: a run with this id already exists ({clash.parent.parent.name}); not overwriting', flags
+    run = _import_run(p, sub, rid, sys_slug, gslug, okey, prep['all_authors'],
+                      systems, prep['ext'], prep['movie_sha1'], prep['thumb_name'],
+                      prep['files'], prep['encodes'], username, today)
     rdir = gdir / 'runs' / rid
     rdir.mkdir(parents=True)
-    (rdir / f'{rid}.{ext}').write_bytes(movie_bytes)
-    (rdir / thumb_name).write_bytes(thumb_bytes)
-    (rdir / 'run.json').write_text(json.dumps(run, indent=1) + '\n')
-    (rdir / 'notes.md').write_text(notes_md)
+    (rdir / f'{rid}.{prep["ext"]}').write_bytes(prep['movie_bytes'])
+    (rdir / prep['thumb_name']).write_bytes(prep['thumb_bytes'])
+    (rdir / 'run.json').write_text(json.dumps(run, indent=1, allow_nan=False) + '\n')
+    (rdir / 'notes.md').write_text(prep['notes_md'])
     return True, rid, flags
+
+
+def import_one(dumps, archive, p, sub, username, today, thumb_base,
+               allow_multi=False):
+    """Write one publication into the archive checkout.
+    Returns (ok, run_id_or_reason, flags)."""
+    ok, prep_or_reason, flags = prepare_one(dumps, p, sub, thumb_base, allow_multi=allow_multi)
+    if not ok:
+        return False, prep_or_reason, flags
+    ok2, what, wflags = write_one(archive, prep_or_reason, username, today)
+    return ok2, what, flags + wflags

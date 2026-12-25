@@ -18,9 +18,11 @@ parse(filename, data) -> dict with keys:
   ('power-on'|'savestate'|'sram') · system (tasvideos system code or None) ·
   fps (float override or None) · warnings (list) · error (when not ok)
 """
+import bz2
 import gzip
 import io
 import json
+import lzma
 import math
 import re
 import struct
@@ -28,6 +30,11 @@ import tarfile
 import zipfile
 import zlib
 import xml.etree.ElementTree as ET
+
+MAX_FRAMES = 10**9
+MAX_RERECORDS = 10**12
+MAX_FPS = 10**7
+MAX_GZIP_MEMBERS = 64
 
 NTSC_NES = 60.0988138974405
 NTSC_SNES = 60.0988138974405
@@ -42,12 +49,36 @@ def _ok(fmt, frames=0, rerecords=None, start='power-on', system=None, fps=None,
         warnings=None, igt=None):
     # Several formats derive the frame count from the file's own length
     # ((len - header) // stride) or from header bytes the uploader controls, so
-    # a truncated or hostile file can compute a negative length. Frames feed
-    # rankings, so refuse rather than archive nonsense.
-    """Build a successful parse result, rejecting negative frames."""
+    # a truncated or hostile file can compute negative, non-finite or absurd
+    # numbers. Frames and rates feed rankings and JSON records, so refuse
+    # rather than archive nonsense or poison JSON with NaN/Infinity.
+    """Build a successful parse result, enforcing finite sanity bounds."""
+    if isinstance(frames, bool) or not isinstance(frames, (int, float)):
+        return _err(fmt, 'Invalid frame count')
+    if isinstance(frames, float) and not math.isfinite(frames):
+        return _err(fmt, 'Non-finite frame count')
     frames = int(frames)
     if frames < 0:
         return _err(fmt, 'Negative frame count: the file looks truncated')
+    if frames > MAX_FRAMES:
+        return _err(fmt, 'Implausible frame count')
+    if fps is not None:
+        if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not math.isfinite(fps):
+            return _err(fmt, 'Invalid frame rate')
+        fps = float(fps)
+        if fps <= 0 or fps > MAX_FPS:
+            return _err(fmt, 'Implausible frame rate')
+    if rerecords is not None:
+        if isinstance(rerecords, bool) or not isinstance(rerecords, int):
+            rerecords = None
+        elif rerecords < 0 or rerecords > MAX_RERECORDS:
+            return _err(fmt, 'Implausible rerecord count')
+    if igt is not None:
+        if (isinstance(igt, bool) or not isinstance(igt, (int, float))
+                or not math.isfinite(igt) or igt < 0 or igt > MAX_FRAMES):
+            igt = None
+        else:
+            igt = float(igt)
     return {'ok': True, 'format': fmt, 'frames': frames,
             'rerecords': rerecords, 'start': start, 'system': system,
             'fps': fps, 'igt': igt, 'warnings': warnings or []}
@@ -105,12 +136,17 @@ def zip_read(archive, name):
 
 def count_lines_starting(stream, prefix, name):
     """How many lines of a byte stream start with `prefix` (ASCII), with lines
-    split as _lines splits them. Read in pieces: only the start of the line
-    being read is kept, and the stream stops at UNPACK_COUNTED_MAX bytes."""
+    split as _lines splits them. Uses C-level bytes.count over overlapping
+    chunks so 1 GB of short lines cannot hold the GIL in a Python loop."""
+    if not prefix:
+        return 0
     width = len(prefix)
+    nl_pref = b'\n' + prefix
+    cr_pref = b'\r' + prefix
     count = 0
     total = 0
-    head = b''
+    # Virtual leading newline makes line 0 match nl_pref identically to later lines.
+    tail = b'\n'
     while True:
         piece = stream.read(1 << 16)
         if not piece:
@@ -118,17 +154,9 @@ def count_lines_starting(stream, prefix, name):
         total += len(piece)
         if total > UNPACK_COUNTED_MAX:
             raise _too_large(name, UNPACK_COUNTED_MAX, 'input log')
-        parts = re.split(rb'[\r\n]', piece)
-        for part in parts[:-1]:
-            if len(head) < width:
-                head += part[:width - len(head)]
-            if head.startswith(prefix):
-                count += 1
-            head = b''
-        if len(head) < width:
-            head += parts[-1][:width - len(head)]
-    if head.startswith(prefix):
-        count += 1
+        buf = tail + piece
+        count += buf.count(nl_pref) + buf.count(cr_pref)
+        tail = buf[-width:]
     return count
 
 
@@ -173,6 +201,112 @@ def zip_count_lines(archive, name, prefix):
         return count_lines_starting(entry, prefix, name)
 
 
+class _BoundedStream:
+    """Wrap a decompressed stream with strict per-read and cumulative byte caps.
+
+    Prevents TarInfo._proc_pax / _proc_gnulong from allocating multi-GB buffers
+    before tarfile yields the entry to caller code.
+    """
+
+    def __init__(self, raw, max_total=UNPACK_COUNTED_MAX, max_single=UNPACK_WHOLE_MAX):
+        self._raw = raw
+        self._total = 0
+        self._max_total = max_total
+        self._max_single = max_single
+
+    def read(self, size=-1):
+        if size is not None and size > self._max_single:
+            raise _too_large(None, self._max_single)
+        if size is None or size < 0:
+            chunks = []
+            got = 0
+            while True:
+                piece = self._raw.read(65536)
+                if not piece:
+                    break
+                got += len(piece)
+                self._total += len(piece)
+                if got > self._max_single:
+                    raise _too_large(None, self._max_single)
+                if self._total > self._max_total:
+                    raise _too_large(None, self._max_total)
+                chunks.append(piece)
+            return b''.join(chunks)
+        chunks = []
+        remaining = size
+        while remaining > 0:
+            piece = self._raw.read(min(remaining, 65536))
+            if not piece:
+                break
+            self._total += len(piece)
+            if self._total > self._max_total:
+                raise _too_large(None, self._max_total)
+            chunks.append(piece)
+            remaining -= len(piece)
+        return b''.join(chunks)
+
+
+def _open_decompressed_tar(data):
+    """Wrap raw tar (or gzip/bz2/xz-compressed tar) bytes in a bounded stream."""
+    raw = io.BytesIO(data)
+    if data[:2] == b'\x1f\x8b':
+        stream = gzip.GzipFile(fileobj=raw)
+    elif data[:3] == b'BZh':
+        stream = bz2.BZ2File(raw)
+    elif data[:6] == b'\xfd7zXZ\x00':
+        stream = lzma.LZMAFile(raw)
+    else:
+        stream = raw
+    return _BoundedStream(stream)
+
+
+def tar_collect(data, want_fn, max_extracted=UNPACK_WHOLE_MAX):
+    """Stream a tar archive once (no seeking/rewinding) and extract matching members.
+
+    Enforces TAR_ENTRIES_MAX, UNPACK_COUNTED_MAX on the outer decompressed
+    stream, and a cumulative max_extracted cap across all kept members.
+    """
+    bounded = _open_decompressed_tar(data)
+    extracted = []
+    entries = 0
+    total_extracted = 0
+    try:
+        with tarfile.open(fileobj=bounded, mode='r|') as archive:
+            for member in archive:
+                entries += 1
+                if entries > TAR_ENTRIES_MAX:
+                    raise UnpackTooLarge(
+                        f'this movie holds more than {TAR_ENTRIES_MAX:,} files, and the site '
+                        f'reads at most {TAR_ENTRIES_MAX:,}; if the movie is right, ask on '
+                        f'the forum to have it archived')
+                if not member.isfile():
+                    continue
+                if not want_fn(member):
+                    continue
+                if member.size > UNPACK_WHOLE_MAX:
+                    raise _too_large(member.name, UNPACK_WHOLE_MAX)
+                if total_extracted + member.size > max_extracted:
+                    raise _too_large(member.name, max_extracted)
+                fobj = archive.extractfile(member)
+                if fobj is None:
+                    continue
+                buf = bytearray()
+                while True:
+                    chunk = fobj.read(65536)
+                    if not chunk:
+                        break
+                    total_extracted += len(chunk)
+                    if len(buf) + len(chunk) > UNPACK_WHOLE_MAX or total_extracted > max_extracted:
+                        raise _too_large(member.name, max_extracted)
+                    buf.extend(chunk)
+                extracted.append((member.name, bytes(buf)))
+    except UnpackTooLarge:
+        raise
+    except (tarfile.TarError, EOFError, OSError, zlib.error, lzma.LZMAError) as exc:
+        raise tarfile.TarError(str(exc)) from exc
+    return extracted
+
+
 def tar_files(archive):
     """A tar's regular files, read header by header. Stops past
     TAR_ENTRIES_MAX entries, or when an entry would reach past
@@ -204,23 +338,41 @@ def tar_read(archive, member):
 
 def inflate(data, name, wbits):
     """zlib (wbits 15) or gzip (wbits 31, every member) data, unpacked whole:
-    at most UNPACK_WHOLE_MAX bytes. zlib.error when it is not such data,
-    EOFError when it ends early."""
+    at most UNPACK_WHOLE_MAX bytes. Uses a memoryview cursor so multi-member
+    gzip never performs quadratic tail copies."""
+    view = memoryview(data)
+    total_len = len(view)
+    pos = 0
     out = []
     size = 0
+    members = 0
+    chunk_size = 65536
     while True:
+        members += 1
+        if members > MAX_GZIP_MEMBERS:
+            raise ValueError('too many compressed members')
         unpacker = zlib.decompressobj(wbits)
-        piece = unpacker.decompress(data, UNPACK_WHOLE_MAX + 1 - size)
-        size += len(piece)
-        if size > UNPACK_WHOLE_MAX or unpacker.unconsumed_tail:
-            raise _too_large(name, UNPACK_WHOLE_MAX)
-        out.append(piece)
-        if not unpacker.eof:
-            raise EOFError('the compressed data ends early')
-        data = unpacker.unused_data
-        if wbits == 31:
-            data = data.lstrip(b'\0')     # gzip's padding between members
-        if wbits != 31 or not data:
+        while not unpacker.eof:
+            if pos >= total_len:
+                raise EOFError('the compressed data ends early')
+            end = min(total_len, pos + chunk_size)
+            chunk = view[pos:end]
+            piece = unpacker.decompress(chunk, UNPACK_WHOLE_MAX + 1 - size)
+            size += len(piece)
+            if size > UNPACK_WHOLE_MAX or unpacker.unconsumed_tail:
+                raise _too_large(name, UNPACK_WHOLE_MAX)
+            if piece:
+                out.append(piece)
+            consumed = (end - pos) - len(unpacker.unused_data)
+            if consumed <= 0 and not unpacker.eof:
+                raise EOFError('the compressed data ends early')
+            pos += consumed
+        if wbits != 31:
+            return b''.join(out)
+        # Skip zero-byte padding between gzip members in linear time.
+        while pos < total_len and view[pos] == 0:
+            pos += 1
+        if pos >= total_len:
             return b''.join(out)
 
 
@@ -404,4 +556,4 @@ def _chimera_split(line):
 
 
 
-__all__ = ['_too_large', 'UNPACK_WHOLE_MAX', 'UNPACK_COUNTED_MAX', 'UNPACK_LOG_MAX', 'TAR_ENTRIES_MAX', 'UnpackTooLarge', 'zip_read', 'zip_lines', 'count_lines_starting', 'zip_count_lines', 'tar_files', 'tar_read', 'inflate', 'NTSC_NES', 'NTSC_SNES', 'PAL_SNES', 'NTSC_SAT', 'NTSC_PSX', 'PAL_PSX', 'DOOM_FPS', '_ok', '_err', '_lines', '_value_for', '_has_value', '_bool_for', '_int_for', '_pipe_header_and_frames', 'BIZ_TO_TASV', 'CYCLE_BASED_CORES', 'VALID_CLOCK_RATES', 'BK2_INVALID', 'TASPROJ_INVALID', 'CHIMERA_LAST_INPUT_KEYS', 'VARIABLE_STEP_CORES', 'CONTENT_RATE_CORES', 'IGT_BASIS_SETTINGS', '_chimera_neutral_axes', '_chimera_split', 'gzip', 'io', 'json', 'math', 're', 'struct', 'tarfile', 'zipfile', 'zlib', 'ET']
+__all__ = ['_too_large', 'MAX_FRAMES', 'MAX_RERECORDS', 'MAX_FPS', 'MAX_GZIP_MEMBERS', 'UNPACK_WHOLE_MAX', 'UNPACK_COUNTED_MAX', 'UNPACK_LOG_MAX', 'TAR_ENTRIES_MAX', 'UnpackTooLarge', 'zip_read', 'zip_lines', 'count_lines_starting', 'zip_count_lines', 'tar_collect', 'tar_files', 'tar_read', 'inflate', 'NTSC_NES', 'NTSC_SNES', 'PAL_SNES', 'NTSC_SAT', 'NTSC_PSX', 'PAL_PSX', 'DOOM_FPS', '_ok', '_err', '_lines', '_value_for', '_has_value', '_bool_for', '_int_for', '_pipe_header_and_frames', 'BIZ_TO_TASV', 'CYCLE_BASED_CORES', 'VALID_CLOCK_RATES', 'BK2_INVALID', 'TASPROJ_INVALID', 'CHIMERA_LAST_INPUT_KEYS', 'VARIABLE_STEP_CORES', 'CONTENT_RATE_CORES', 'IGT_BASIS_SETTINGS', '_chimera_neutral_axes', '_chimera_split', 'gzip', 'io', 'json', 'math', 're', 'struct', 'tarfile', 'zipfile', 'zlib', 'ET']

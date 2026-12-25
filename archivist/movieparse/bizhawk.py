@@ -104,27 +104,43 @@ def _chimera_log(lines):
     first = None
     last_digital = None
     counts, lasts = [], []
+    axis_overflow = []
     split = {}
     run, run_len = None, 0
+    max_axes = 64
+    max_distinct_per_axis = 4096
 
     def add_run(axes, n, end):
+        if len(axes) > max_axes:
+            raise ValueError(f'too many analog axes in input log (max {max_axes})')
         for i, v in enumerate(axes):
             if i == len(counts):
                 counts.append({})
                 lasts.append({})
-            counts[i][v] = counts[i].get(v, 0) + n
-            lasts[i][v] = end
+                axis_overflow.append(None)
+            c = counts[i]
+            if v in c or len(c) < max_distinct_per_axis:
+                c[v] = c.get(v, 0) + n
+                lasts[i][v] = end
+            else:
+                # Cap per-axis dictionary memory; record the latest frame index
+                # seen for uncached values so last-input detection stays accurate.
+                axis_overflow[i] = end
 
     for line in lines:
         if not line.startswith('|'):
             continue
-        row = split.get(line)
+        cacheable = len(line) <= 2048
+        row = split.get(line) if cacheable else None
         if row is None:
             masks, axes = _chimera_split(line)
+            if len(axes) > max_axes:
+                raise ValueError(f'too many analog axes in input log (max {max_axes})')
             row = (any(c not in '. ' for mask in masks for c in mask), tuple(axes))
-            if len(split) >= 1 << 16:
-                split.clear()
-            split[line] = row
+            if cacheable:
+                if len(split) >= 1 << 14:
+                    split.clear()
+                split[line] = row
         if first is None:
             first = row
         if row[0]:
@@ -143,6 +159,8 @@ def _chimera_log(lines):
         for value, at in seen.items():
             if value != neutral[i] and (last is None or at > last):
                 last = at
+        if axis_overflow[i] is not None and (last is None or axis_overflow[i] > last):
+            last = axis_overflow[i]
     first_pressed = first is not None and (
         first[0] or any(v != neutral.get(i) for i, v in enumerate(first[1])))
     return {'frames': frames, 'axes': len(counts),
@@ -242,8 +260,8 @@ def _bk2_timing(header, core, frames, pal, fps, fmt):
         frames = vblank_count
     elif core == 'mame':
         vsync_atto = _int_for(header, 'vsyncattoseconds')
-        if vsync_atto is None:
-            return None, None, _err(fmt, 'Missing VsyncAttoseconds, could not parse movie time')
+        if vsync_atto is None or vsync_atto <= 0:
+            return None, None, _err(fmt, 'Missing or invalid VsyncAttoseconds, could not parse movie time')
         fps = 1e18 / vsync_atto
     return frames, fps, None
 
