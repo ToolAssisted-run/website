@@ -2502,6 +2502,24 @@ def main():
             ck('the cards are removed again', c == 200
                and not list((work / 'games/nes/pinball/runs/M900010/attachments').glob('c?.raw')), str(r)[:200])
 
+            # the 512 KB text total counts unpacked text inside existing .zip attachments too
+            import io as _io_tz
+            _tz_buf = _io_tz.BytesIO()
+            with zipfile.ZipFile(_tz_buf, 'w', zipfile.ZIP_DEFLATED) as _tz:
+                for _i in range(4):
+                    _tz.writestr(f's{_i}.lua', b'a' * (100 * 1024))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'TestAuthor', 'run': 'M900010'},
+                           {'attachments': ('scripts_pack.zip', _tz_buf.getvalue())})
+            ck('an author adds a 400 KB unpacked .lua zip after the fact',
+               c == 200 and r['changed'] == ['attachments'], str(r)[:300])
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'TestAuthor', 'run': 'M900010'},
+                           {'attachments': ('too_much.txt', b'b' * (120 * 1024))})
+            ck('adding text past 512 KB combined with an existing text zip is refused',
+               c == 400 and '512 KB' in r.get('error', ''), str(r)[:300])
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'TestAuthor', 'run': 'M900010',
+                                             'attachments_delete': 'scripts_pack.zip'})
+            ck('the text zip is removed again', c == 200, str(r)[:200])
+
             # deleting an attachment
             c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'TestAuthor',
                                              'run': 'M900010',
@@ -2563,18 +2581,38 @@ def main():
             ck('.bin is not a save type', c == 400, str(r)[:300])
             c, r, _ = attach_try('saves.zip', zipped({'Bujingai NTSC.ps2': b'\0' * 8650752, 'a/b.sav': b'x'}))
             ck('a zip holding a PS2 card is accepted', c == 200, str(r)[:300])
+            c, r, _ = attach_try('scripts.zip', zipped({
+                'ss_combined.lua': b'-- main\n',
+                'lib/ss_battle_bruteforce.lua': b'-- helper\n',
+                'README.txt': b'use ss_combined.lua\n',
+            }))
+            ck('a zip holding .lua scripts and text files is accepted', c == 200, str(r)[:300])
+            c, r, _ = attach_try('mixed.zip', zipped({
+                **{f's{i}.lua': b'-- ok\n' for i in range(63)},
+                'start.sav': b'\0' * 1024,
+            }))
+            ck('a zip holding 64 mixed .lua and save files is accepted', c == 200, str(r)[:300])
+            c, r, _ = attach_try('badutf8.zip', zipped({'bad.lua': b'\xff\xfe\x00binary'}))
+            ck('a zip holding non-UTF-8 .lua is refused',
+               c == 400 and 'not valid UTF-8' in r.get('error', ''), str(r)[:300])
+            c, r, _ = attach_try('biglua.zip', zipped({'big.lua': b'a' * (128 * 1024 + 1)}))
+            ck('a zip holding a text file over 128 KB is refused',
+               c == 400 and '128 KB' in r.get('error', ''), str(r)[:300])
+            c, r, _ = attach_try('manylua.zip', zipped({f's{i}.lua': b'a' * (110 * 1024) for i in range(5)}))
+            ck('a zip whose text files exceed 512 KB unpacked is refused',
+               c == 400 and '512 KB' in r.get('error', ''), str(r)[:300])
             c, r, _ = attach_try('saves.zip', zipped({'game.sav': b'x', 'run.exe': b'MZ'}))
             ck('a zip holding an .exe is refused',
-               c == 400 and 'not a save file type' in r.get('error', ''), str(r)[:300])
+               c == 400 and 'not an allowed text or save file type' in r.get('error', ''), str(r)[:300])
             c, r, _ = attach_try('bomb.zip', zipped({f'c{i}.raw': b'\0' * (32 * MIB) for i in range(3)}))
             ck('a zip that unpacks past 64 MiB is refused (a zip bomb)',
                c == 400 and '64 MiB' in r.get('error', ''), str(r)[:300])
             c, r, _ = attach_try('bomb.zip', zipped({'huge.raw': b'\0' * (120 * MIB)}))
             ck('a zip of one huge file is refused without unpacking it',
                c == 400 and '32 MiB' in r.get('error', ''), str(r)[:300])
-            c, r, _ = attach_try('many.zip', zipped({f's{i}.sav': b'x' for i in range(17)}))
+            c, r, _ = attach_try('many.zip', zipped({f's{i}.sav': b'x' for i in range(65)}))
             ck('a zip with too many files is refused',
-               c == 400 and 'more than 16 files' in r.get('error', ''), str(r)[:300])
+               c == 400 and 'more than 64 files' in r.get('error', ''), str(r)[:300])
             c, r, _ = attach_try('trav.zip', zipped({'../../evil.sav': b'x'}))
             ck('a zip with a path climbing out of its folder is refused',
                c == 400 and 'unsafe name' in r.get('error', ''), str(r)[:300])

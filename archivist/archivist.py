@@ -57,7 +57,7 @@ from settings import (
     ATTACH_NAME_MAX,
     SAVE_MAX_TOTAL,
     save_attachment_refusal,
-    save_weight_on_disk,
+    attachment_weights_on_disk,
     ATTACH_MAX_TOTAL,
     BOT_USER,
     BRANCH,
@@ -618,38 +618,45 @@ def form():
 def _attachment_content(name, data, suffix, movie_exts, attach_exts):
     """Check one upload's extension, size and content before archiving.
 
-    Returns (kind, error, weight): kind is 'movie', 'text' or 'save'; weight
-    is what a save file counts toward the run's save total."""
+    Returns (kind, error, text_weight, save_weight): kind is 'movie', 'text' or
+    'save'; text_weight and save_weight count toward the run's text and save
+    totals respectively (a .zip may contribute to either or both)."""
     if suffix.lstrip('.') in movie_exts:
         oversize = movie_refusal(data)
         if oversize:
-            return None, fail(f'movie attachment {name!r}: {oversize}'), 0
-        return 'movie', None, 0
+            return None, fail(f'movie attachment {name!r}: {oversize}'), 0, 0
+        return 'movie', None, 0, 0
     if suffix in attach_exts:
         if len(data) > ATTACH_MAX_EACH:
-            return None, fail(f'attachment {name!r} exceeds 128 KB'), 0
+            return None, fail(f'attachment {name!r} exceeds 128 KB'), 0, 0
         try:
             data.decode('utf-8')
         except UnicodeDecodeError:
-            return None, fail(f'attachment {name!r} is not valid UTF-8 text'), 0
-        return 'text', None, 0
+            return None, fail(f'attachment {name!r} is not valid UTF-8 text'), 0, 0
+        return 'text', None, len(data), 0
     if suffix in allowed_save_exts() or suffix in allowed_save_archive_exts():
-        problem, weight = save_attachment_refusal(name, data, suffix)
+        problem, text_weight, save_weight = save_attachment_refusal(name, data, suffix)
         if problem:
-            return None, fail(problem), 0
-        return 'save', None, weight
+            return None, fail(problem), 0, 0
+        return 'save', None, text_weight, save_weight
     return None, fail(f'attachment {name!r}: only text/config files, save files '
-                      f'or movie formats are allowed'), 0
+                      f'or movie formats are allowed'), 0, 0
 
 def read_attachments(existing=None, run_dir=None):
     """Validate the request's uploaded 'attachments': text configs (UTF-8,
-    size-capped), save files and zips of them, or additional movie files.
-    `existing` counts a run's current attachments against the caps (their
-    files are under `run_dir`). Returns ([(name, bytes)], error)."""
+    size-capped), save files, .zip archives of text and/or save files, or
+    additional movie files. `existing` counts a run's current attachments
+    against the caps (their files are under `run_dir`). Returns
+    ([(name, bytes)], error)."""
     existing = existing or []
     attachments = []
     total = 0
-    saves = sum(save_weight_on_disk(run_dir / a['file']) for a in existing) if run_dir else 0
+    saves = 0
+    if run_dir:
+        for a in existing:
+            tw, sw = attachment_weights_on_disk(run_dir / a['file'])
+            total += tw
+            saves += sw
     # what this service can read, narrowed to what the archive will hold:
     # taking a file the archive refuses archives it and then breaks the
     # archive, so the door is the place to say no
@@ -666,15 +673,14 @@ def read_attachments(existing=None, run_dir=None):
                               f'a shorter name and attach it again')
         suffix = pathlib.Path(name).suffix.lower()
         data = upload.read()
-        kind, error, weight = _attachment_content(name, data, suffix, movie_exts, attach_exts)
+        kind, error, text_weight, save_weight = _attachment_content(
+            name, data, suffix, movie_exts, attach_exts)
         if error:
             return None, error
         if kind == 'movie':
             movie_atts += 1
-        elif kind == 'save':
-            saves += weight
-        else:
-            total += len(data)
+        total += text_weight
+        saves += save_weight
         attachments.append((name, data))
     if len(attachments) + len(existing) > ATTACH_MAX_COUNT:
         return None, fail('too many attachments (max 8)')

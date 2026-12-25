@@ -203,8 +203,9 @@ SAVE_MAX_EACH = 32 * 1024 * 1024
 # over 50 MB; no single file reaches either and 64 MiB a run allows two cards.
 SAVE_MAX_TOTAL = 64 * 1024 * 1024
 
-# Files inside one .zip of saves.
-SAVE_ZIP_MAX_ENTRIES = 16
+# Files inside one .zip attachment: enough for a multi-file Lua/script bundle
+# or save files, never a bomb of thousands.
+SAVE_ZIP_MAX_ENTRIES = 64
 
 # A run has one verification encode: its thumbnail is the run's, and it is the
 # one a verifier judges. It may carry alternates beside it (another angle, a
@@ -315,90 +316,137 @@ def movie_refusal(data):
     return movie_oversize(len(data), len(zlib.compress(data, 6)))
 
 
-def save_zip_check(data, save_exts):
-    """Check a .zip of save files without unpacking it to disk.
+def save_zip_check(data, save_exts, text_exts=()):
+    """Check a .zip attachment holding allowlisted text and/or save files
+    without unpacking it to disk.
 
-    Returns (problem, unpacked_bytes): `problem` is why the zip is refused
-    (None when it may be archived), `unpacked_bytes` what its files add up
-    to. The listing is read first (entry count, names, types, declared
-    sizes), then every file is streamed through memory to count what really
-    comes out, because a header can lie about its size (a zip bomb).
+    Returns (problem, text_bytes, save_bytes): `problem` is why the zip is
+    refused (None when it may be archived), `text_bytes` what its text files
+    add up to unpacked, and `save_bytes` what its save files add up to
+    unpacked. The listing is read first (entry count, names, types, declared
+    sizes), then every file is streamed through memory to verify UTF-8 text
+    and count what really comes out, because a header can lie about its size
+    (a zip bomb).
     """
     import io
     import zipfile
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except (zipfile.BadZipFile, ValueError, NotImplementedError):
-        return 'is not a readable zip', 0
+        return 'is not a readable zip', 0, 0
     with zf:
         everything = zf.infolist()
         files = [i for i in everything if not i.is_dir()]
         if len(everything) > SAVE_ZIP_MAX_ENTRIES * 4 or len(files) > SAVE_ZIP_MAX_ENTRIES:
-            return f'holds more than {SAVE_ZIP_MAX_ENTRIES} files', 0
+            return f'holds more than {SAVE_ZIP_MAX_ENTRIES} files', 0, 0
         if not files:
-            return 'holds no files', 0
-        declared = 0
+            return 'holds no files', 0, 0
+        declared_text = 0
+        declared_saves = 0
+        has_saves = False
         for i in files:
             name = i.filename
             parts = re.split(r'[/\\]', name)
             if (name.startswith(('/', '\\')) or ':' in name or '\x00' in name
                     or any(p in ('', '.', '..') for p in parts)):
-                return f'has the unsafe name {name[:40]!r}', 0
-            if pathlib.PurePosixPath(parts[-1]).suffix.lower() not in save_exts:
-                return f'holds {name[:40]!r}, which is not a save file type', 0
+                return f'has the unsafe name {name[:40]!r}', 0, 0
             if i.flag_bits & 0x1:
-                return f'holds {name[:40]!r}, which is encrypted', 0
-            if i.file_size > SAVE_MAX_EACH:
-                return f'holds {name[:40]!r}, over {SAVE_MAX_EACH >> 20} MiB', 0
-            declared += i.file_size
-            if declared > SAVE_MAX_TOTAL:
-                return f'holds more than {SAVE_MAX_TOTAL >> 20} MiB unpacked', 0
-        real = 0
+                return f'holds {name[:40]!r}, which is encrypted', 0, 0
+            ext = pathlib.PurePosixPath(parts[-1]).suffix.lower()
+            if ext in text_exts:
+                if i.file_size > ATTACH_MAX_EACH:
+                    return f'holds {name[:40]!r}, over {ATTACH_MAX_EACH >> 10} KB', 0, 0
+                declared_text += i.file_size
+                if declared_text > ATTACH_MAX_TOTAL:
+                    return f'holds more than {ATTACH_MAX_TOTAL >> 10} KB of text unpacked', 0, 0
+            elif ext in save_exts:
+                has_saves = True
+                if i.file_size > SAVE_MAX_EACH:
+                    return f'holds {name[:40]!r}, over {SAVE_MAX_EACH >> 20} MiB', 0, 0
+                declared_saves += i.file_size
+                if declared_saves > SAVE_MAX_TOTAL:
+                    return f'holds more than {SAVE_MAX_TOTAL >> 20} MiB unpacked', 0, 0
+            else:
+                return f'holds {name[:40]!r}, which is not an allowed text or save file type', 0, 0
+        if not has_saves and len(data) > max(ATTACH_MAX_TOTAL * 2, 1024 * 1024):
+            return 'exceeds 1 MiB for a zip with no save files', 0, 0
+        real_text = 0
+        real_saves = 0
         try:
             for i in files:
+                parts = re.split(r'[/\\]', i.filename)
+                ext = pathlib.PurePosixPath(parts[-1]).suffix.lower()
                 seen = 0
-                with zf.open(i) as f:
-                    while True:
-                        chunk = f.read(1 << 20)
-                        if not chunk:
-                            break
-                        seen += len(chunk)
-                        real += len(chunk)
-                        if seen > SAVE_MAX_EACH or real > SAVE_MAX_TOTAL:
-                            return 'holds more than it says: a zip bomb', 0
+                if ext in text_exts:
+                    buf = bytearray()
+                    with zf.open(i) as f:
+                        while True:
+                            chunk = f.read(65536)
+                            if not chunk:
+                                break
+                            seen += len(chunk)
+                            real_text += len(chunk)
+                            if seen > ATTACH_MAX_EACH or real_text > ATTACH_MAX_TOTAL:
+                                return 'holds more than it says: a zip bomb', 0, 0
+                            buf.extend(chunk)
+                    try:
+                        buf.decode('utf-8')
+                    except UnicodeDecodeError:
+                        return f'holds {i.filename[:40]!r}, which is not valid UTF-8 text', 0, 0
+                else:
+                    with zf.open(i) as f:
+                        while True:
+                            chunk = f.read(1 << 20)
+                            if not chunk:
+                                break
+                            seen += len(chunk)
+                            real_saves += len(chunk)
+                            if seen > SAVE_MAX_EACH or real_saves > SAVE_MAX_TOTAL:
+                                return 'holds more than it says: a zip bomb', 0, 0
         except (zipfile.BadZipFile, ValueError, NotImplementedError, EOFError, OSError):
-            return 'is damaged or uses a method this service does not read', 0
-    return None, real
+            return 'is damaged or uses a method this service does not read', 0, 0
+    return None, real_text, real_saves
 
 
 def save_attachment_refusal(name, data, suffix):
-    """For an upload whose type is a save file or a zip of them: why it is
-    refused, or None. Returns (problem, weight): `weight` counts toward the
-    run's SAVE_MAX_TOTAL (a zip by what is inside it)."""
+    """For an upload whose type is a save file or a .zip attachment: why it is
+    refused, or None. Returns (problem, text_weight, save_weight) counted
+    toward the run's ATTACH_MAX_TOTAL and SAVE_MAX_TOTAL respectively."""
     if len(data) > SAVE_MAX_EACH:
         return (f'save file {name!r} is {len(data) / (1 << 20):.1f} MiB, past the '
-                f'{SAVE_MAX_EACH >> 20} MiB one file may be'), 0
+                f'{SAVE_MAX_EACH >> 20} MiB one file may be'), 0, 0
     if suffix in allowed_save_archive_exts():
-        problem, unpacked = save_zip_check(data, allowed_save_exts())
+        problem, text_bytes, save_bytes = save_zip_check(
+            data, allowed_save_exts(), allowed_attach_exts())
         if problem:
-            return (f'zip {name!r} {problem}; a zip may hold save files only '
-                    f'({", ".join(sorted(allowed_save_exts()))})'), 0
-        return None, unpacked
-    return None, len(data)
+            return (f'zip {name!r} {problem}; a zip may hold allowlisted text '
+                    f'files (such as .lua, .py, .txt) and/or save files '
+                    f'({", ".join(sorted(allowed_save_exts()))})'), 0, 0
+        return None, text_bytes, save_bytes
+    return None, 0, len(data)
+
+
+def attachment_weights_on_disk(path):
+    """What an existing attachment counts toward (ATTACH_MAX_TOTAL, SAVE_MAX_TOTAL)."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix in allowed_attach_exts():
+            return path.stat().st_size, 0
+        if suffix in allowed_save_exts():
+            return 0, path.stat().st_size
+        if suffix in allowed_save_archive_exts():
+            _, text_bytes, save_bytes = save_zip_check(
+                path.read_bytes(), allowed_save_exts(), allowed_attach_exts())
+            return text_bytes, save_bytes
+    except OSError:
+        pass
+    return 0, 0
 
 
 def save_weight_on_disk(path):
     """What an existing save attachment counts toward SAVE_MAX_TOTAL (0 when
     it is not one, or cannot be read)."""
-    suffix = path.suffix.lower()
-    try:
-        if suffix in allowed_save_exts():
-            return path.stat().st_size
-        if suffix in allowed_save_archive_exts():
-            return save_zip_check(path.read_bytes(), allowed_save_exts())[1]
-    except OSError:
-        pass
-    return 0
+    return attachment_weights_on_disk(path)[1]
 
 
 THUMB_MAX = 256 * 1024

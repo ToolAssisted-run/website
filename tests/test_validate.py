@@ -295,7 +295,32 @@ def m_save_zip_one_big_file(root):
     _att(root, 'bomb.zip', zip_of({'huge.raw': b'\0' * (200 * MIB)}))
 
 def m_save_zip_many_entries(root):
-    _att(root, 'many.zip', zip_of({f's{i}.sav': b'x' for i in range(17)}))
+    _att(root, 'many.zip', zip_of({f's{i}.sav': b'x' for i in range(65)}))
+
+def m_zip_text_not_utf8(root):
+    _att(root, 'scripts.zip', zip_of({'bad.lua': b'\xff\xfe\x00not utf8'}))
+
+def m_zip_text_too_big(root):
+    _att(root, 'scripts.zip', zip_of({'big.lua': b'a' * (128 * 1024 + 1)}))
+
+def m_zip_text_total_exceeded(root):
+    _att(root, 'scripts.zip', zip_of({f's{i}.lua': b'a' * (110 * 1024) for i in range(5)}))
+
+def m_zip_text_combined_total(root):
+    p = rdir(root, 'M900204') / 'attachments'
+    extra = []
+    for i in range(4):
+        (p / f't{i}.txt').write_text('x' * (100 * 1024))
+        extra.append({'file': f'attachments/t{i}.txt', 'role': 'x'})
+    edit(root, 'M900204', lambda d: d.update(attachments=d['attachments'] + extra))
+    _att(root, 'more.zip', zip_of({'s.lua': b'a' * (120 * 1024)}))
+
+def m_zip_text_is_rom(root):
+    _att(root, 'sneaky.zip', zip_of({'rom.lua': b'romlike bytes'}))
+
+def m_zip_text_only_padded(root):
+    # prepended bytes keep the central directory valid while bloating a text-only zip
+    _att(root, 'padded.zip', b'\0' * (1024 * 1024 + 100) + zip_of({'ok.lua': b'print(1)\n'}))
 
 def m_save_zip_traversal(root):
     _att(root, 'trav.zip', zip_of({'../../evil.sav': b'x'}))
@@ -598,15 +623,21 @@ CASES = [
     ('attachments total cap', m_attachments_total, 'text attachments exceed'),
     ('a save file has its own size cap', m_save_too_big, 'save file'),
     ('save files have a total cap per run', m_saves_total, 'save files exceed'),
-    ('a zip of saves may not hold other files', m_save_zip_with_exe, 'not a save file type'),
-    ('a zip of saves unpacking past the total is refused', m_save_zip_bomb, 'more than 64 MiB unpacked'),
-    ('a zip of saves holding one huge file is refused', m_save_zip_one_big_file, 'over 32 MiB'),
-    ('a zip of saves has an entry cap', m_save_zip_many_entries, 'more than 16 files'),
-    ('a zip of saves may not climb out of its folder', m_save_zip_traversal, 'unsafe name'),
-    ('a zip of saves may not hold an absolute name', m_save_zip_absolute, 'unsafe name'),
+    ('a zip attachment may not hold unallowlisted files', m_save_zip_with_exe, 'not an allowed text or save file type'),
+    ('a zip attachment unpacking saves past the total is refused', m_save_zip_bomb, 'more than 64 MiB unpacked'),
+    ('a zip attachment holding one huge save is refused', m_save_zip_one_big_file, 'over 32 MiB'),
+    ('a zip attachment has an entry cap', m_save_zip_many_entries, 'more than 64 files'),
+    ('a zip attachment may not climb out of its folder', m_save_zip_traversal, 'unsafe name'),
+    ('a zip attachment may not hold an absolute name', m_save_zip_absolute, 'unsafe name'),
     ('a .zip must be a zip', m_save_zip_not_a_zip, 'not a readable zip'),
-    ('a zip of saves may not hold another zip', m_save_zip_nested_zip, 'not a save file type'),
-    ('a zip of saves may not be empty', m_save_zip_empty, 'holds no files'),
+    ('a zip attachment may not hold another zip', m_save_zip_nested_zip, 'not an allowed text or save file type'),
+    ('a zip attachment may not be empty', m_save_zip_empty, 'holds no files'),
+    ('a zip text entry must be valid UTF-8', m_zip_text_not_utf8, 'not valid UTF-8'),
+    ('a zip text entry has a per-file size cap', m_zip_text_too_big, 'over 128 KB'),
+    ('a zip text total is capped at 512 KB', m_zip_text_total_exceeded, '512 KB'),
+    ('zip text counts toward the run text total', m_zip_text_combined_total, 'text attachments exceed'),
+    ('a zip text entry may not match the ROM hash', m_zip_text_is_rom, 'matches the declared ROM hash'),
+    ('a text-only zip cannot be padded past 1 MiB', m_zip_text_only_padded, 'exceeds 1 MiB'),
     ('.7z is not accepted', m_save_7z_refused, 'extension not allowed'),
     ('.bin is not a save file type', m_save_bin_refused, 'extension not allowed'),
     ('no self-reproduction', m_self_reproduction, 'reproduction by'),
@@ -743,6 +774,27 @@ def main():
         _att(work, 'both.zip', zip_of({'Bujingai.ps2': b'\0' * 8650752}))
         code, out = run_validate(work)
         ck('a zip holding a PS2 card is accepted', code == 0, out.strip()[-300:])
+        shutil.rmtree(work)
+
+        work = td / 'ziplua-ok'
+        shutil.copytree(base, work)
+        _att(work, 'scripts.zip', zip_of({
+            'ss_combined.lua': b'-- main script\nrequire("lib/helper")\n',
+            'lib/helper.lua': b'return { ok = true }\n',
+            'README.txt': b'Run ss_combined.lua\n',
+        }))
+        code, out = run_validate(work)
+        ck('a zip holding .lua scripts and a README is accepted', code == 0, out.strip()[-300:])
+        shutil.rmtree(work)
+
+        work = td / 'zipmix-ok'
+        shutil.copytree(base, work)
+        _att(work, 'bundle.zip', zip_of({
+            **{f's{i}.lua': b'-- ok\n' for i in range(63)},
+            'start.sav': b'\x00' * 1024,
+        }))
+        code, out = run_validate(work)
+        ck('a zip holding 64 mixed text and save files is accepted', code == 0, out.strip()[-300:])
         shutil.rmtree(work)
 
         # an act recorded under a name later renamed away is still a member's
