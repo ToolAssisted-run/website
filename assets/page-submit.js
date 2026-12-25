@@ -16,24 +16,33 @@ import {
   noteHtml,
   runPageUrl,
   post,
+  postProgress,
   setLastBtn,
   armMultiPick,
   searchArchive,
+  onArchiveBroadcast,
 } from './app.js';
 import { initNotesFormatting } from './notes-formatting.js';
 
 var authorNamesPromise = null;
-// the registered member names, fetched once and shared
+// the registered member names: use the inline #authordata blob shipped in
+// submit.html when present, falling back to assets/authornames.json otherwise
 function authorNames() {
-  authorNamesPromise =
-    authorNamesPromise ||
-    fetch(rel + 'assets/authornames.json' + versionQuery)
-      .then(function (r) {
-        return r.json();
-      })
-      .catch(function () {
-        return [];
-      });
+  if (!authorNamesPromise) {
+    const inline = document.getElementById('authordata');
+    if (inline?.textContent?.trim()) {
+      try {
+        const parsed = JSON.parse(inline.textContent);
+        if (Array.isArray(parsed)) {
+          authorNamesPromise = Promise.resolve(parsed);
+          return authorNamesPromise;
+        }
+      } catch (_e) {}
+    }
+    authorNamesPromise = fetch(`${rel}assets/authornames.json${versionQuery}`)
+      .then((r) => r.json())
+      .catch(() => []);
+  }
   return authorNamesPromise;
 }
 // the author chips picker: type to find a member, add the unknown as new
@@ -850,6 +859,8 @@ if (submitForm) {
             setMovieMark('bad', movieInfo.error);
           } else {
             movieInfo = j;
+            movieInfo._file = file;
+            movieInfo._at = Date.now();
             autoFrom = j.parsed && j.format === 'chimeraproject' ? j : null;
             // an unreadable or unknown file is a warning, never a stop: the
             // archive keeps the file as it is and the author states the values
@@ -1562,25 +1573,28 @@ if (submitForm) {
         }
       }
 
-      var elData = document.getElementById('s-emulatordata');
-      if (elData && elData.textContent.trim()) {
+      const elData = document.getElementById('s-emulatordata');
+      let loadedInline = false;
+      if (elData?.textContent.trim()) {
         try {
-          ingest(JSON.parse(elData.textContent));
-        } catch (e) {}
+          const parsedEmu = JSON.parse(elData.textContent);
+          if (parsedEmu && (parsedEmu.emulators || parsedEmu.presets)) {
+            ingest(parsedEmu);
+            loadedInline = true;
+          }
+        } catch (_e) {}
       }
-      if (typeof fetch === 'function') {
-        var vq = typeof versionQuery !== 'undefined' ? versionQuery : '';
-        fetch(rel + 'assets/emulators.json' + vq)
-          .then(function (res) {
-            return res.ok ? res.json() : null;
-          })
-          .then(function (data) {
+      if (!loadedInline && typeof fetch === 'function') {
+        const vq = typeof versionQuery !== 'undefined' ? versionQuery : '';
+        fetch(`${rel}assets/emulators.json${vq}`)
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
             if (data) {
               ingest(data);
               updateEmulatorAssistant();
             }
           })
-          .catch(function () {});
+          .catch(() => {});
       }
     }
     loadAuthoritativeEmulators();
@@ -2804,6 +2818,20 @@ if (submitForm) {
           // panel 1: the game is fixed; category and subcategory only for experts
           var expertish = editMay.expert;
           gameTitles[j.game.key] = gameTitles[j.game.key] || j.game.title;
+          if (j.categories && Array.isArray(j.categories.dimensions)) {
+            const seededGoals = [];
+            for (const dim of j.categories.dimensions) {
+              for (const o of dim.options || []) {
+                seededGoals.push({
+                  key: o.key,
+                  label: o.label,
+                  metrics: o.metrics || null,
+                  subcategories: o.subcategories || [],
+                });
+              }
+            }
+            goalCache[j.game.key] = seededGoals;
+          }
           pendingDraft = {
             game: j.game.key,
             goal: run.category.goal,
@@ -3202,6 +3230,17 @@ if (submitForm) {
         paintPanels();
         return;
       }
+      if (
+        editRecord?.run &&
+        (editRecord.run.encodes || []).slice(1).some((e) => e && e.url === url)
+      ) {
+        row.dataset.checking = '';
+        row.dataset.checked = url;
+        row.dataset.good = '1';
+        altSay(row, '✓ archived encode', 'enc-good');
+        paintPanels();
+        return;
+      }
       row.dataset.checking = '1';
       altSay(row, 'checking…', '');
       paintPanels();
@@ -3506,6 +3545,21 @@ if (submitForm) {
     function systemOf(key) {
       return String(key).split('/')[0];
     }
+    onArchiveBroadcast((ev) => {
+      if (!ev?.type) return;
+      if (ev.type === 'game-created' && ev.game && !gameTitles[ev.game]) {
+        const sys = systemOf(ev.game);
+        const sysLabel = systemNames[sys] || sys.toUpperCase();
+        gameTitles[ev.game] = `${sysLabel} · ${ev.title || ev.game}`;
+        gameKeys.push(ev.game);
+      } else if (
+        (ev.type === 'category-created' || ev.type === 'game-updated') &&
+        ev.game
+      ) {
+        delete goalCache[ev.game];
+        if (gameSelect.value === ev.game) loadGoals();
+      }
+    });
     function pickGame(key) {
       gameSelect.value = key;
       gameSearch.value = gameTitles[key];
@@ -3705,6 +3759,15 @@ if (submitForm) {
       encodeThumb.hidden = true;
       encodeSeconds = null;
       paintTimeImport();
+      const archivedUrl = ((editRecord?.run?.encodes || [])[0] || {}).url;
+      if (archivedUrl && url === archivedUrl) {
+        submitBtn.disabled = false;
+        encodeCheck.hidden = false;
+        encodeStatus.textContent = '✓ archived verification encode';
+        encodeStatus.className = 'enc-good';
+        paintPanels();
+        return;
+      }
       if (!knownHost(url)) {
         encodeThumb.removeAttribute('src');
         encodeCheck.hidden = url === '';
@@ -3924,47 +3987,86 @@ if (submitForm) {
             fd.append(h.name, h.value);
           });
         if (timeStatedNeeded()) fd.append('time', byIdS('s-time').value);
-        if (pickedMovie && (editMay.author || editMay.expert))
-          fd.append('movie', pickedMovie);
+        // Never upload large movie or attachment blobs during dry_run:
+        // voiding rules for a movie replacement are deterministic from
+        // the run's live reproductions, and attachments void nothing.
+        if (!dry) {
+          if (pickedMovie && (editMay.author || editMay.expert))
+            fd.append('movie', pickedMovie);
+          if (editMay.author) {
+            replacedAttachments.forEach(function (file) {
+              fd.append('attachments', file);
+            });
+            stagedAttachments.forEach(function (file) {
+              fd.append('attachments', file);
+            });
+          }
+        }
         if (editMay.author) {
           deletedAttachments.forEach(function (name) {
             fd.append('attachments_delete', name);
-          });
-          replacedAttachments.forEach(function (file) {
-            fd.append('attachments', file);
-          });
-          stagedAttachments.forEach(function (file) {
-            fd.append('attachments', file);
           });
         }
         var why = submitForm.querySelector('[name=reason]').value.trim();
         if (why) fd.append('reason', why);
         return fd;
       }
-      var pickedMovie = movieInput.files && movieInput.files[0];
+      const pickedMovie = movieInput.files?.[0];
+      const hasMovieUpload = Boolean(
+        pickedMovie && (editMay.author || editMay.expert)
+      );
+      const hasAttUpload = Boolean(
+        editMay.author &&
+          (replacedAttachments.size > 0 || stagedAttachments.length > 0)
+      );
+      const hasFileChanges = hasMovieUpload || hasAttUpload;
       // Authors and covering experts submit movie additions or replacements through
       // the ordinary revision.
-      var newGoal = expertish
-        ? goalSelect.value + (subWrap.hidden ? '' : '/' + subSelect.value)
+      const newGoal = expertish
+        ? goalSelect.value + (subWrap.hidden ? '' : `/${subSelect.value}`)
         : null;
-      var oldGoal =
-        run.category.goal + (run.category.sub ? '/' + run.category.sub : '');
+      const oldGoal =
+        run.category.goal + (run.category.sub ? `/${run.category.sub}` : '');
       // another GAME is a relocation, not a field edit: the run folder moves
       // and its category is chosen from the new game's own. It carries the
       // category change with it, so it voids what a category change voids.
-      var moveGame =
+      const moveGame =
         editMay.expert && gameSelect.value && gameSelect.value !== run.game
           ? gameSelect.value
           : null;
-      var moveGoal =
+      const moveGoal =
         !moveGame && newGoal && newGoal !== oldGoal ? newGoal : null;
-      var liveVerifications = (run.verifications || []).filter(function (v) {
-        return !v.invalidated;
-      }).length;
-      var mayRevise = editMay.author || editMay.expert;
-      var dry = mayRevise
+      const liveVerifications = (run.verifications || []).filter(
+        (v) => !v.invalidated
+      ).length;
+      const liveReproductions = (run.reproductions || []).filter(
+        (r) => !r.invalidated
+      ).length;
+      const mayRevise = editMay.author || editMay.expert;
+      function sendRevision() {
+        const fd = revision(false);
+        if (hasFileChanges) {
+          return postProgress('/api/edit', fd, submitBtn, (pct) => {
+            note(
+              msg,
+              pct < 100 ? `Uploading files (${pct}%)…` : 'Saving your changes…',
+              true
+            );
+          });
+        }
+        return post('/api/edit', fd, submitBtn);
+      }
+      // Skip the dry_run roundtrip completely when nothing can be voided
+      // and no separate game/category move accompanies the revision.
+      const needDryRun =
+        mayRevise &&
+        (liveVerifications > 0 ||
+          liveReproductions > 0 ||
+          Boolean(moveGame) ||
+          Boolean(moveGoal));
+      const dry = needDryRun
         ? post('/api/edit', revision(true), submitBtn)
-        : Promise.resolve({ ok: false, j: { error: 'nothing to change' } });
+        : Promise.resolve({ ok: true, j: { ok: true, would_void: [] } });
       dry.then(function (res) {
         var wv = res.ok && res.j.ok ? res.j.would_void || [] : [];
         var nothing = !res.ok && /nothing to change/.test(res.j.error || '');
@@ -3976,6 +4078,12 @@ if (submitForm) {
         }
         if ((moveGame || moveGoal) && liveVerifications)
           wv = wv.concat(['verifications']);
+        if (
+          hasMovieUpload &&
+          liveReproductions &&
+          wv.indexOf('reproductions') < 0
+        )
+          wv = wv.concat(['reproductions']);
         var text = '';
         if (wv.indexOf('verifications') >= 0)
           text =
@@ -3990,10 +4098,7 @@ if (submitForm) {
         }
         submitting = true;
         var steps = [];
-        if (!nothing)
-          steps.push(function () {
-            return post('/api/edit', revision(false), submitBtn);
-          });
+        if (mayRevise && (!nothing || hasFileChanges)) steps.push(sendRevision);
         if (moveGame)
           steps.push(function () {
             var fd = new FormData();
@@ -4106,12 +4211,51 @@ if (submitForm) {
         submitBtn.textContent = 'Archiving…';
       }
       note(msg, 'Archiving your run…', true);
-      var fd = new FormData(submitForm);
-      fd.delete('attachments');
-      stagedAttachments.forEach(function (f) {
-        fd.append('attachments', f);
-      });
-      post('/api/submit', fd, submitBtn).then(function (res) {
+      const pickedMovie = movieInput.files?.[0];
+      const canReuseToken = Boolean(
+        pickedMovie &&
+          movieInfo?.inspect_token &&
+          movieInfo._file === pickedMovie &&
+          Date.now() - (movieInfo._at || 0) < 240000
+      );
+      function buildSubmitFd(useToken) {
+        const fd = new FormData(submitForm);
+        fd.delete('attachments');
+        for (const f of stagedAttachments) fd.append('attachments', f);
+        if (useToken && movieInfo?.inspect_token) {
+          fd.delete('movie');
+          fd.append('inspect_token', movieInfo.inspect_token);
+        }
+        return fd;
+      }
+      function sendSubmit(useToken) {
+        const fd = buildSubmitFd(useToken);
+        const hasLargeUpload =
+          (!useToken && pickedMovie && pickedMovie.size > 262144) ||
+          stagedAttachments.some((f) => f && f.size > 262144);
+        const req = hasLargeUpload
+          ? postProgress('/api/submit', fd, submitBtn, (pct) => {
+              note(
+                msg,
+                pct < 100
+                  ? `Uploading files (${pct}%)…`
+                  : 'Archiving your run…',
+                true
+              );
+            })
+          : post('/api/submit', fd, submitBtn);
+        return req.then((res) => {
+          if (
+            useToken &&
+            (!res.ok || !res.j?.ok) &&
+            /expired|inspect/i.test(res.j?.error || '')
+          ) {
+            return sendSubmit(false);
+          }
+          return res;
+        });
+      }
+      sendSubmit(canReuseToken).then((res) => {
         submitting = false;
         if (submitBtn) submitBtn.textContent = 'Submit';
         if (res.ok && res.j.ok) {

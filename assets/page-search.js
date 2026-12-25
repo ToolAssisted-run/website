@@ -3,35 +3,15 @@ import {
   escapeHtml,
   formatDate,
   rel,
-  versionQuery,
+  loadSearchIndex,
   createPaginator,
   GRID_PAGE_SIZES,
   TABLE_PAGE_SIZES,
   scoreString,
 } from './app.js';
 
-var searchIndex = null;
-var fetchPromise = null;
-
 function loadIndex() {
-  if (searchIndex) return Promise.resolve(searchIndex);
-  if (!fetchPromise) {
-    var url = (rel || '') + 'assets/search-index.json' + (versionQuery || '');
-    fetchPromise = fetch(url)
-      .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      })
-      .then(function (data) {
-        searchIndex = data;
-        return data;
-      })
-      .catch(function (err) {
-        fetchPromise = null;
-        throw err;
-      });
-  }
-  return fetchPromise;
+  return loadSearchIndex();
 }
 
 function querySearchIndex(data, rawQuery) {
@@ -637,7 +617,15 @@ function initSearchPage() {
   }
 
   if (input) {
-    input.addEventListener('input', executeSearch);
+    var searchTimer = null;
+    input.addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      if (!input.value.trim()) {
+        executeSearch();
+        return;
+      }
+      searchTimer = setTimeout(executeSearch, 120);
+    });
   }
 
   // Pre-load on focus

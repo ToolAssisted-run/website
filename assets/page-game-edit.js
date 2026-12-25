@@ -12,8 +12,10 @@ import {
   post,
   initMetricsEd,
   setLastBtn,
+  setMark,
   escapeHtml,
   waitBuilt,
+  broadcastArchive,
 } from './app.js';
 
 // ---- the game editor (covering experts): one local draft, one Save ----
@@ -1197,9 +1199,7 @@ if (gameEditEl) {
           kind: 'edit',
           from: formatVal(base.title),
           to: formatVal(title),
-          run: function () {
-            return edit('game', gameEditData.game, 'title', title);
-          },
+          batch: { op: 'game_field', field: 'title', value: title },
           done: function () {
             base.title = title;
           },
@@ -1215,9 +1215,7 @@ if (gameEditEl) {
               kind: 'edit',
               from: formatVal(base.props[f]),
               to: formatVal(pv[f]),
-              run: function () {
-                return edit('game', gameEditData.game, f, pv[f]);
-              },
+              batch: { op: 'game_field', field: f, value: pv[f] },
               done: function () {
                 base.props[f] = pv[f];
               },
@@ -1232,17 +1230,8 @@ if (gameEditEl) {
           field: 'thumbnail',
           kind: 'add',
           to: 'new image',
-          run: function () {
-            return prepareThumbnail()
-              .then(function (blob) {
-                var fd = form('game', gameEditData.game, 'thumbnail', '');
-                fd.append('thumbnail', blob, 'thumbnail.jpg');
-                return post('/api/expert/edit', fd, saveBtn);
-              })
-              .catch(function (err) {
-                return { ok: false, j: { error: err.message } };
-              });
-          },
+          needsThumb: true,
+          batch: { op: 'game_thumbnail' },
           done: function () {
             thumb.value = '';
             closeCrop();
@@ -1260,9 +1249,7 @@ if (gameEditEl) {
           kind: 'edit',
           from: base.selector || 'buttons',
           to: selv,
-          run: function () {
-            return edit('category', gameEditData.game + ':*', 'selector', selv);
-          },
+          batch: { op: 'category_selector', value: selv },
           done: function () {
             base.selector = selv;
           },
@@ -1277,20 +1264,18 @@ if (gameEditEl) {
           return c.isNew && !c.deleted;
         })
         .forEach(function (c) {
+          const metricsVal = c.metricsEd ? c.metricsEd.value() : '[]';
           ops.push({
             what: 'add ' + c.label,
             target: c.label || '(new category)',
             field: 'category',
             kind: 'add',
             to: 'added',
-            run: function () {
-              var fd = new FormData();
-              fd.append('game', gameEditData.game);
-              fd.append('label', c.label);
-              fd.append('rule', c.rule);
-              fd.append('metrics', c.metricsEd ? c.metricsEd.value() : '[]');
-              fd.append('reason', whyIn.value.trim());
-              return post('/api/category/add', fd, saveBtn);
+            batch: {
+              op: 'category_add',
+              label: c.label,
+              rule: c.rule,
+              metrics: metricsVal,
             },
             done: function (res) {
               c.key =
@@ -1312,12 +1297,19 @@ if (gameEditEl) {
             },
           });
         });
+      function effectiveCatKey(c) {
+        if (c.isNew) return c.key || slugify(c.label);
+        if (c.newKey && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(c.newKey))
+          return c.newKey;
+        return c.key;
+      }
       draft.cats
         .filter(function (c) {
           return !c.deleted;
         })
         .forEach(function (c) {
-          var b = baseByKey[c.key];
+          const b = baseByKey[c.key];
+          const parentKeyBeforeRename = c.key || slugify(c.label);
           if (b) {
             if (c.label !== b.label)
               ops.push({
@@ -1327,13 +1319,11 @@ if (gameEditEl) {
                 kind: 'edit',
                 from: b.label,
                 to: c.label,
-                run: function () {
-                  return edit(
-                    'category',
-                    gameEditData.game + ':' + c.key,
-                    'label',
-                    c.label
-                  );
+                batch: {
+                  op: 'category_edit',
+                  option: c.key,
+                  field: 'label',
+                  value: c.label,
                 },
                 done: function () {
                   b.label = c.label;
@@ -1347,13 +1337,11 @@ if (gameEditEl) {
                 kind: 'edit',
                 from: formatVal(b.rule, 40),
                 to: formatVal(c.rule, 40),
-                run: function () {
-                  return edit(
-                    'category',
-                    gameEditData.game + ':' + c.key,
-                    'rule',
-                    c.rule
-                  );
+                batch: {
+                  op: 'category_edit',
+                  option: c.key,
+                  field: 'rule',
+                  value: c.rule,
                 },
                 done: function () {
                   b.rule = c.rule;
@@ -1368,13 +1356,11 @@ if (gameEditEl) {
                 kind: 'edit',
                 from: summarizeMetrics(b.metrics),
                 to: summarizeMetrics(mv),
-                run: function () {
-                  return edit(
-                    'category',
-                    gameEditData.game + ':' + c.key,
-                    'metrics',
-                    mv
-                  );
+                batch: {
+                  op: 'category_edit',
+                  option: c.key,
+                  field: 'metrics',
+                  value: mv,
                 },
                 done: function () {
                   b.metrics = mv;
@@ -1390,13 +1376,11 @@ if (gameEditEl) {
                 kind: 'edit',
                 from: b.subSelector || 'buttons',
                 to: ssv,
-                run: function () {
-                  return edit(
-                    'category',
-                    gameEditData.game + ':' + c.key,
-                    'subSelector',
-                    ssv
-                  );
+                batch: {
+                  op: 'category_edit',
+                  option: c.key,
+                  field: 'subSelector',
+                  value: ssv,
                 },
                 done: function () {
                   b.subSelector = ssv;
@@ -1410,20 +1394,19 @@ if (gameEditEl) {
             })
             .forEach(function (x) {
               ops.push({
-                what: c.key + '/' + x.label + ' add',
+                what: parentKeyBeforeRename + '/' + x.label + ' add',
                 target:
-                  (c.label || c.key) + ' / ' + (x.label || '(new subcategory)'),
+                  (c.label || parentKeyBeforeRename) +
+                  ' / ' +
+                  (x.label || '(new subcategory)'),
                 field: 'subcategory',
                 kind: 'add',
                 to: 'added',
-                run: function () {
-                  var fd = new FormData();
-                  fd.append('game', gameEditData.game);
-                  fd.append('parent', c.key);
-                  fd.append('label', x.label);
-                  fd.append('rule', x.rule);
-                  fd.append('reason', whyIn.value.trim());
-                  return post('/api/category/add', fd, saveBtn);
+                batch: {
+                  op: 'subcategory_add',
+                  parent: parentKeyBeforeRename,
+                  label: x.label,
+                  rule: x.rule,
                 },
                 done: function (res) {
                   x.key =
@@ -1467,13 +1450,12 @@ if (gameEditEl) {
                   kind: 'edit',
                   from: bx.label,
                   to: x.label,
-                  run: function () {
-                    return edit(
-                      'category',
-                      gameEditData.game + ':' + c.key + '/' + x.key,
-                      'label',
-                      x.label
-                    );
+                  batch: {
+                    op: 'subcategory_edit',
+                    option: c.key,
+                    sub: x.key,
+                    field: 'label',
+                    value: x.label,
                   },
                   done: function () {
                     bx.label = x.label;
@@ -1487,13 +1469,12 @@ if (gameEditEl) {
                   kind: 'edit',
                   from: formatVal(bx.rule, 40),
                   to: formatVal(x.rule, 40),
-                  run: function () {
-                    return edit(
-                      'category',
-                      gameEditData.game + ':' + c.key + '/' + x.key,
-                      'rule',
-                      x.rule
-                    );
+                  batch: {
+                    op: 'subcategory_edit',
+                    option: c.key,
+                    sub: x.key,
+                    field: 'rule',
+                    value: x.rule,
                   },
                   done: function () {
                     bx.rule = x.rule;
@@ -1511,13 +1492,10 @@ if (gameEditEl) {
                 field: 'subcategory',
                 kind: 'delete',
                 from: 'removed',
-                run: function () {
-                  var fd = new FormData();
-                  fd.append('game', gameEditData.game);
-                  fd.append('option', c.key);
-                  fd.append('sub', x.key);
-                  fd.append('reason', whyIn.value.trim());
-                  return post('/api/category/delete', fd, saveBtn);
+                batch: {
+                  op: 'subcategory_delete',
+                  option: c.key,
+                  sub: x.key,
                 },
                 done: function () {
                   c.subs.splice(c.subs.indexOf(x), 1);
@@ -1543,13 +1521,10 @@ if (gameEditEl) {
               kind: 'edit',
               from: c.key,
               to: c.newKey,
-              run: function () {
-                return edit(
-                  'category',
-                  gameEditData.game + ':' + c.key,
-                  'key',
-                  c.newKey
-                );
+              batch: {
+                op: 'category_key',
+                option: c.key,
+                value: c.newKey,
               },
               done: function () {
                 b.key = c.newKey;
@@ -1569,13 +1544,7 @@ if (gameEditEl) {
             field: 'category',
             kind: 'delete',
             from: 'removed',
-            run: function () {
-              var fd = new FormData();
-              fd.append('game', gameEditData.game);
-              fd.append('option', c.key);
-              fd.append('reason', whyIn.value.trim());
-              return post('/api/category/delete', fd, saveBtn);
-            },
+            batch: { op: 'category_delete', option: c.key },
             done: function () {
               draft.cats.splice(draft.cats.indexOf(c), 1);
               base.cats = base.cats.filter(function (z) {
@@ -1610,22 +1579,13 @@ if (gameEditEl) {
           kind: 'order',
           from: formatVal(haveOrder.join(', '), 45),
           to: formatVal(wantOrder.join(', '), 45),
-          run: function () {
-            var fd = new FormData();
-            fd.append('game', gameEditData.game);
-            fd.append(
-              'order',
-              draft.cats
-                .filter(function (c) {
-                  return !c.deleted;
-                })
-                .map(function (c) {
-                  return c.key;
-                })
-                .join(',')
-            );
-            fd.append('reason', whyIn.value.trim());
-            return post('/api/category/reorder', fd, saveBtn);
+          batch: {
+            op: 'category_reorder',
+            order: draft.cats
+              .filter(function (c) {
+                return !c.deleted;
+              })
+              .map(effectiveCatKey),
           },
           done: function () {
             var k = {};
@@ -1677,23 +1637,16 @@ if (gameEditEl) {
               kind: 'order',
               from: formatVal(have.join(', '), 45),
               to: formatVal(want.join(', '), 45),
-              run: function () {
-                var fd = new FormData();
-                fd.append('game', gameEditData.game);
-                fd.append('option', c.key);
-                fd.append(
-                  'order',
-                  c.subs
-                    .filter(function (x) {
-                      return !x.deleted;
-                    })
-                    .map(function (x) {
-                      return x.key;
-                    })
-                    .join(',')
-                );
-                fd.append('reason', whyIn.value.trim());
-                return post('/api/category/reorder', fd, saveBtn);
+              batch: {
+                op: 'subcategory_reorder',
+                option: effectiveCatKey(c),
+                order: c.subs
+                  .filter(function (x) {
+                    return !x.deleted;
+                  })
+                  .map(function (x) {
+                    return x.key;
+                  }),
               },
               done: function () {
                 var k = {};
@@ -1722,9 +1675,7 @@ if (gameEditEl) {
           kind: 'edit',
           from: gameEditData.game,
           to: moveTo,
-          run: function () {
-            return edit('game', gameEditData.game, 'address', moveTo);
-          },
+          batch: { op: 'game_address', value: moveTo },
           done: function () {
             movedTo = moveTo;
             gameEditData.game = moveTo;
@@ -1745,22 +1696,6 @@ if (gameEditEl) {
       if (!to) byId('ge-move').checked = false;
     }
     var movedTo = '';
-    function form(kind, target, field, value) {
-      var fd = new FormData();
-      fd.append('kind', kind);
-      fd.append('target', target);
-      fd.append('field', field);
-      fd.append('value', value);
-      fd.append('reason', whyIn.value.trim());
-      return fd;
-    }
-    function edit(kind, target, field, value) {
-      return post(
-        '/api/expert/edit',
-        form(kind, target, field, value),
-        saveBtn
-      );
-    }
     var dirty = false;
     function refresh() {
       showMove();
@@ -1820,9 +1755,9 @@ if (gameEditEl) {
       ev.returnValue = '';
     });
 
-    // ---- Save: the sequence, stopped by the first failure ----
-    saveBtn.addEventListener('click', function () {
-      var ops = plan();
+    // ---- Save: all pending changes atomically in one commit and rebuild ----
+    saveBtn.addEventListener('click', () => {
+      const ops = plan();
       if (!ops.length) return;
       if (whyIn.value.trim().length < 8) {
         whyIn.focus();
@@ -1830,68 +1765,63 @@ if (gameEditEl) {
         return;
       }
       msg.hidden = true;
-      var n = 0,
-        lastSerial = null;
-      (function step() {
-        if (!ops.length) {
+      const hasThumb = ops.some((op) => op.needsThumb);
+      const thumbReady = hasThumb ? prepareThumbnail() : Promise.resolve(null);
+      thumbReady
+        .then((blob) => {
+          const fd = new FormData();
+          fd.append('game', gameEditData.game);
+          fd.append('reason', whyIn.value.trim());
+          fd.append('ops', JSON.stringify(ops.map((op) => op.batch)));
+          if (blob) fd.append('thumbnail', blob, 'thumbnail.jpg');
+          return post('/api/game/edit-batch', fd, saveBtn);
+        })
+        .catch((err) => ({
+          ok: false,
+          j: { error: err?.message || 'could not prepare thumbnail' },
+        }))
+        .then((res) => {
           setLastBtn(saveBtn);
+          if (!res.ok || !res.j?.ok) {
+            note(msg, res.j?.error || 'something went wrong', false);
+            renderCards();
+            return;
+          }
+          const results = res.j.results || [];
+          ops.forEach((op, idx) => {
+            op.done({ ok: true, j: results[idx] || {} });
+          });
+          const n = ops.length;
+          const lastSerial = res.j.serial || null;
+          broadcastArchive({
+            type: 'game-updated',
+            game: res.j.game || gameEditData.game,
+          });
           renderCards();
-          if (movedTo) {
-            // this page is the old address now: once the site has the game
-            // where it lives, its editor opens there
+          if (movedTo || res.j.moved_to) {
+            const targetKey = movedTo || res.j.moved_to;
             dirty = false;
-            noteBuilt(
-              msg,
-              'Saved ' +
-                n +
-                ' change' +
-                (n === 1 ? '' : 's') +
-                '. The game now lives at ' +
-                movedTo +
-                '.',
-              lastSerial,
-              'Opening it there…',
-              true
-            );
-            waitBuilt(lastSerial, function (live) {
-              if (live) location.href = '/games/' + movedTo + '/edit/';
+            const savedText = `Saved ${n} change${n === 1 ? '' : 's'}. The game now lives at ${targetKey}.`;
+            setMark(saveBtn, 'spin', `${savedText} Publishing to the site…`);
+            msg.hidden = false;
+            msg.className = 'actmsg good';
+            msg.textContent = `${savedText} Publishing to the site…`;
+            waitBuilt(lastSerial, (live) => {
+              setMark(
+                saveBtn,
+                'ok',
+                `${savedText}${live ? ' Opening it there…' : ' It will open there shortly.'}`
+              );
+              if (live) {
+                location.href = `/games/${targetKey}/edit/`;
+              } else {
+                msg.innerHTML = `${escapeHtml(savedText)} <a href="/games/${escapeHtml(targetKey)}/edit/">Open editor at new address</a>.`;
+              }
             });
             return;
           }
-          noteBuilt(
-            msg,
-            'Saved ' + n + ' change' + (n === 1 ? '' : 's') + '.',
-            lastSerial
-          );
-          return;
-        }
-        var op = ops.shift();
-        op.run().then(function (res) {
-          if (res.ok && res.j.ok) {
-            op.done(res);
-            n++;
-            lastSerial = res.j.serial || lastSerial;
-            step();
-          } else {
-            setLastBtn(saveBtn);
-            note(
-              msg,
-              op.what +
-                ': ' +
-                (res.j.error || 'something went wrong') +
-                (n
-                  ? ' (' +
-                    n +
-                    ' change' +
-                    (n === 1 ? '' : 's') +
-                    ' before it went through)'
-                  : ''),
-              false
-            );
-            renderCards();
-          }
+          noteBuilt(msg, `Saved ${n} change${n === 1 ? '' : 's'}.`, lastSerial);
         });
-      })();
     });
     renderCards();
   });

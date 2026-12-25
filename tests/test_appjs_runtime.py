@@ -1400,6 +1400,72 @@ console.log(JSON.stringify(results));
                pres['emptyFileInputAsked'] == 1 and pres['emptyFileInput']['ok'] is True,
                str(pres['emptyFileInput']))
 
+        # ---- Wave 3: waitBuilt long-poll + fallback, and static run-video-float ----
+        ck('run page renders static .run-video-anchor and .run-video-float around #run-player',
+           'class="run-video-anchor"' in run_html
+           and 'class="run-video-float"' in run_html
+           and 'id="run-player"' in run_html)
+        wb_test = td / 'test-waitbuilt.mjs'
+        wb_test.write_text(r"""
+global.window = {
+  TAR: { api: 'https://forum.example/archivist', rel: '../', v: 'test' },
+  location: { pathname: '/', href: 'https://toolassisted.run/', search: '' },
+  localStorage: { getItem: () => null, setItem(){}, removeItem(){} },
+  sessionStorage: { getItem: () => null, setItem(){}, removeItem(){} },
+  addEventListener(){},
+};
+global.localStorage = window.localStorage;
+global.sessionStorage = window.sessionStorage;
+global.document = {
+  documentElement: { dataset: {}, classList: { add(){}, remove(){} } },
+  head: { appendChild(){} },
+  body: { appendChild(){}, classList: { add(){}, remove(){} } },
+  getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+  addEventListener(){}, createElement: (tag) => ({
+    tagName: tag.toUpperCase(), className: '', textContent: '', children: [],
+    dataset: {}, classList: { add(){}, remove(){}, contains: () => false },
+    setAttribute(){}, getAttribute: () => null, appendChild(){}, addEventListener(){}
+  }),
+  cookie: '',
+};
+global.fetch = () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, loggedIn: false }) });
+
+const { waitBuilt } = await import(""" + json.dumps(module_url(assets_dir, 'app.js')) + r""");
+
+const calls1 = [];
+global.fetch = (url) => {
+  calls1.push(String(url));
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, ready: true, serial: 42 }) });
+};
+const live1 = await new Promise((resolve) => waitBuilt(42, resolve));
+
+const calls2 = [];
+global.fetch = (url) => {
+  calls2.push(String(url));
+  if (String(url).includes('/api/build/wait')) {
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, ready: false, busy: true }) });
+  }
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ serial: 43 }) });
+};
+const live2 = await new Promise((resolve) => waitBuilt(43, resolve));
+console.log(JSON.stringify({ live1, calls1, live2, calls2 }));
+""", encoding='utf-8')
+        wbr = subprocess.run([node, str(wb_test)], capture_output=True, text=True,
+                             encoding='utf-8', errors='replace', timeout=30)
+        ck('waitBuilt test script runs under node', wbr.returncode == 0, wbr.stderr[-300:])
+        if wbr.returncode == 0:
+            wbres = json.loads(wbr.stdout.strip().splitlines()[-1])
+            ck('waitBuilt resolves immediately via /api/build/wait without polling buildstamp.json',
+               wbres['live1'] is True
+               and len(wbres['calls1']) == 1
+               and '/api/build/wait?serial=42' in wbres['calls1'][0],
+               str(wbres))
+            ck('waitBuilt falls back cleanly to buildstamp.json when /api/build/wait reports busy',
+               wbres['live2'] is True
+               and any('/api/build/wait?serial=43' in u for u in wbres['calls2'])
+               and any('assets/buildstamp.json' in u for u in wbres['calls2']),
+               str(wbres))
+
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)
 

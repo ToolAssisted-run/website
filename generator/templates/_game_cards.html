@@ -161,26 +161,33 @@ document.addEventListener('DOMContentLoaded', function(){
   function apply(resetPage){
     if (resetPage) curPage = 1;
     var cards = Array.prototype.slice.call(grid.children);
-    cards.sort(order).forEach(function(c){ grid.appendChild(c); });
+    cards.sort(order);
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < cards.length; i++) frag.appendChild(cards[i]);
+    grid.appendChild(frag);
     document.querySelectorAll('.lsort').forEach(function(b){ b.classList.toggle('on', b.dataset.mode === mode); });
     var hide = document.getElementById('hide-unofficial').checked;
-    var visibleCards = cards.filter(function(c){
-      var isUnofficial = c.dataset.unofficial === '1';
-      return !(hide && isUnofficial);
-    });
+    var total = 0;
+    for (var j = 0; j < cards.length; j++) {
+      if (!(hide && cards[j].dataset.unofficial === '1')) total++;
+    }
 
-    var total = visibleCards.length;
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
     if (curPage > totalPages) curPage = totalPages;
     if (curPage < 1) curPage = 1;
 
     var start = (curPage - 1) * pageSize;
     var end = start + pageSize;
-
-    cards.forEach(function(c){
-      var idx = visibleCards.indexOf(c);
-      c.hidden = idx === -1 || idx < start || idx >= end;
-    });
+    var visIdx = 0;
+    for (var k = 0; k < cards.length; k++) {
+      var c = cards[k];
+      if (hide && c.dataset.unofficial === '1') {
+        c.hidden = true;
+      } else {
+        c.hidden = visIdx < start || visIdx >= end;
+        visIdx++;
+      }
+    }
 
     renderPagination(total);
   }

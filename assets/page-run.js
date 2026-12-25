@@ -13,6 +13,10 @@ import {
   actionBtn,
   post,
   escapeHtml,
+  initBlurhashes,
+  recordRunMutation,
+  readRunMutation,
+  clearRunMutation,
 } from './app.js';
 import { initRunVideoFloat } from './page-run-video-float.js';
 
@@ -48,6 +52,29 @@ if (actDataEl) {
       myName !== null &&
       viewAsCoverage(runData.experts, myName).indexOf(myName) >= 0;
     var anything = false;
+    function upgradePendingChip() {
+      const pend = document.querySelector('.ghead .chips .pendchip');
+      if (pend && pend.textContent.trim() === 'Pending') {
+        pend.classList.remove('pendchip');
+        pend.classList.add('verchip');
+        pend.textContent = 'Verified';
+      }
+    }
+    const runMut = readRunMutation(runData.run);
+    if (runMut) {
+      const staleKeys = [];
+      if (runMut.verified && myName && runData.verified.indexOf(myName) >= 0)
+        staleKeys.push('verified');
+      if (
+        runMut.reproduced &&
+        myName &&
+        runData.reproduced.indexOf(myName) >= 0
+      )
+        staleKeys.push('reproduced');
+      if (staleKeys.length) clearRunMutation(runData.run, staleKeys);
+      if (runMut.verified && myName && runData.verified.indexOf(myName) < 0)
+        upgradePendingChip();
+    }
     function arm(id, path, prefill) {
       var form = document.getElementById(id);
       if (!form) return;
@@ -83,6 +110,14 @@ if (actDataEl) {
                 if (sum && !sum.querySelector('.sumdone'))
                   sum.appendChild(el('span', 'sumdone', '\u2713 recorded'));
               }
+              if (id === 'f-verify') {
+                upgradePendingChip();
+                recordRunMutation(runData.run, { verified: true });
+              } else if (id === 'f-repro') {
+                recordRunMutation(runData.run, { reproduced: true });
+              } else if (id === 'f-withdraw') {
+                recordRunMutation(runData.run, { withdrawn: true });
+              }
               noteBuilt(
                 msgBox,
                 'Recorded, thank you: your act is archived.' +
@@ -103,7 +138,7 @@ if (actDataEl) {
       document.getElementById('act-login').hidden = false;
       return;
     }
-    if (isAuthor) arm('f-withdraw', '/api/withdraw');
+    if (isAuthor && !runMut?.withdrawn) arm('f-withdraw', '/api/withdraw');
     if (isExpert) {
       // move the run to another category or subcategory: the selects feed
       // the hidden value ("option" or "option/sub") the archivist reads
@@ -155,10 +190,14 @@ if (actDataEl) {
     }
     if (!isAuthor && !runData.imported) {
       if (!runData.videoOnly) {
-        if (runData.reproduced.indexOf(myName) < 0)
+        if (runData.reproduced.indexOf(myName) < 0 && !runMut?.reproduced)
           arm('f-repro', '/api/reproduce');
       }
-      if (runData.hasEncode && runData.verified.indexOf(myName) < 0)
+      if (
+        runData.hasEncode &&
+        runData.verified.indexOf(myName) < 0 &&
+        !runMut?.verified
+      )
         arm('f-verify', '/api/verify');
       if (runData.openCase) {
         if (
@@ -292,22 +331,60 @@ if (likeDataEl) {
       return;
     }
     // the same star both ways: press to like, press again to take it back
+    const likeCountEl = document.getElementById('likecount');
+    const pageLiked = likeData.likes.indexOf(myName) >= 0;
+    let curLiked = pageLiked;
+    let curCount =
+      (likeCountEl && parseInt(likeCountEl.textContent, 10)) ||
+      likeData.likes.length;
+    const likeMut = readRunMutation(likeData.run);
+    if (likeMut && typeof likeMut.liked === 'boolean') {
+      if (likeMut.liked === pageLiked) {
+        clearRunMutation(likeData.run, ['liked', 'likes']);
+      } else {
+        curLiked = likeMut.liked;
+        if (typeof likeMut.likes === 'number') curCount = likeMut.likes;
+        else curCount = Math.max(0, curCount + (curLiked ? 1 : -1));
+        if (likeCountEl) likeCountEl.textContent = curCount;
+      }
+    }
     function paint(liked) {
+      curLiked = liked;
       likeBtn.classList.toggle('on', liked);
-      var word = likeBtn.querySelector('.likeword');
+      const word = likeBtn.querySelector('.likeword');
       if (word) word.textContent = liked ? 'Liked' : 'Like';
       likeBtn.title = liked
         ? 'You like this run; press again to take it back'
         : 'Like this run';
     }
-    paint(likeData.likes.indexOf(myName) >= 0);
-    likeBtn.addEventListener('click', function () {
-      var fd = new FormData();
+    paint(curLiked);
+    let likeInFlight = false;
+    likeBtn.addEventListener('click', () => {
+      if (likeInFlight) return;
+      likeInFlight = true;
+      const prevLiked = curLiked;
+      const prevCount = curCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      curCount = nextCount;
+      paint(nextLiked);
+      if (likeCountEl) likeCountEl.textContent = nextCount;
+      const fd = new FormData();
       fd.append('run', likeData.run);
-      post('/api/like', fd, likeBtn).then(function (res) {
-        if (res.ok && res.j.ok) {
-          document.getElementById('likecount').textContent = res.j.likes;
+      post('/api/like', fd, null).then((res) => {
+        likeInFlight = false;
+        if (res.ok && res.j?.ok) {
+          curCount = res.j.likes;
+          if (likeCountEl) likeCountEl.textContent = res.j.likes;
           paint(res.j.liked);
+          recordRunMutation(likeData.run, {
+            liked: res.j.liked,
+            likes: res.j.likes,
+          });
+        } else {
+          curCount = prevCount;
+          if (likeCountEl) likeCountEl.textContent = prevCount;
+          paint(prevLiked);
         }
       });
     });
@@ -354,8 +431,11 @@ function unblurAll() {
 var nsfwGate = document.getElementById('nsfwgate');
 function revealGate() {
   var realContent = document.getElementById('nsfwreal');
-  if (nsfwGate && realContent)
+  if (nsfwGate && realContent) {
     nsfwGate.replaceWith(realContent.content.cloneNode(true));
+    initRunVideoFloat();
+    initBlurhashes(document.getElementById('run-stage-player'));
+  }
 }
 // the page-level gate: the page is blurred and inert behind the
 // declaration until the reader says yes; no JS, it simply stays shut
@@ -393,49 +473,53 @@ if (discussion && api) {
   var topicId = discussion.dataset.topic;
   const safeHttpUrl = (u) =>
     typeof u === 'string' && /^https?:\/\//i.test(u) ? u : '';
+  let discussionTopicUrl = safeHttpUrl(discussion.dataset.url);
+  let discussionLoaded = false;
+  const renderPostHtml = (p, topicUrl) => {
+    const avatarUrl = safeHttpUrl(p.avatar);
+    const postNum = Number(p.number) || 1;
+    return (
+      '<article class="dpost"><div class="dhead">' +
+      (avatarUrl
+        ? '<img class="davatar" src="' +
+          escapeHtml(avatarUrl) +
+          '" alt="" loading="lazy">'
+        : '') +
+      '<b>' +
+      escapeHtml(p.user || '') +
+      '</b>' +
+      '<span class="actmeta">' +
+      escapeHtml((p.date || '').replace('T', ' ')) +
+      '</span>' +
+      (topicUrl
+        ? '<a class="actmeta" href="' +
+          escapeHtml(topicUrl) +
+          '/' +
+          postNum +
+          '">#' +
+          postNum +
+          '</a>'
+        : '<span class="actmeta">#' + postNum + '</span>') +
+      '</div>' +
+      '<div class="dbody">' +
+      (p.html || '') +
+      '</div></article>'
+    );
+  };
   const renderPosts = (d) => {
+    discussionTopicUrl = safeHttpUrl(d.url) || discussionTopicUrl;
     if (!d.posts?.length) {
       postsBox.innerHTML =
         '<p class="emptynote">No posts yet. Be the first to say ' +
         'something about this run.</p>';
       return;
     }
-    const topicUrl = safeHttpUrl(d.url);
     postsBox.innerHTML = d.posts
-      .map((p) => {
-        const avatarUrl = safeHttpUrl(p.avatar);
-        const postNum = Number(p.number) || 1;
-        return (
-          '<article class="dpost"><div class="dhead">' +
-          (avatarUrl
-            ? '<img class="davatar" src="' +
-              escapeHtml(avatarUrl) +
-              '" alt="" loading="lazy">'
-            : '') +
-          '<b>' +
-          escapeHtml(p.user || '') +
-          '</b>' +
-          '<span class="actmeta">' +
-          escapeHtml((p.date || '').replace('T', ' ')) +
-          '</span>' +
-          (topicUrl
-            ? '<a class="actmeta" href="' +
-              escapeHtml(topicUrl) +
-              '/' +
-              postNum +
-              '">#' +
-              postNum +
-              '</a>'
-            : '<span class="actmeta">#' + postNum + '</span>') +
-          '</div>' +
-          '<div class="dbody">' +
-          (p.html || '') +
-          '</div></article>'
-        );
-      })
+      .map((p) => renderPostHtml(p, discussionTopicUrl))
       .join('');
   };
   const loadDiscussion = () => {
+    discussionLoaded = true;
     return fetch(api + '/api/discussion?topic=' + encodeURIComponent(topicId), {
       credentials: 'include',
     })
@@ -454,7 +538,26 @@ if (discussion && api) {
           : '<p class="emptynote">The discussion could not be loaded.</p>';
       });
   };
-  loadDiscussion();
+  if (
+    typeof IntersectionObserver !== 'undefined' &&
+    location.hash !== '#discussion'
+  ) {
+    const discObs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            discObs.disconnect();
+            if (!discussionLoaded) loadDiscussion();
+            break;
+          }
+        }
+      },
+      { rootMargin: '400px 0px' }
+    );
+    discObs.observe(discussion);
+  } else {
+    loadDiscussion();
+  }
   mePromise.then(function (me) {
     if (!me.loggedIn) {
       loginNote.hidden = false;
@@ -478,7 +581,16 @@ if (discussion && api) {
         }
         note(msg, 'Posted. Thank you.', true);
         replyForm.querySelector('[name=body]').value = '';
-        loadDiscussion();
+        if (res.j?.rendered && discussionLoaded) {
+          const empty = postsBox.querySelector('.emptynote');
+          if (empty) empty.remove();
+          postsBox.insertAdjacentHTML(
+            'beforeend',
+            renderPostHtml(res.j.rendered, discussionTopicUrl)
+          );
+        } else {
+          loadDiscussion();
+        }
       });
     });
   });

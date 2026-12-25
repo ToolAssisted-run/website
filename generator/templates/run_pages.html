@@ -26,7 +26,7 @@
    runs flagged for sexual content hide it behind an age gate (app.js swaps the template in) #}
 {% set vid %}
 {% if pv %}
-<div class="player" id="run-player"><iframe src="{{ pv['embed'] }}" title="Run encode" allowfullscreen></iframe></div>
+<div class="run-video-anchor" id="run-video-anchor"></div><div class="run-video-float" id="run-video-float"><div class="player" id="run-player"><iframe src="{{ pv['embed'] }}" title="Run encode" allowfullscreen></iframe></div></div>
 <p class="srcnote">External embedded video, not hosted at toolAssisted.run · <a id="run-encode-watch" href="{{ enc['url'] }}">watch on {{ pv['name'] }}</a></p>
 {# the selector: only when the run has alternate encodes beside its
    verification encode. The main one comes first (the player opens on it);

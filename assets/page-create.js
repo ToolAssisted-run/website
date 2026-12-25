@@ -10,6 +10,7 @@ import {
   waitBuilt,
   post,
   initMetricsEd,
+  broadcastArchive,
 } from './app.js';
 
 // the create-game / create-category form: gated on login, one press at a time
@@ -57,10 +58,31 @@ if (createGameForm) {
     document.getElementById('cg-login'),
     createGameMsg,
     '/api/game/create',
-    function (j) {
+    (j) => {
+      broadcastArchive({
+        type: 'game-created',
+        game: j.game,
+        title:
+          (createGameForm.querySelector('[name=title]') || {}).value || j.game,
+      });
       note(createGameMsg, 'Created. Publishing to the site…', true);
-      waitBuilt(j.serial, function () {
-        location.href = rel + 'games/' + j.game + '/';
+      waitBuilt(j.serial, (live) => {
+        const targetUrl = `${rel}games/${j.game}/`;
+        if (live) {
+          location.href = targetUrl;
+          return;
+        }
+        note(
+          createGameMsg,
+          'Created. It will appear on the site shortly.',
+          true
+        );
+        const a = document.createElement('a');
+        a.className = 'btn';
+        a.href = targetUrl;
+        a.textContent = 'Open game page';
+        createGameMsg.appendChild(document.createElement('br'));
+        createGameMsg.appendChild(a);
       });
     }
   );
@@ -184,9 +206,24 @@ if (createCatForm) {
       document.getElementById('cc-login'),
       createCatMsg,
       '/api/category/add',
-      function (j) {
+      (j) => {
+        const addedLabel =
+          (createCatForm.querySelector('[name=label]') || {}).value || '';
+        const wasSub = !!parentSelect.value;
+        broadcastArchive({
+          type: 'category-created',
+          game: catGameKey,
+          key: j.key || '',
+          label: addedLabel,
+        });
+        if (!wasSub && j.key && addedLabel) {
+          const opt = document.createElement('option');
+          opt.value = j.key;
+          opt.textContent = addedLabel;
+          parentSelect.appendChild(opt);
+        }
         note(createCatMsg, 'Created. Publishing to the site…', true);
-        waitBuilt(j.serial, function (live) {
+        waitBuilt(j.serial, (live) => {
           note(
             createCatMsg,
             live
@@ -194,30 +231,19 @@ if (createCatForm) {
               : 'Created. It will appear on the site shortly.',
             true
           );
-          var a = document.createElement('a');
+          const a = document.createElement('a');
           a.className = 'btn';
-          a.href = '../submit/?game=' + catGameKey;
+          a.href = `../submit/?game=${catGameKey}`;
           a.textContent = 'Submit a run';
           createCatMsg.appendChild(document.createElement('br'));
           createCatMsg.appendChild(a);
-          // re-show the form instead of reloading: reset fields and restore the parent/metrics UI
-          setTimeout(function () {
-            try {
-              createCatForm.hidden = false;
-            } catch (e) {}
-            try {
-              createCatForm.reset();
-            } catch (e) {}
-            try {
-              paintParent();
-            } catch (e) {}
-            try {
-              var lab = createCatForm.querySelector('[name=label]');
-              if (lab && lab.focus) lab.focus();
-            } catch (e) {}
-          }, 1200);
-          // Alternative: refresh the page so the form and the new categories render correctly
-          //setTimeout(function(){ try { location.reload(); } catch (e) {} }, 2000);
+          try {
+            createCatForm.hidden = false;
+            createCatForm.reset();
+            paintParent();
+            const lab = createCatForm.querySelector('[name=label]');
+            if (lab?.focus) lab.focus();
+          } catch (_e) {}
         });
       }
     );

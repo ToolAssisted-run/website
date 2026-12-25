@@ -218,38 +218,159 @@ export function note(box, text, good) {
   }
   if (box) noteText(box, text, good);
 }
+// ---- lightweight cross-tab archive events & short-lived run mutation overlays ----
+let archiveChannel = null;
+function getArchiveChannel() {
+  if (archiveChannel) return archiveChannel;
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.BroadcastChannel === 'function'
+  ) {
+    try {
+      archiveChannel = new window.BroadcastChannel('tar-archive');
+      if (typeof archiveChannel.unref === 'function') archiveChannel.unref();
+    } catch (_e) {}
+  }
+  return archiveChannel;
+}
+export function broadcastArchive(msg) {
+  const ch = getArchiveChannel();
+  if (ch) {
+    try {
+      ch.postMessage(msg);
+    } catch (_e) {}
+  }
+}
+export function onArchiveBroadcast(fn) {
+  const ch = getArchiveChannel();
+  if (!ch || typeof fn !== 'function') return;
+  ch.addEventListener('message', (ev) => {
+    if (ev?.data) fn(ev.data);
+  });
+}
+const MUT_TTL_MS = 90000;
+export function recordRunMutation(runId, patch) {
+  if (!runId || typeof sessionStorage === 'undefined') return;
+  try {
+    const cur = readRunMutation(runId) || {};
+    for (const k of Object.keys(patch || {})) {
+      cur[k] = patch[k];
+    }
+    cur._at = Date.now();
+    sessionStorage.setItem(`tar-mut-${runId}`, JSON.stringify(cur));
+  } catch (_e) {}
+}
+export function readRunMutation(runId) {
+  if (!runId || typeof sessionStorage === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(`tar-mut-${runId}`);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (
+      !obj ||
+      typeof obj !== 'object' ||
+      Date.now() - (obj._at || 0) > MUT_TTL_MS
+    ) {
+      sessionStorage.removeItem(`tar-mut-${runId}`);
+      return null;
+    }
+    return obj;
+  } catch (_e) {
+    return null;
+  }
+}
+export function clearRunMutation(runId, keys) {
+  if (!runId || typeof sessionStorage === 'undefined') return;
+  try {
+    if (!keys) {
+      sessionStorage.removeItem(`tar-mut-${runId}`);
+      return;
+    }
+    const cur = readRunMutation(runId);
+    if (!cur) return;
+    for (const k of keys) {
+      delete cur[k];
+    }
+    const left = Object.keys(cur).filter((k) => k !== '_at');
+    if (!left.length) sessionStorage.removeItem(`tar-mut-${runId}`);
+    else sessionStorage.setItem(`tar-mut-${runId}`, JSON.stringify(cur));
+  } catch (_e) {}
+}
+
 // A write is only done, for the reader, once the site serves it. Every
 // successful write answers with the archive revision it produced
-// (serial); assets/buildstamp.json carries the revision the served site
-// was built from. Poll the stamp until it catches up, then say so; if
-// the slow standby is serving instead, give up quietly after 30 s.
+// (serial). On the live server, /api/build/wait holds open until the
+// site build finishes and swaps live (usually under a second); if that
+// endpoint is busy, unavailable, or times out, fall back to polling
+// assets/buildstamp.json with backoff up to 30 s total.
 export function waitBuilt(serial, cb) {
   if (!serial) {
     cb(false);
     return;
   }
   const t0 = Date.now();
-  (function poll() {
-    fetch(rel + 'assets/buildstamp.json', { cache: 'no-store' })
-      .then(function (r) {
-        return r.ok ? r.json() : null;
-      })
-      .then(function (j) {
-        if (j && j.serial && j.serial >= serial) {
+  const maxMs = 30000;
+  const numericSerial =
+    typeof serial === 'number'
+      ? serial
+      : /^\d+$/.test(String(serial))
+        ? parseInt(serial, 10)
+        : 0;
+  function pollStamp(delay) {
+    fetch(`${rel}assets/buildstamp.json`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.serial && (numericSerial ? j.serial >= numericSerial : true)) {
           cb(true);
           return;
         }
-        if (Date.now() - t0 > 30000) {
+        if (Date.now() - t0 > maxMs) {
           cb(false);
           return;
         }
-        setTimeout(poll, 400);
+        setTimeout(() => {
+          pollStamp(Math.min(1000, Math.round(delay * 1.5)));
+        }, delay);
       })
-      .catch(function () {
-        if (Date.now() - t0 > 30000) cb(false);
-        else setTimeout(poll, 900);
+      .catch(() => {
+        if (Date.now() - t0 > maxMs) cb(false);
+        else
+          setTimeout(
+            () => {
+              pollStamp(Math.min(1000, Math.round(delay * 1.5)));
+            },
+            Math.max(delay, 500)
+          );
       });
-  })();
+  }
+  if (api && numericSerial > 0) {
+    const remSec = Math.max(
+      1,
+      Math.min(15, Math.ceil((maxMs - (Date.now() - t0)) / 1000))
+    );
+    fetch(
+      `${api}/api/build/wait?serial=${encodeURIComponent(numericSerial)}&timeout=${remSec}`,
+      { credentials: 'include', cache: 'no-store' }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.ok && j.ready) {
+          cb(true);
+          return;
+        }
+        if (Date.now() - t0 > maxMs) {
+          cb(false);
+          return;
+        }
+        pollStamp(250);
+      })
+      .catch(() => {
+        if (Date.now() - t0 > maxMs) cb(false);
+        else pollStamp(250);
+      });
+    return;
+  }
+  pollStamp(250);
 }
 // say a write is done, then say when the rebuilt site is serving it:
 // the mark keeps spinning until the site serves the change, then checks;
@@ -423,32 +544,107 @@ export function post(path, fd, btn) {
     });
 }
 
-// ---- freshness: Pages caches every page for 10 minutes ----
-// The site rebuilds ~40s after an act, but the browser keeps serving the
-// copy it has. Each page carries the build it came from (T.v); a tiny
-// uncached beacon says what is actually deployed, and a pill offers the
-// refresh when they differ. Never automatic: a reload is the reader's.
-setTimeout(function () {
-  if (!T.v || T.v === '0') return;
-  fetch(rel + 'assets/buildstamp.json', { cache: 'no-store' })
-    .then(function (r) {
-      return r.ok ? r.json() : null;
-    })
-    .then(function (j) {
-      if (!j || !j.v || j.v === T.v) return;
-      var pill = el(
-        'button',
-        'freshpill',
-        'This page has been updated · Refresh'
-      );
-      pill.type = 'button';
-      pill.addEventListener('click', function () {
-        location.reload();
+// POST a form with optional XHR upload progress (for large movie/attachment uploads);
+// falls back cleanly to post() when XMLHttpRequest or onProgress is unavailable.
+export function postProgress(path, fd, btn, onProgress) {
+  if (
+    typeof XMLHttpRequest === 'undefined' ||
+    typeof onProgress !== 'function'
+  ) {
+    return post(path, fd, btn);
+  }
+  busy(btn, true);
+  return firstUnreadableFile(fd)
+    .then((bad) => {
+      if (bad) {
+        return { ok: false, j: { error: fileUnreadableError(bad) } };
+      }
+      return new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', api + path, true);
+        xhr.withCredentials = true;
+        if (xhr.upload) {
+          xhr.upload.onprogress = (ev) => {
+            if (ev?.lengthComputable && ev.total > 0) {
+              onProgress(
+                Math.min(100, Math.round((ev.loaded / ev.total) * 100))
+              );
+            }
+          };
+        }
+        xhr.onload = () => {
+          const ok = xhr.status >= 200 && xhr.status < 300;
+          try {
+            const j = JSON.parse(xhr.responseText);
+            resolve({ ok, j });
+          } catch (_e) {
+            resolve({
+              ok: false,
+              j: { error: unreadable({ status: xhr.status }) },
+            });
+          }
+        };
+        xhr.onerror = () => {
+          firstUnreadableFile(fd).then((changed) => {
+            resolve({
+              ok: false,
+              j: {
+                error: changed
+                  ? fileUnreadableError(changed)
+                  : 'network error; the archivist may be unreachable',
+              },
+            });
+          });
+        };
+        xhr.send(fd);
       });
-      document.body.appendChild(pill);
     })
-    .catch(function () {});
-}, 1500);
+    .then((res) => {
+      busy(btn, false);
+      lastBtn = btn;
+      if (btn)
+        setMark(
+          btn,
+          res.ok && res.j?.ok ? 'ok' : 'bad',
+          res.ok && res.j?.ok ? 'Done' : res.j?.error || 'something went wrong'
+        );
+      return res;
+    });
+}
+
+// ---- freshness: offer a refresh pill when returning to an older open tab ----
+// Fresh navigations already fetch current HTML from the origin, so no
+// uncached beacon fires on page load. When a reader returns to a tab
+// that has been open for over a minute, check buildstamp.json once.
+(() => {
+  if (!T.v || T.v === '0' || typeof document === 'undefined') return;
+  const loadedAt = Date.now();
+  let lastChecked = loadedAt;
+  let shown = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || shown) return;
+    const now = Date.now();
+    if (now - loadedAt < 60000 || now - lastChecked < 60000) return;
+    lastChecked = now;
+    fetch(`${rel}assets/buildstamp.json`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!j || !j.v || j.v === T.v || shown) return;
+        shown = true;
+        const pill = el(
+          'button',
+          'freshpill',
+          'This page has been updated · Refresh'
+        );
+        pill.type = 'button';
+        pill.addEventListener('click', () => {
+          location.reload();
+        });
+        document.body.appendChild(pill);
+      })
+      .catch(() => {});
+  });
+})();
 
 // ---- roles need two-factor authentication ----
 // A member who holds a role is told where they stand, on every page, until
@@ -510,6 +706,40 @@ function setTheme(t) {
     b.classList.toggle('on', b.dataset.theme === t);
   });
 }
+// Fast initial nav paint from short-lived sessionStorage cache so the
+// header does not flash empty while /api/me verifies the live session.
+(() => {
+  const box = document.getElementById('navauth');
+  if (!box || typeof sessionStorage === 'undefined') return;
+  try {
+    const raw = sessionStorage.getItem('tar-me-nav');
+    if (!raw) return;
+    const cached = JSON.parse(raw);
+    if (!cached?.user || Date.now() - (cached.at || 0) > 300000) return;
+    if (viewAsMode()) return;
+    const wrap = el('span', 'acctmenu');
+    wrap.dataset.optimistic = '1';
+    const btn = el('button', 'avatarbtn');
+    btn.setAttribute('aria-label', 'Account menu');
+    if (cached.avatar) {
+      const img = el('img', 'avatar');
+      img.src = cached.avatar;
+      img.alt = cached.user;
+      btn.appendChild(img);
+    } else {
+      btn.appendChild(
+        el(
+          'span',
+          'avatar avatar-fallback',
+          cached.user.charAt(0).toUpperCase()
+        )
+      );
+    }
+    wrap.appendChild(btn);
+    box.appendChild(wrap);
+  } catch (_e) {}
+})();
+
 // the nav: offline retry, the login link, the bell, and the account menu
 mePromise.then(function (d) {
   // An archivist we cannot reach used to leave the nav simply empty, which
@@ -532,12 +762,30 @@ mePromise.then(function (d) {
     });
   }
   var box = document.getElementById('navauth');
-  if (!box || d.unreachable) return;
+  if (!box) return;
+  if (box.innerHTML !== undefined) box.innerHTML = '';
+  if (d.unreachable) {
+    try {
+      sessionStorage.removeItem('tar-me-nav');
+    } catch (e) {}
+    return;
+  }
   if (!d.loggedIn) {
+    try {
+      sessionStorage.removeItem('tar-me-nav');
+    } catch (e) {}
     var a = el('a', 'nl', 'Log in');
     a.href = api + '/login';
     box.appendChild(a);
     return;
+  }
+  if (!viewAsActive()) {
+    try {
+      sessionStorage.setItem(
+        'tar-me-nav',
+        JSON.stringify({ user: d.user, avatar: d.avatar || '', at: Date.now() })
+      );
+    } catch (e) {}
   }
   // notification bell: news on your runs since your last profile visit
   var profileHref =
@@ -601,29 +849,32 @@ mePromise.then(function (d) {
   menu.appendChild(el('div', 'am-user', d.user));
   var statsRow = el('div', 'am-stats', 'loading…');
   menu.appendChild(statsRow);
-  fetch(rel + 'assets/authorstats.json' + versionQuery)
-    .then(function (r) {
-      return r.json();
-    })
-    .then(function (all) {
-      var s = all[d.user.toLowerCase()] || { runs: 0, likes: 0, points: 0 };
-      statsRow.innerHTML = '';
-      [
-        [String(s.points), 'tAr points', ''],
-        [String(s.runs), 'runs', ''],
-        ['<span class="starglyph">★</span>' + s.likes, 'stars', ''],
-      ].forEach(function (pair) {
-        var box = el('span', 'am-stat');
-        var b = el('b', pair[2]);
-        b.innerHTML = pair[0];
-        box.appendChild(b);
-        box.appendChild(el('span', '', pair[1]));
-        statsRow.appendChild(box);
+  let statsLoaded = false;
+  function loadAccountStats() {
+    if (statsLoaded) return;
+    statsLoaded = true;
+    fetch(`${rel}assets/authorstats.json${versionQuery}`)
+      .then((r) => r.json())
+      .then((all) => {
+        const s = all[d.user.toLowerCase()] || { runs: 0, likes: 0, points: 0 };
+        statsRow.innerHTML = '';
+        for (const pair of [
+          [String(s.points), 'tAr points', ''],
+          [String(s.runs), 'runs', ''],
+          [`<span class="starglyph">★</span>${s.likes}`, 'stars', ''],
+        ]) {
+          const sbox = el('span', 'am-stat');
+          const b = el('b', pair[2]);
+          b.innerHTML = pair[0];
+          sbox.appendChild(b);
+          sbox.appendChild(el('span', '', pair[1]));
+          statsRow.appendChild(sbox);
+        }
+      })
+      .catch(() => {
+        statsRow.remove();
       });
-    })
-    .catch(function () {
-      statsRow.remove();
-    });
+  }
   menu.appendChild(
     item(
       'My profile',
@@ -684,10 +935,17 @@ mePromise.then(function (d) {
   if ((T.founders || []).indexOf((d.user || '').toLowerCase()) >= 0) {
     menu.appendChild(item('Founder panel', rel + 'founder/'));
   }
-  menu.appendChild(item('Log out', api + '/logout'));
+  const logoutItem = item('Log out', `${api}/logout`);
+  logoutItem.addEventListener('click', () => {
+    try {
+      sessionStorage.removeItem('tar-me-nav');
+    } catch (_e) {}
+  });
+  menu.appendChild(logoutItem);
   avatarBtn.addEventListener('click', function (ev) {
     ev.stopPropagation();
     menu.hidden = !menu.hidden;
+    if (!menu.hidden) loadAccountStats();
   });
   document.addEventListener('click', function () {
     menu.hidden = true;
@@ -1328,10 +1586,7 @@ function cellValue(td) {
   return { type: 'text', val: primaryText.toLowerCase() };
 }
 
-function compareCells(aTd, bTd, asc) {
-  var a = cellValue(aTd);
-  var b = cellValue(bTd);
-
+function compareCellValues(a, b, asc) {
   if (a.type === 'empty' && b.type === 'empty') return 0;
   if (a.type === 'empty') return 1;
   if (b.type === 'empty') return -1;
@@ -1392,13 +1647,26 @@ export function armSortableTable(table) {
       th.classList.add(asc ? 'sort-asc' : 'sort-desc');
       th.setAttribute('aria-sort', asc ? 'ascending' : 'descending');
 
-      var rows = Array.prototype.slice.call(tbody.rows);
-      rows.sort(function (rowA, rowB) {
-        return compareCells(rowA.cells[colIdx], rowB.cells[colIdx], asc);
+      var rows = Array.prototype.slice
+        .call(tbody.rows)
+        .map(function (row, idx) {
+          return { row: row, val: cellValue(row.cells[colIdx]), idx: idx };
+        });
+      rows.sort(function (a, b) {
+        return compareCellValues(a.val, b.val, asc) || a.idx - b.idx;
       });
-      rows.forEach(function (row) {
-        tbody.appendChild(row);
-      });
+      if (
+        typeof document !== 'undefined' &&
+        typeof document.createDocumentFragment === 'function' &&
+        typeof Node !== 'undefined' &&
+        tbody instanceof Node
+      ) {
+        const frag = document.createDocumentFragment();
+        for (const item of rows) frag.appendChild(item.row);
+        tbody.appendChild(frag);
+      } else {
+        for (const item of rows) tbody.appendChild(item.row);
+      }
       if (table._paginator) {
         table._paginator.update();
       }
@@ -2032,12 +2300,20 @@ export function initNavSearch() {
       .catch(function () {});
   }
 
-  input.addEventListener('focus', function () {
-    loadSearchIndex().catch(function () {});
+  let navSearchTimer = null;
+  input.addEventListener('focus', () => {
+    loadSearchIndex().catch(() => {});
     if (input.value.trim()) doSearch();
   });
 
-  input.addEventListener('input', doSearch);
+  input.addEventListener('input', () => {
+    clearTimeout(navSearchTimer);
+    if (!input.value.trim()) {
+      closePop();
+      return;
+    }
+    navSearchTimer = setTimeout(doSearch, 120);
+  });
 
   input.addEventListener('keydown', function (ev) {
     if (pop.hidden) return;
@@ -2631,12 +2907,14 @@ function rowLink(event) {
     event.target.closest(
       'a, button, input, select, textarea, label, summary, [contenteditable], [role="button"], [role="link"]'
     )
-  ) return null;
+  )
+    return null;
   return event.target.closest('tr[data-row-href]');
 }
 
 function navigateRow(event) {
-  if (event.type === 'auxclick' ? event.button !== 1 : event.button !== 0) return;
+  if (event.type === 'auxclick' ? event.button !== 1 : event.button !== 0)
+    return;
   var row = rowLink(event);
   if (!row) return;
   var explicitNewTab = event.button === 1 || event.ctrlKey || event.metaKey;
@@ -2649,14 +2927,11 @@ function navigateRow(event) {
     !selection.isCollapsed &&
     selection.anchorNode &&
     row.contains(selection.anchorNode)
-  ) return;
+  )
+    return;
   event.preventDefault();
   var href = row.dataset.rowHref;
-  if (
-    explicitNewTab ||
-    event.shiftKey ||
-    row.dataset.rowTarget === '_blank'
-  ) {
+  if (explicitNewTab || event.shiftKey || row.dataset.rowTarget === '_blank') {
     window.open(href, '_blank', 'noopener');
   } else {
     window.location.assign(href);
@@ -2674,7 +2949,8 @@ function initRowNavigation() {
       (event.button === 1 ||
         (event.button === 0 && (event.ctrlKey || event.metaKey))) &&
       rowLink(event)
-    ) event.preventDefault();
+    )
+      event.preventDefault();
   });
 }
 
@@ -2684,26 +2960,6 @@ function initApp() {
   initNavSearch();
   initBlurhashes();
   initDatePickers();
-  if (typeof MutationObserver !== 'undefined' && document.body) {
-    var mo = new MutationObserver(function (mutations) {
-      for (var i = 0; i < mutations.length; i++) {
-        var m = mutations[i];
-        for (var j = 0; j < m.addedNodes.length; j++) {
-          var node = m.addedNodes[j];
-          if (node.nodeType === 1) {
-            if (node.tagName === 'IMG' && node.getAttribute('data-blurhash')) {
-              setupBlurhash(node);
-            } else if (node.querySelectorAll) {
-              var sub = node.querySelectorAll('img[data-blurhash]');
-              for (var k = 0; k < sub.length; k++) setupBlurhash(sub[k]);
-              initDatePickers(node);
-            }
-          }
-        }
-      }
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-  }
 }
 
 if (typeof document !== 'undefined') {

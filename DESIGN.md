@@ -611,13 +611,16 @@ playhead. Glows are dark-theme only, and
 the light theme draws its greens deeper than the accent for contrast on white.
 All of it is styling and decoration around the pages' unchanged elements.
 
-Run encodes use a sticky floating player while reading long run pages. Playback
-activates the behavior when the provider confirms that it started; providers
-without a reliable playback event fall back to the first click or tap on the
-player area. Once the inline player leaves the viewport, desktop docks it in a
-draggable, four-corner-resizable frame at the lower right, defaulting to the
-facts aside width. Resizing preserves the inline player's measured aspect
-beneath its fixed-height title bar; its maximum width is twice the former
+Run encodes use a sticky floating player while reading long run pages. The
+template renders `.run-video-anchor` and `.run-video-float` statically around
+`#run-player` so `page-run-video-float.js` adopts the wrapper in place without
+reparenting the `<iframe>`, avoiding a double embed load. Playback activates
+the behavior when the provider confirms that it started; providers without a
+reliable playback event fall back to the first click or tap on the player area.
+Once the inline player leaves the viewport, desktop docks it in a draggable,
+four-corner-resizable frame at the lower right, defaulting to the facts aside
+width. Resizing preserves the inline player's measured aspect beneath its
+fixed-height title bar; its maximum width is twice the former
 default-plus-200-pixel bound. Portrait mobile docks it at the top at full width
 while keeping the inline player's measured aspect rather than filling the screen;
 landscape mobile hides it and restores it when portrait returns. The frame's
@@ -1723,15 +1726,15 @@ archivist, module responsibilities). What matters designwise:
   form", which asks first). Drafts older than 30 days are ignored.
 - Every page ends in the shared footer (constitution links, site log, social
   icons as CSS masks).
-- **Freshness**: the live origin serves every response `Cache-Control:
-  no-cache` with an ETag, so each load revalidates (a 304 nearly always)
-  and a build swap is visible on the very next request. For a page left
+- **Freshness**: the live origin serves HTML `Cache-Control: no-cache`
+  with an ETag, so each fresh navigation revalidates (a 304 nearly always)
+  and a build swap is visible on the very next request. For a tab left
   open across a change, every build still ships `/assets/buildstamp.json`;
-  each page knows its own build (`window.TAR.v`), the client compares the
-  two through an uncached fetch, and a green fixed pill ("This page has
-  been updated · Refresh") offers the reload. Never automatic: the reload
-  is the reader's. (The pill earns its keep again whenever the Pages
-  standby, with its `max-age=600`, is in front.)
+  each page knows its own build (`window.TAR.v`), and when the reader
+  returns to a tab open for over a minute (`visibilitychange`), the client
+  checks `buildstamp.json` once and offers a green fixed pill ("This page
+  has been updated · Refresh") when they differ. Never automatic: the
+  reload is the reader's.
 - **Search engines**: every public page carries a canonical URL, a meta
   description, Open Graph and Twitter cards (the run's thumbnail, the main
   encode's, as image), and JSON-LD: BreadcrumbList on content pages,
@@ -1743,16 +1746,22 @@ archivist, module responsibilities). What matters designwise:
   (every indexable page) and `robots.txt`; tooling pages (submit, claim,
   import, panels, create pages, game editors, mocks) are noindexed and
   fenced. Search Console and Bing Webmaster verification are operator steps.
-- **Confirmations mean "and you can see it"**: every successful write's
-  response carries the archive revision it produced (`serial`, injected by
-  the archivist for every non-dry POST), and the buildstamp carries the
-  revision the served site was built from. The client holds the green
-  message at "Publishing to the site…" until the served stamp reaches the
-  response's serial, then says the change is live; follow-on links (submit
-  a run to a just-created game or category) only appear at that moment, so
-  they always land on pages that know about the change. If the stamp never
-  catches up in 30 s (the Pages standby serving), the message degrades to
-  "shortly" instead of lying.
+- **Confirmations mean "and you can see it"**: every successful mutating
+  write's response carries the archive revision it produced (`serial`),
+  and the buildstamp carries the revision the served site was built from.
+  `waitBuilt()` first long-polls `GET /api/build/wait?serial=N&timeout=15`
+  so the browser learns the instant the incremental build swaps live, and
+  falls back to exponential-backoff polling of `assets/buildstamp.json`
+  (up to 30 s) when the long-poll is busy or unavailable (for example on
+  the GitHub Pages standby). On run pages, likes update optimistically
+  with rollback on error, verification/reproduction/withdrawal patch the
+  current page in place with a short-lived `sessionStorage` overlay until
+  the rebuilt page catches up, discussions load lazily via
+  `IntersectionObserver` and append replies directly from
+  `/api/discussion/reply`, and cross-tab creations propagate between
+  create/edit pages and `/submit/` via `BroadcastChannel('tar-archive')`.
+  Follow-on links (submit a run to a just-created game or category) wait
+  until the build catches up, degrading cleanly to "shortly" if 30 s elapse.
 
 ---
 

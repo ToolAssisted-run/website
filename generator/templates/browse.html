@@ -21,6 +21,10 @@
 <div id="bpag" class="pag-wrap"></div>
 <script>
 var RUNS = {{ json_blob(index) }};
+for (var ri = 0; ri < RUNS.length; ri++) {
+  var _r = RUNS[ri];
+  _r._hay = (_r.title + ' ' + _r.cat + ' ' + (_r.authors || []).join(' ') + ' ' + _r.id).toLowerCase();
+}
 var q = document.getElementById('bq'), sysf = document.getElementById('bsys'),
     grpf = document.getElementById('bgrp'), toolf = document.getElementById('btool'),
     stf = document.getElementById('bst'), sortf = document.getElementById('bsort'),
@@ -142,8 +146,7 @@ function render(resetPage){
     if (st === 'ranked' && (r.state === 'pending')) return false;
     if (st && st !== 'ranked' && st !== 'verified' && r.state !== st) return false;
     if (needle){
-      var hay = (r.title + ' ' + r.cat + ' ' + r.authors.join(' ') + ' ' + r.id).toLowerCase();
-      if (hay.indexOf(needle) === -1) return false;
+      if (r._hay.indexOf(needle) === -1) return false;
     }
     return true;
   });
@@ -187,7 +190,16 @@ function render(resetPage){
   syncUrl();
 }
 
-[q, sysf, grpf, toolf, stf, sortf].forEach(function(el){
+var bqTimer = null;
+if (q) {
+  q.addEventListener('input', function(){
+    clearTimeout(bqTimer);
+    if (!q.value) { render(true); return; }
+    bqTimer = setTimeout(function(){ render(true); }, 120);
+  });
+  q.addEventListener('change', function(){ clearTimeout(bqTimer); render(true); });
+}
+[sysf, grpf, toolf, stf, sortf].forEach(function(el){
   if (!el) return;
   el.addEventListener('input', function(){ render(true); });
   el.addEventListener('change', function(){ render(true); });

@@ -1,7 +1,7 @@
 // toolAssisted.run — the landing page: the run grids (the lists and Random
 // picks) and the Bluesky feed in the News & Events column. Moved out of
 // app.js: these (.homegrid, #bskyfeed) exist only on the home page.
-import { escapeHtml, rel } from './app.js';
+import { escapeHtml, rel, initBlurhashes } from './app.js';
 
 // ---- the run grids: Freshly archived, Most liked, Most viewed, Random picks ----
 // Each is a grid four across (two on a phone) that starts with a few rows.
@@ -184,6 +184,7 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
       queue.splice(0, take).forEach(function (card) {
         grid.insertBefore(card, tile);
       });
+      initBlurhashes(grid);
       busy = false;
       if (tile) {
         tile.removeAttribute('aria-busy');
@@ -231,6 +232,7 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
     tile = makeTile(null, what);
     grid.appendChild(tile);
     paintTile();
+    initBlurhashes(grid);
   });
 });
 

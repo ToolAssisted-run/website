@@ -10,14 +10,29 @@ function initRunVideoFloat() {
   const player = document.getElementById('run-player');
   const frame = player && player.querySelector('iframe');
   if (!stage || !player || !frame) return;
+  if (player.dataset?.floatInit) return;
+  if (player.dataset) player.dataset.floatInit = '1';
   const inlineRect = player.getBoundingClientRect();
   const playerAspect =
     inlineRect.width > 0 && inlineRect.height > 0
       ? inlineRect.width / inlineRect.height
       : 16 / 9;
 
-  const anchor = document.createElement('div');
-  const shell = document.createElement('div');
+  // Adopt static wrapper elements rendered by run_pages.html so #run-player
+  // and its <iframe> are never moved in the DOM (avoiding a double iframe load).
+  let shell = player.closest ? player.closest('.run-video-float') : null;
+  let anchor = shell?.previousElementSibling?.classList.contains(
+    'run-video-anchor'
+  )
+    ? shell.previousElementSibling
+    : document.getElementById('run-video-anchor');
+  const adopted = Boolean(shell && anchor);
+  if (!adopted) {
+    anchor = document.createElement('div');
+    shell = document.createElement('div');
+    shell.className = 'run-video-float';
+    anchor.className = 'run-video-anchor';
+  }
   const bar = document.createElement('div');
   const title = document.createElement('span');
   const close = document.createElement('button');
@@ -35,9 +50,7 @@ function initRunVideoFloat() {
   let pointerOverPlayer = false;
   let savedGeometry = null;
 
-  shell.className = 'run-video-float';
   shell.style.setProperty('--run-video-aspect', playerAspect);
-  anchor.className = 'run-video-anchor';
   bar.className = 'run-video-float-bar';
   title.className = 'run-video-float-title';
   title.textContent = 'Run encode';
@@ -46,9 +59,13 @@ function initRunVideoFloat() {
   close.setAttribute('aria-label', 'Close floating video');
   close.textContent = '×';
   bar.append(title, close);
-  player.parentNode.insertBefore(anchor, player);
-  player.parentNode.insertBefore(shell, player);
-  shell.append(bar, player);
+  if (adopted) {
+    shell.insertBefore(bar, player);
+  } else {
+    player.parentNode.insertBefore(anchor, player);
+    player.parentNode.insertBefore(shell, player);
+    shell.append(bar, player);
+  }
   grips.forEach(function (item) {
     const grip = document.createElement('span');
     grip.className = 'run-video-float-grip ' + item[0];

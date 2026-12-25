@@ -22,19 +22,26 @@
   function paint(resetPage){
     if (resetPage) curPage = 1;
     var allRows = Array.prototype.slice.call(box.querySelectorAll('tbody tr'));
-    var visibleRows = allRows.filter(function(tr){ return tr.dataset.filtered !== '1'; });
-    var total = visibleRows.length;
+    var total = 0;
+    for (var i = 0; i < allRows.length; i++) {
+      if (allRows[i].dataset.filtered !== '1') total++;
+    }
     var totalPages = Math.max(1, Math.ceil(total / pageSize));
     if (curPage > totalPages) curPage = totalPages;
     if (curPage < 1) curPage = 1;
 
     var start = (curPage - 1) * pageSize;
     var end = start + pageSize;
-
-    allRows.forEach(function(tr){
-      var idx = visibleRows.indexOf(tr);
-      tr.style.display = (idx >= start && idx < end) ? '' : 'none';
-    });
+    var visIdx = 0;
+    for (var j = 0; j < allRows.length; j++) {
+      var tr = allRows[j];
+      if (tr.dataset.filtered === '1') {
+        tr.style.display = 'none';
+      } else {
+        tr.style.display = (visIdx >= start && visIdx < end) ? '' : 'none';
+        visIdx++;
+      }
+    }
 
     if (total <= 0) {
       pagBox.innerHTML = '';
