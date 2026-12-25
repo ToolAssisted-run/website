@@ -72,15 +72,14 @@ data-last="{{ 1 if gr.get('synthetic') else 0 }}" href="../groups/{{ gr['key'] }
 {% macro library_controls() %}
 {# The sort / filter bar shared by the systems and groups pages:
    sorts by ★ stars, visits, release date; can hide unofficial games. #}
-<div class="libbar">
-  <div class="libsort">
-    <span class="liblabel">Sort:</span>
-    <button type="button" class="btn quiet lsort on" data-mode="stars">★ Stars</button>
-    {% if visits_known %}<button type="button" class="btn quiet lsort" data-mode="views">{{ EYE_ICON }} Views</button>{% endif %}
-    <button type="button" class="btn quiet lsort" data-mode="released">Release date</button>
-    <button type="button" class="btn quiet lsort" data-mode="title">Title</button>
-  </div>
-  <label class="libhide check" title="Hides games flagged unofficial"><input type="checkbox" id="hide-unofficial"> Hide unofficial</label>
+<div class="dimrow libctl">
+  <span class="dimsub nogap"><span class="dimname">Sort</span>
+    <button type="button" class="dimopt lsort on" data-mode="stars"><span class="starglyph">★</span> Stars</button>
+    {% if visits_known %}<button type="button" class="dimopt lsort" data-mode="views">{{ EYE_ICON }} Views</button>{% endif %}
+    <button type="button" class="dimopt lsort" data-mode="released">Release date</button>
+    <button type="button" class="dimopt lsort" data-mode="title">Title</button>
+  </span>
+  <label class="dimsub libhide check" title="Hides games flagged unofficial"><input type="checkbox" id="hide-unofficial" autocomplete="off"> Hide unofficial</label>
 </div>
 <script>
 // client-side sort and unofficial-toggle for the library grid

@@ -1593,8 +1593,10 @@ archivist, module responsibilities). What matters designwise:
   arrows, attachment actions), and sinks onto that edge when pressed. That
   edge is what tells a button from a badge or a chip, which are flat. It is a
   line, never a blurred shadow, and the press takes one frame. A key that is
-  held stays down: the sort that is on, the page you are on, a fold that is
-  open. One that cannot be pressed sits down too. Variants name their edge
+  held stays down: the page you are on, a fold that is open, the playing
+  encode. Sort, view and category selectors use flat `.dimopt` pills on one
+  level, with the active option highlighted in green. One that cannot be
+  pressed sits down too. Variants name their edge
   colour (`--edge`) and never their own shadow, so pressed and disabled look
   the same on all of them. A `<button>` and a link styled as one stand the
   same height.

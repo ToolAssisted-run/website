@@ -2393,6 +2393,7 @@ img.blurhash-loaded {
 
 .libctl {
   margin: 0 0 12px;
+  gap: 10px 24px;
 }
 
 .libhide {
@@ -2400,6 +2401,10 @@ img.blurhash-loaded {
   color: var(--muted);
   cursor: pointer;
   gap: 6px;
+}
+
+.libctl .libhide {
+  margin: 0;
 }
 
 .authline-experts {
@@ -3200,6 +3205,9 @@ input.bad {
 }
 
 .dimopt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 7px 14px;
   border: 3px solid var(--hairs);
   border-radius: 8px;
@@ -3207,6 +3215,7 @@ input.bad {
   color: var(--muted);
   font: inherit;
   font-size: 0.86rem;
+  line-height: 1.2;
   cursor: pointer;
 }
 

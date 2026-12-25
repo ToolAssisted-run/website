@@ -186,11 +186,23 @@ async function look(url, width, view) {
           size: Number(parseFloat(getComputedStyle(el).fontSize).toFixed(1)),
         };
       });
+      const lsorts = [...document.querySelectorAll('.lsort')]
+        .filter(shown)
+        .map((el) => {
+          const b = el.getBoundingClientRect();
+          return {
+            mode: el.dataset.mode || '',
+            on: el.classList.contains('on'),
+            top: Math.round(b.top),
+            bottom: Math.round(b.bottom),
+            h: Math.round(b.height),
+          };
+        });
       return {
         news,
         docWidth: document.documentElement.scrollWidth,
         viewport: window.innerWidth,
-        tiles, collages, collapsed, nav, stats, h1, fileshas,
+        tiles, collages, collapsed, nav, stats, h1, fileshas, lsorts,
         cards: [...document.querySelectorAll('.card')].filter(shown).length,
       };
     });
@@ -322,6 +334,8 @@ def main():
             {'name': 'run-desktop', 'url': f'{base}/runs/M900901/', 'width': 1280, 'view': None},
             {'name': 'run-tablet', 'url': f'{base}/runs/M900901/', 'width': 900, 'view': None},
             {'name': 'group', 'url': f'{base}/groups/four/', 'width': 360, 'view': None},
+            {'name': 'group-desktop', 'url': f'{base}/groups/four/', 'width': 1280, 'view': None},
+            {'name': 'system-desktop', 'url': f'{base}/systems/nes/', 'width': 1280, 'view': None},
             {'name': 'game', 'url': f'{base}/games/nes/testgame/', 'width': 360, 'view': None},
             {'name': 'games-list', 'url': f'{base}/games/', 'width': 360, 'view': 'list'},
             {'name': 'authors', 'url': f'{base}/authors/', 'width': 360, 'view': None},
@@ -357,11 +371,39 @@ def main():
             # measurements rather than call the site broken
             print('NOTE layout checks skipped: ' + proc.stderr.strip().splitlines()[-1]
                   if proc.stderr.strip() else 'NOTE layout checks skipped: chrome would not start')
-            print('---', len(failures), 'failures')
+                # Group and system sort pills (#128): every sort button on a row aligns
+        # at the exact same vertical height, active sort included
+        for name in ('group-desktop', 'system-desktop'):
+            lsorts = data[name].get('lsorts') or []
+            ck(f'{name}: library sort pills rendered with one active',
+               len(lsorts) >= 3 and sum(1 for b in lsorts if b['on']) == 1,
+               str(lsorts))
+            if lsorts:
+                tops = [b['top'] for b in lsorts]
+                heights = [b['h'] for b in lsorts]
+                ck(f'{name}: all sort pills share the same vertical alignment and height',
+                   max(tops) - min(tops) <= 1 and max(heights) - min(heights) <= 1,
+                   str(lsorts))
+
+    print('---', len(failures), 'failures')
             sys.exit(1 if failures else 0)
         if proc.returncode != 0:
             ck('the browser drives the built site', False, proc.stderr[-400:])
-            print('---', len(failures), 'failures')
+                # Group and system sort pills (#128): every sort button on a row aligns
+        # at the exact same vertical height, active sort included
+        for name in ('group-desktop', 'system-desktop'):
+            lsorts = data[name].get('lsorts') or []
+            ck(f'{name}: library sort pills rendered with one active',
+               len(lsorts) >= 3 and sum(1 for b in lsorts if b['on']) == 1,
+               str(lsorts))
+            if lsorts:
+                tops = [b['top'] for b in lsorts]
+                heights = [b['h'] for b in lsorts]
+                ck(f'{name}: all sort pills share the same vertical alignment and height',
+                   max(tops) - min(tops) <= 1 and max(heights) - min(heights) <= 1,
+                   str(lsorts))
+
+    print('---', len(failures), 'failures')
             sys.exit(1)
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         ck('the browser drives the built site', True)
@@ -454,6 +496,20 @@ def main():
             ck(f'{name}: does not scroll sideways',
                page['docWidth'] <= page['viewport'] + 1,
                f'{page["docWidth"]} > {page["viewport"]}')
+
+        # Group and system sort pills (#128): every sort button on a row aligns
+        # at the exact same vertical height, active sort included
+        for name in ('group-desktop', 'system-desktop'):
+            lsorts = data[name].get('lsorts') or []
+            ck(f'{name}: library sort pills rendered with one active',
+               len(lsorts) >= 3 and sum(1 for b in lsorts if b['on']) == 1,
+               str(lsorts))
+            if lsorts:
+                tops = [b['top'] for b in lsorts]
+                heights = [b['h'] for b in lsorts]
+                ck(f'{name}: all sort pills share the same vertical alignment and height',
+                   max(tops) - min(tops) <= 1 and max(heights) - min(heights) <= 1,
+                   str(lsorts))
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)
