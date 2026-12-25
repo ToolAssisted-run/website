@@ -1890,9 +1890,9 @@ archivist, module responsibilities). What matters designwise:
   `RESTORE.md` in `infra/vps/`). Two crons ship to encrypted Infomaniak Swiss
   Backup rclone crypt remotes (config in root's `rclone.conf` on the VPS; keep
   the crypt passphrases / `rclone.conf` backed up offline in the operator's
-  password manager): Discourse dumps daily (04:30, `ship-discourse-backups`,
-  30-day retention; 5 kept locally), and the whole site's state daily (04:45,
-  `ship-site-backups` → `sitecrypt:`, 30-day retention): staged on disk-backed
+  password manager): Discourse dumps daily (04:30, `ship-discourse-backups` →
+  `discoursecrypt:`, 30-day retention; 5 kept locally), and the whole site's
+  state daily (04:45, `ship-site-backups` → `sitecrypt:`, 30-day retention): staged on disk-backed
   `/var/tmp`, creating and verifying (`git bundle verify`, `tar -tzf`) a
   full-history git bundle of the archive, one of the website repo, and a state
   tarball carrying mandatory and optional operational files (visits, spool,

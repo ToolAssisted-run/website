@@ -1,8 +1,9 @@
 # Restoring toolassisted.run from a Swiss Backup snapshot
 
 Everything needed lives in encrypted Infomaniak Swiss Backup rclone remotes
-(`sitecrypt:` -> `swissbackup:site-backups-enc`, `corpuscrypt:` ->
-`swissbackup:corpus-backups-enc`, plus Discourse backups). Keep the rclone
+(`sitecrypt:` -> `swissbackup:site-backups-enc`, `discoursecrypt:` ->
+`swissbackup:discourse-backups-enc`, `corpuscrypt:` ->
+`swissbackup:corpus-backups-enc`). Keep the rclone
 crypt passwords / `rclone.conf` safely stored offline in the operator's
 password manager; without them the encrypted snapshots cannot be decrypted.
 
@@ -13,7 +14,7 @@ A fresh Ubuntu 24.04 LTS VPS plus one day's snapshot restores the whole site.
     rclone copy sitecrypt:archive-<DAY>.bundle .
     rclone copy sitecrypt:website-<DAY>.bundle .
     rclone copy sitecrypt:state-<DAY>.tar.gz .
-    rclone copy <discourse-remote>:<newest>.tar.gz .
+    rclone copy discoursecrypt:<newest>.tar.gz .
     rclone copy corpuscrypt:tasvideos-<DAY>.bundle .   # optional (Mondays)
 
 Verify integrity before restoring:
@@ -56,26 +57,23 @@ The GitHub repos (`archive`, `website`, `tasvideos-dumps` mirror) are the
 primary copies; these bundles exist so that a snapshot alone suffices even if
 GitHub is unreachable.
 
-## 3. Enabling Cloudflare Authenticated Origin Pulls (mTLS)
+## 3. Cloudflare Authenticated Origin Pulls (mTLS)
 
-Authenticated Origin Pulls ensures the VPS rejects all direct HTTPS requests
-that bypass Cloudflare's edge and WAF:
+Authenticated Origin Pulls is enabled on both HTTPS vhosts (`toolassisted.conf`
+and `forum.conf` include `snippets/cloudflare-aop.conf`), rejecting all direct
+HTTPS requests that bypass Cloudflare's edge and WAF. On a fresh host without
+`/etc/nginx/certs/cloudflare-aop.pem` and `/etc/nginx/snippets/cloudflare-aop.conf`
+from the state backup, reinstall them before reloading nginx:
 
-1. In the Cloudflare dashboard for `toolassisted.run`, go to
-   **SSL/TLS -> Origin Server** and toggle **Authenticated Origin Pulls** ON.
-2. On the VPS, install Cloudflare's official Authenticated Origin Pulls CA
-   certificate and enable the snippet:
+    sudo install -d -m 755 /etc/nginx/certs && \
+    sudo curl -fsSL https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem \
+      -o /etc/nginx/certs/cloudflare-aop.pem && \
+    sudo chmod 644 /etc/nginx/certs/cloudflare-aop.pem && \
+    sudo install -m 644 -o root -g root \
+      /opt/archivist/website/infra/nginx/cloudflare-aop.conf.example \
+      /etc/nginx/snippets/cloudflare-aop.conf
 
-       sudo install -d -m 755 /etc/nginx/certs && \
-       sudo curl -fsSL https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem \
-         -o /etc/nginx/certs/cloudflare-aop.pem && \
-       sudo chmod 644 /etc/nginx/certs/cloudflare-aop.pem && \
-       sudo cp /opt/archivist/website/infra/nginx/cloudflare-aop.conf.example \
-         /etc/nginx/snippets/cloudflare-aop.conf
-
-3. Uncomment `include snippets/cloudflare-aop.conf;` in
-   `infra/nginx/toolassisted.conf` and `infra/nginx/forum.conf`, commit, and
-   deploy (`tar-site-sync` runs `nginx -t` and rolls back automatically on any
-   config error). Verify that `https://toolassisted.run/` succeeds via
-   Cloudflare while a direct `curl --resolve toolassisted.run:443:179.237.98.196 https://toolassisted.run/`
-   is rejected with HTTP 400 ("No required SSL certificate was sent").
+Verify that **SSL/TLS -> Origin Server -> Authenticated Origin Pulls (Global)**
+is ON in Cloudflare, `https://toolassisted.run/` succeeds via Cloudflare, and a
+direct `curl --resolve toolassisted.run:443:179.237.98.196 https://toolassisted.run/`
+is rejected with HTTP 400 ("No required SSL certificate was sent").
