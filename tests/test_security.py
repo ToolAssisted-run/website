@@ -851,6 +851,36 @@ def main():
             ck('zip attachment containing a Unix symlink is refused',
                code == 400 and 'not a regular file' in str(r), f'{code} {r}')
 
+            # atomic_write_text falls back to in-place write when a writable
+            # state file sits inside a read-only parent directory (as
+            # /opt/archivist/visits.json does on the VPS), while still refusing
+            # read-only files.
+            sys.path.insert(0, str(REPO / 'archivist'))
+            import webutil as _webutil
+            if os.geteuid() != 0:
+                ro_dir = td / 'ro_parent'
+                ro_dir.mkdir()
+                wf = ro_dir / 'visits.json'
+                wf.write_text('{"a": 1}', encoding='utf-8')
+                rf = ro_dir / 'locked.json'
+                rf.write_text('{"b": 2}', encoding='utf-8')
+                os.chmod(rf, 0o444)
+                os.chmod(ro_dir, 0o555)
+                try:
+                    _webutil.atomic_write_text(wf, '{"a": 2}')
+                    ck('atomic_write_text updates writable file inside read-only parent dir',
+                       wf.read_text(encoding='utf-8') == '{"a": 2}')
+                    blocked = False
+                    try:
+                        _webutil.atomic_write_text(rf, '{"b": 3}')
+                    except PermissionError:
+                        blocked = True
+                    ck('atomic_write_text still refuses read-only file inside read-only parent dir',
+                       blocked)
+                finally:
+                    os.chmod(ro_dir, 0o755)
+                    os.chmod(rf, 0o644)
+
             # ---------------- the archive is still sane ----------------
             # writes go out to origin in the background: the check reads origin
             ck('every write reached origin', mkarchive.wait_pushed(work, origin, timeout=120))

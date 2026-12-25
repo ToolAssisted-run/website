@@ -31,16 +31,33 @@ def atomic_write_text(path, text, encoding='utf-8', stage_dir=None):
 
     Preserves honest EACCES errors on read-only existing files (so root-owned
     strays are reported rather than bypassed) and prevents truncated/torn reads
-    under concurrent access or crashes.
+    under concurrent access or crashes. When the parent directory is
+    deliberately non-writable (such as root-owned /opt/archivist/ holding
+    archivist-owned visits.json or notify-spool.json), falls back to an
+    in-place write with flush + fsync on the already-writable file.
     """
     target = pathlib.Path(path)
-    if target.exists() and not os.access(target, os.W_OK):
+    exists = target.exists()
+    if exists and not os.access(target, os.W_OK):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if not exists:
+        target.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = pathlib.Path(stage_dir) if stage_dir and pathlib.Path(stage_dir).is_dir() else target.parent
     tmp_path = None
     try:
-        fd, tmp_name = tempfile.mkstemp(prefix='.tar-write-', suffix='.tmp', dir=str(tmp_dir))
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix='.tar-write-', suffix='.tmp', dir=str(tmp_dir))
+        except PermissionError:
+            if not (exists and os.access(target, os.W_OK)):
+                raise
+            with open(target, 'w', encoding=encoding) as fh:
+                fh.write(text)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            return
         tmp_path = pathlib.Path(tmp_name)
         with os.fdopen(fd, 'w', encoding=encoding) as fh:
             fh.write(text)
