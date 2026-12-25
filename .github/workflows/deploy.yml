@@ -1,9 +1,9 @@
 name: Build and deploy
 
-# Website-side deploy: every push to main rebuilds the LIVE SITE at
-# toolassisted.run (live at the root since 2026-08-15; the old
-# /stage indirection is gone). The archive repo has the twin workflow that
-# fires on content changes.
+# Website-side deploy: every push to main tests and deploys the LIVE SITE at
+# toolassisted.run (live at the root since 2026-08-15; the old /stage
+# indirection is gone). The archive repo has the twin workflow that fires on
+# content changes to keep the GitHub Pages hot standby current.
 
 on:
   push:
@@ -23,26 +23,32 @@ on:
   schedule:
     - cron: '23 */6 * * *'
 
-concurrency:
-  group: deploy-site
-  cancel-in-progress: false
+# Least privilege at workflow level; each job grants only what it needs.
+permissions: {}
+
+# Concurrency is scoped to the deploy jobs (sync-vps and deploy) rather than
+# the whole workflow so archive-content dispatches never cancel queued push
+# test runs and consecutive pushes never drop an earlier push's scope diff.
 
 jobs:
-  # What this push touched. The archivist suite is five minutes of real git
+  # What this push touched. The archivist suite is several minutes of real git
   # commits; a push that changes neither the archivist nor that suite's own
   # harness does not wait for it. Anything unclear (no base, a force push)
   # counts as touched: the slow path is the safe one.
   scope:
     if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
       archivist: ${{ steps.diff.outputs.archivist }}
       layout: ${{ steps.diff.outputs.layout }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: diff
         env:
           BEFORE: ${{ github.event.before }}
@@ -56,17 +62,17 @@ jobs:
           fi
           changed=$(git diff --name-only "$BEFORE" "${{ github.sha }}")
           echo "$changed"
-          if echo "$changed" | grep -qE '^(archivist/|generator/|assets/|tests/|infra/|\.github/|\.htaccess)'; then
+          if echo "$changed" | grep -qE '^(archivist/|generator/|assets/|tests/|infra/|\.github/|\.htaccess|requirements-lock\.txt)'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
-          if echo "$changed" | grep -qE '^(archivist/|tests/test_archivist\.py|tests/test_robustness\.py|tests/test_security\.py|tests/mkarchive\.py|\.github/workflows/)'; then
+          if echo "$changed" | grep -qE '^(archivist/|tests/test_archivist\.py|tests/test_robustness\.py|tests/test_security\.py|tests/mkarchive\.py|\.github/workflows/|requirements-lock\.txt)'; then
             echo "archivist=true" >> "$GITHUB_OUTPUT"
           else
             echo "archivist=false" >> "$GITHUB_OUTPUT"
           fi
-          if echo "$changed" | grep -qE '^(assets/|generator/templates/|generator/render\.py|generator/views/|tests/test_layout\.py|\.github/workflows/)'; then
+          if echo "$changed" | grep -qE '^(assets/|generator/templates/|generator/render\.py|generator/views/|tests/test_layout\.py|\.github/workflows/|requirements-lock\.txt)'; then
             echo "layout=true" >> "$GITHUB_OUTPUT"
           else
             echo "layout=false" >> "$GITHUB_OUTPUT"
@@ -74,48 +80,52 @@ jobs:
 
   # Gate: nothing deploys unless the test suites pass. Skipped when no code
   # changed, i.e. on the scheduled rebuild and on the archive's own content
-  # dispatch: the same commit already passed it, the archive repo ran its
-  # content tests before dispatching, and the build-completeness check below
-  # still guards the output. The fast suites run here; the archivist suite
-  # has a job of its own, in parallel, so the two never queue behind each other.
+  # dispatch: the same commit already passed it, and the build-completeness
+  # check below still guards the output. The fast suites run here; the
+  # archivist suite has a job of its own, in parallel, so the two never queue
+  # behind each other.
   test:
     needs: scope
     if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
         && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout website
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           path: website
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+          persist-credentials: false
 
       - name: Checkout archive
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           repository: ToolAssisted-run/archive
           path: archive
           ref: main
           fetch-depth: 0   # the generator reads arrival times from git history
+          persist-credentials: false
 
-      - name: Install test dependencies
-        run: pip install --quiet flask jsonschema pillow numpy markdown-it-py mdit-py-plugins linkify-it-py
+      - name: Install hash-locked test dependencies
+        run: pip install --quiet --require-hashes -r website/requirements-lock.txt
 
       - name: Cache Blurhash
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: website/.cache/blurhash.json
           key: blurhash-${{ runner.os }}-${{ hashFiles('archive/games/**/thumbnail.*', 'archive/games/**/thumb.*') }}
           restore-keys: |
             blurhash-${{ runner.os }}-
 
-      - uses: actions/setup-node@v4      # for app.js syntax checking
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
           node-version: '20'
 
       - name: Install the browser driver      # for the layout tests
         if: needs.scope.outputs.layout == 'true'
-        run: npm install --silent --no-save puppeteer-core
+        run: npm install --silent --no-save puppeteer-core@26.3.0
 
       - name: Generator tests
         run: python3 website/tests/test_generator.py archive
@@ -136,8 +146,18 @@ jobs:
         if: needs.scope.outputs.archivist == 'true'
         run: PYTHONPATH=$(python3 -m site --user-site) python3 website/tests/test_security.py archive
 
+      - name: Markup language tests
+        run: python3 website/tests/test_markup.py
+
+      - name: Notes upgrade tests
+        run: python3 website/tests/test_notes_upgrade.py
+
+      - name: Blurhash tests
+        run: python3 website/tests/test_blurhash.py
+
       - name: Preview parity tests
         run: python3 website/tests/test_preview_parity.py
+
       - name: Notes dialect tests
         run: python3 website/tests/test_wikitext.py
 
@@ -159,8 +179,6 @@ jobs:
         run: python3 website/tests/test_appjs_runtime.py
 
       # The script the sync-vps job below runs as root on the live origin.
-      # It went untested, and a push that touched only infra/ skipped this
-      # job altogether, which is how it came to pull the archive as root.
       - name: Deploy script tests
         run: python3 website/tests/test_deploy_script.py
 
@@ -175,23 +193,27 @@ jobs:
     needs: scope
     if: needs.scope.outputs.archivist == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout website
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           path: website
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+          persist-credentials: false
 
       - name: Checkout archive
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           repository: ToolAssisted-run/archive
           path: archive
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Install test dependencies
-        run: pip install --quiet flask jsonschema pillow numpy markdown-it-py mdit-py-plugins linkify-it-py
+      - name: Install hash-locked test dependencies
+        run: pip install --quiet --require-hashes -r website/requirements-lock.txt
 
       - name: Archivist tests
         # The suite launches the archivist with a stripped env (fresh HOME), so
@@ -200,22 +222,28 @@ jobs:
         run: PYTHONPATH=$(python3 -m site --user-site) python3 website/tests/test_archivist.py archive
 
   # The live origin: the VPS serves toolassisted.run from the archivist's
-  # freshest build. Code changes reach it after the full test suite has passed;
-  # archive content dispatches and scheduled rebuilds reach it here as well so
-  # the live origin stays in sync with the archive. The key is a forced-command
-  # SSH key: whatever is asked, the VPS only ever runs
-  # /usr/local/bin/tar-site-sync (pull, install, restart; the restart's startup
-  # build republishes the site).
+  # freshest build. Code changes reach it ONLY after scope + tests pass;
+  # archive-content dispatches and scheduled rebuilds skip sync-vps because
+  # the VPS archivist already rebuilds the site locally on every commit
+  # (preventing an archive dispatch from pulling untested website commits).
   sync-vps:
-    needs: [test, test-archivist]
-    if: always()
+    needs: [scope, test, test-archivist]
+    if: ${{ !cancelled()
+        && github.event_name != 'schedule'
+        && github.event.inputs.reason != 'archive-content'
+        && needs.scope.result == 'success'
         && (needs.test.result == 'success' || needs.test.result == 'skipped')
-        && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped')
+        && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped') }}
     runs-on: ubuntu-latest
+    permissions: {}
+    concurrency:
+      group: sync-vps
+      cancel-in-progress: false
     steps:
       - name: Pull, install and restart on the live origin
         env:
           KEY: ${{ secrets.VPS_SYNC_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           if [ -z "$KEY" ]; then
             echo "no VPS_SYNC_KEY secret; live origin not wired up yet"
@@ -223,17 +251,33 @@ jobs:
           fi
           install -m 600 /dev/null sync_key
           printf '%s\n' "$KEY" > sync_key
-          ssh -i sync_key -o StrictHostKeyChecking=accept-new \
+          install -m 600 /dev/null known_hosts
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > known_hosts
+          else
+            # Pinned ed25519 host key of the live origin (override with VPS_KNOWN_HOSTS on rotation).
+            printf '%s\n' '179.237.98.196 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG9uuGHjkBwqiwAn4SVsc7Jm/OonxQJqLKVbAxhPIDGC' > known_hosts
+          fi
+          ssh -i sync_key \
+              -o BatchMode=yes \
+              -o ConnectTimeout=20 \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile=known_hosts \
               ubuntu@179.237.98.196 sync
 
   # GitHub Pages stays fully deployed on every push and every content
   # dispatch: it is the hot standby — one DNS change brings the site back
   # if the live origin dies.
   deploy:
-    needs: [test, test-archivist]
-    if: always() && (needs.test.result == 'success' || needs.test.result == 'skipped')
-        && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped')
+    needs: [scope, test, test-archivist]
+    if: ${{ !cancelled()
+        && (needs.scope.result == 'success' || needs.scope.result == 'skipped')
+        && (needs.test.result == 'success' || needs.test.result == 'skipped')
+        && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped') }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-pages
+      cancel-in-progress: false
     permissions:
       contents: read
       pages: write
@@ -243,24 +287,26 @@ jobs:
       url: ${{ steps.pages.outputs.page_url || steps.pages_retry.outputs.page_url }}
     steps:
       - name: Checkout website
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           path: website
-          ref: main
+          ref: ${{ github.event_name == 'push' && github.sha || 'main' }}
+          persist-credentials: false
 
       - name: Checkout archive
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           repository: ToolAssisted-run/archive
           path: archive
           ref: main
           fetch-depth: 0   # the generator reads arrival times from git history
+          persist-credentials: false
 
-      - name: Install build dependencies
-        run: pip install --quiet pillow numpy markdown-it-py mdit-py-plugins linkify-it-py
+      - name: Install hash-locked build dependencies
+        run: pip install --quiet --require-hashes -r website/requirements-lock.txt
 
       - name: Cache Blurhash
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: website/.cache/blurhash.json
           key: blurhash-${{ runner.os }}-${{ hashFiles('archive/games/**/thumbnail.*', 'archive/games/**/thumb.*') }}
@@ -294,14 +340,14 @@ jobs:
       # The site moved here on 2026-08-17: the old plan's 10 MB quota had
       # become the binding limit on a site that grows with the archive.
       - name: Configure Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5
 
       # Re-run the WORKFLOW, never just this job: a job re-run uploads a second
       # artifact called github-pages into the same run, and deploy-pages then
       # refuses with "Multiple artifacts named github-pages" — which looks like
       # a new fault and is really the retry.
       - name: Upload the built site
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3
         with:
           path: site-build
 
@@ -311,7 +357,7 @@ jobs:
       # leaving the site a version behind until somebody notices.
       - name: Publish to Pages
         id: pages
-        uses: actions/deploy-pages@v4      # this IS the deploy since 2026-08-17
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
         continue-on-error: true
 
       - name: Wait out a transient refusal
@@ -321,7 +367,7 @@ jobs:
       - name: Publish to Pages (second attempt)
         id: pages_retry
         if: steps.pages.outcome == 'failure'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4
 
       - name: Verify
         run: |
