@@ -1435,7 +1435,7 @@ const { waitBuilt } = await import(""" + json.dumps(module_url(assets_dir, 'app.
 const calls1 = [];
 global.fetch = (url) => {
   calls1.push(String(url));
-  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, ready: true, serial: 42 }) });
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, live: true, serial: 42 }) });
 };
 const live1 = await new Promise((resolve) => waitBuilt(42, resolve));
 
@@ -1443,7 +1443,7 @@ const calls2 = [];
 global.fetch = (url) => {
   calls2.push(String(url));
   if (String(url).includes('/api/build/wait')) {
-    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, ready: false, busy: true }) });
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, live: false, busy: true }) });
   }
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ serial: 43 }) });
 };

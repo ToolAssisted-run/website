@@ -354,7 +354,7 @@ export function waitBuilt(serial, cb) {
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
-        if (j?.ok && j.ready) {
+        if (j?.ok && (j.live || j.ready)) {
           cb(true);
           return;
         }
