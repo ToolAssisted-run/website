@@ -18,10 +18,12 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
 from settings import ARCHIVE, LOG, VISITS_FILE
+from webutil import safe_subproc_env
 
 WEBSITE_DIR = pathlib.Path(os.environ.get('WEBSITE_DIR',
                                           str(ARCHIVE.parent / 'website')))
@@ -43,6 +45,14 @@ BUILD_TREE = pathlib.Path(os.environ.get('SITE_BUILD_TREE', str(SITE_DIR / '.arc
 _wake = threading.Event()
 _serial = {'n': 0}          # monotonic build names within one process life
 _last = {'ok': None, 'when': 0.0, 'error': None}   # observable via /api/health
+_last_lock = threading.Lock()
+_fail_state = {'streak': 0, 'alerted': False}
+
+
+def get_last():
+    """Thread-safe snapshot of the last site build status."""
+    with _last_lock:
+        return dict(_last)
 
 
 def enabled():
@@ -59,17 +69,14 @@ def request_build():
     _wake.set()
 
 
-def _incomplete(out, tree):
+def _incomplete(out, tree, expected_runs=None):
     """The same gate the Pages deploy applies: a partial build must never
-    replace a whole site. Returns the reason, or None when complete.
-
-    The runs are counted in `tree`, the snapshot the build read: the live
-    checkout gains a run whenever a submission lands mid-build, and counting
-    there refused every build that a write overtook."""
+    replace a whole site. Returns the reason, or None when complete."""
     for f in ('index.html', 'assets/app.js', 'assets/style.css', '404.html'):
         if not (out / f).exists():
             return f'missing {f}'
-    runs = len(list(tree.glob('games/*/*/runs/*/run.json')))
+    runs = (expected_runs if expected_runs is not None
+            else len(list(tree.glob('games/*/*/runs/*/run.json'))))
     rdir = out / 'runs'
     built = sum(1 for p in rdir.iterdir() if p.is_dir()) if rdir.is_dir() else 0
     if runs == 0 or built != runs:
@@ -81,11 +88,9 @@ def _incomplete(out, tree):
 
 def _swap(out):
     """Atomically point `current` at the new build by creating a symlink
-    beside it and renaming that symlink over `current`. A reader mid-request
-    keeps the directory it already opened; the next request gets the new site.
-    If an OSError prevents creating or renaming a symlink (for example when
-    symlinks aren't supported or across filesystems), fall back to copying
-    the build directory into `current` so the site remains available."""
+    beside it and renaming that symlink over `current`. On POSIX, never fall
+    back to unlinking/copying over `current` (which destroys the live site on
+    ENOSPC and permanently breaks atomic swaps)."""
     tmp = SITE_DIR / f'.current-{out.name}'
     _remove_swap_link(tmp)
     try:
@@ -95,7 +100,10 @@ def _swap(out):
         os.replace(tmp, SITE_DIR / 'current')
     except OSError:
         _remove_swap_link(tmp, ignore_errors=True)
-        _copy_current(out)
+        if os.name == 'nt':
+            _copy_current(out)
+        else:
+            raise
 
 
 def _remove_swap_link(path, ignore_errors=False):
@@ -127,7 +135,7 @@ def _prune():
                     key=lambda p: p.stat().st_mtime, reverse=True)
     keep, kept = set(), 0
     for p in builds:
-        if p.name == cur or kept < 2:
+        if p.name == cur or kept < 1:
             keep.add(p.name)
             kept += p.name != cur
     for p in builds:
@@ -135,29 +143,38 @@ def _prune():
             shutil.rmtree(p, ignore_errors=True)
 
 
+def _create_worktree(gitstore, sha):
+    """Create or recreate BUILD_TREE under gitstore.lock."""
+    shutil.rmtree(BUILD_TREE, ignore_errors=True)
+    with gitstore.lock:
+        gitstore.sh('git', 'worktree', 'prune', timeout=60)
+        gitstore.sh('git', 'worktree', 'add', '-q', '--detach', str(BUILD_TREE), sha, timeout=120)
+
+
 def _snapshot():
     """The archive as of its last commit, in BUILD_TREE, for the generator.
 
-    The commit is read under the write lock, which takes a moment; the
-    checkout happens without it, in a worktree of its own (its own index and
-    HEAD, the objects shared), so nothing a write does touches it. Builds
-    used to hold the write lock for the whole generator run so the tree
-    stayed still: 16 s on the host, and any write in that window waited for
-    all of it. Returns the tree to build from."""
+    Synchronizes worktree creation with gitstore.lock and self-repairs a
+    corrupted BUILD_TREE once instead of permanently trapping builds in the
+    300s live-checkout fallback.
+    """
     import gitstore
     with gitstore.lock:
-        sha = gitstore.sh('git', 'rev-parse', 'HEAD').stdout.strip()
+        sha = gitstore.sh('git', 'rev-parse', 'HEAD', timeout=30).stdout.strip()
 
     def tree_git(*args):
         return subprocess.run(['git', '-C', str(BUILD_TREE), *args], check=True,
                               capture_output=True, text=True, timeout=120)
+
     if not (BUILD_TREE / '.git').exists():
-        shutil.rmtree(BUILD_TREE, ignore_errors=True)
-        gitstore.sh('git', 'worktree', 'prune')
-        gitstore.sh('git', 'worktree', 'add', '-q', '--detach', str(BUILD_TREE), sha)
+        _create_worktree(gitstore, sha)
     else:
-        tree_git('checkout', '-q', '-f', '--detach', sha)
-        tree_git('clean', '-qfdx')
+        try:
+            tree_git('checkout', '-q', '-f', '--detach', sha)
+            tree_git('clean', '-qfdx')
+        except (subprocess.SubprocessError, OSError) as exc:
+            LOG.warning('repairing damaged build worktree (%s)', exc)
+            _create_worktree(gitstore, sha)
     return BUILD_TREE
 
 
@@ -165,41 +182,65 @@ def _build_once():
     """Build and publish one site snapshot."""
     import gitstore
     _serial['n'] += 1
-    out = SITE_DIR / f'build-{int(time.time())}-{_serial["n"]}'
+    SITE_DIR.mkdir(parents=True, exist_ok=True)
+    out = pathlib.Path(tempfile.mkdtemp(prefix=f'build-{int(time.time())}-{_serial["n"]}-',
+                                        dir=str(SITE_DIR)))
+    os.chmod(out, 0o755)
     t0 = time.time()
+    published = False
     try:
-        tree = _snapshot()
-        held = None
-    except Exception as e:                                     # noqa: BLE001
-        # no worktree to be had: build from the live checkout, holding the
-        # lock so the tree stays still, as before
-        LOG.warning('site build from the live checkout (no snapshot: %s)', e)
-        tree, held = ARCHIVE, gitstore.lock
-    if held:
-        held.acquire()
-    try:
-        r = subprocess.run([sys.executable, '-X', 'utf8', str(WEBSITE_DIR / 'generator' / 'build.py'),
-                            str(tree), str(out)],
-                           capture_output=True, text=True, timeout=BUILD_TIMEOUT,
-                           env={**os.environ, 'SITE_VISITS_FILE': str(VISITS_FILE)})
-    finally:
+        try:
+            tree = _snapshot()
+            held = None
+        except Exception as e:                                     # noqa: BLE001
+            LOG.warning('site build from the live checkout (no snapshot: %s)', e)
+            tree, held = ARCHIVE, gitstore.lock
+        expected_runs = None
         if held:
-            held.release()
-    if r.returncode != 0:
-        shutil.rmtree(out, ignore_errors=True)
-        raise RuntimeError(f'generator exited {r.returncode}: '
-                           f'{(r.stderr or r.stdout)[-800:]}')
-    problem = _incomplete(out, tree)
-    if problem:
-        shutil.rmtree(out, ignore_errors=True)
-        raise RuntimeError(f'build refused: {problem}')
-    _swap(out)
-    _prune()
-    LOG.info('site published: %s in %.2fs', out.name, time.time() - t0)
+            held.acquire()
+        try:
+            r = subprocess.run([sys.executable, '-X', 'utf8', str(WEBSITE_DIR / 'generator' / 'build.py'),
+                                str(tree), str(out)],
+                               capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+                               env=safe_subproc_env({'SITE_VISITS_FILE': str(VISITS_FILE)}))
+            if held:
+                expected_runs = len(list(tree.glob('games/*/*/runs/*/run.json')))
+        finally:
+            if held:
+                held.release()
+        if r.returncode != 0:
+            raise RuntimeError(f'generator exited {r.returncode}: '
+                               f'{(r.stderr or r.stdout)[-800:]}')
+        problem = _incomplete(out, tree, expected_runs=expected_runs)
+        if problem:
+            raise RuntimeError(f'build refused: {problem}')
+        _swap(out)
+        published = True
+        _prune()
+        LOG.info('site published: %s in %.2fs', out.name, time.time() - t0)
+    finally:
+        if not published:
+            shutil.rmtree(out, ignore_errors=True)
+            _prune()
+
+
+def _alert_build(msg):
+    try:
+        from notify import notify_discord
+        notify_discord(msg)
+    except Exception as exc:                                   # noqa: BLE001
+        LOG.warning('could not post build alert to Discord: %s', exc)
 
 
 def _worker():
     """Process queued site rebuilds in the background."""
+    # Refresh the archive off the main thread so startup never blocks port 8100.
+    try:
+        from gitstore import refresh_archive
+        refresh_archive(0)
+    except Exception as exc:                                   # noqa: BLE001
+        LOG.warning('startup archive refresh failed: %s', exc)
+    _prune()
     while True:
         _wake.wait()
         _wake.clear()
@@ -207,11 +248,21 @@ def _worker():
             continue
         try:
             _build_once()
-            _last.update(ok=True, when=time.time(), error=None)
+            with _last_lock:
+                _last.update(ok=True, when=time.time(), error=None)
+            if _fail_state['alerted']:
+                _alert_build('\u2705 Live site rebuilds have recovered and the site is current again.')
+            _fail_state.update(streak=0, alerted=False)
         except Exception as e:                                 # noqa: BLE001
             # the old build keeps serving; CI's Pages deploy is unaffected
-            _last.update(ok=False, when=time.time(), error=str(e)[:500])
+            with _last_lock:
+                _last.update(ok=False, when=time.time(), error=str(e)[:500])
             LOG.warning('site build failed, previous build keeps serving: %s', e)
+            _fail_state['streak'] += 1
+            if _fail_state['streak'] >= 2 and not _fail_state['alerted']:
+                _fail_state['alerted'] = True
+                _alert_build(f'\u26a0\ufe0f Live site builds have failed {_fail_state["streak"]} times '
+                             f'in a row (previous build keeps serving): {str(e)[:200]}')
 
 
 def start():
@@ -220,14 +271,6 @@ def start():
     if not enabled():
         LOG.info('site builder off: no website checkout at %s', WEBSITE_DIR)
         return
-    # /usr/local/bin/tar-site-sync is not ours to install: this service runs
-    # unprivileged and the script is root's. It replaces itself from the
-    # checkout on every deploy, which is the one place that can.
-    try:
-        from gitstore import refresh_archive
-        refresh_archive(0)
-    except Exception as exc:                                   # noqa: BLE001
-        LOG.warning('startup archive refresh failed: %s', exc)
     SITE_DIR.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=_worker, daemon=True).start()
     _wake.set()   # the site this process starts serving should be current

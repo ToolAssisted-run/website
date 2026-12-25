@@ -34,7 +34,13 @@ SUBMIT_KEY = os.environ['SUBMIT_KEY']
 
 BRANCH = os.environ.get('ARCHIVIST_BRANCH', 'main')
 
-GIT_SSH = os.environ.get('GIT_SSH_COMMAND', 'ssh -i /opt/archivist/deploy_key -o StrictHostKeyChecking=accept-new')
+GIT_SSH = os.environ.get(
+    'GIT_SSH_COMMAND',
+    'ssh -i /opt/archivist/deploy_key -o IdentitiesOnly=yes '
+    '-o BatchMode=yes -o ConnectTimeout=15 '
+    '-o ServerAliveInterval=15 -o ServerAliveCountMax=3 '
+    '-o StrictHostKeyChecking=accept-new',
+)
 
 DISCOURSE_URL = os.environ.get('DISCOURSE_URL', 'https://forum.toolassisted.run')
 

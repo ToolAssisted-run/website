@@ -37,6 +37,18 @@ from notify import (
     notify_discord,
     profile_slug,
 )
+from webutil import atomic_write_text
+
+
+def _archive_write_json(path, doc, ensure_ascii=True):
+    """Atomically write an archive JSON file, staging in .git when available."""
+    git_dir = ARCHIVE / '.git'
+    stage = git_dir if git_dir.is_dir() else None
+    atomic_write_text(
+        path,
+        json.dumps(doc, indent=1, ensure_ascii=ensure_ascii, allow_nan=False) + '\n',
+        stage_dir=stage,
+    )
 
 def _superseded(username):
     """True when an approved claim has already given this person another name.
@@ -110,9 +122,9 @@ def ensure_member(name):
         rec = json.loads(afile.read_text())
         if not rec.get('claimed'):
             rec['claimed'] = True
-            afile.write_text(json.dumps(rec, indent=1) + '\n')
+            _archive_write_json(afile, rec)
         return
-    afile.write_text(json.dumps({'username': name, 'claimed': True}, indent=1) + '\n')
+    _archive_write_json(afile, {'username': name, 'claimed': True})
 
 def sync_status(r):
     """status is a checked cache of the rosters — keep it exactly as CI derives it.
@@ -143,7 +155,7 @@ def append_role_event(event):
            else {'comment': 'Every grant and every removal of a role, in order.',
                  'events': []})
     doc['events'].append(event)
-    p.write_text(json.dumps(doc, indent=1) + '\n')
+    _archive_write_json(p, doc)
 
 def holds_any_role(user):
     """Does this member hold a role at all, in force or not?
@@ -221,7 +233,7 @@ def load_groups():
 def save_groups(doc):
     """Write group definitions to the archive."""
     doc['groups'].sort(key=lambda g: g['title'].lower())
-    (ARCHIVE / 'groups.json').write_text(json.dumps(doc, indent=1) + '\n')
+    _archive_write_json(ARCHIVE / 'groups.json', doc)
 
 def covers_group(user, gr):
     """May this expert speak for this group?
@@ -253,7 +265,7 @@ def log_deletion(kind, key, title, by, reason, moved_to=None):
     if moved_to:
         entry['movedTo'] = moved_to
     doc['events'].append(entry)
-    p_.write_text(json.dumps(doc, indent=1) + '\n')
+    _archive_write_json(p_, doc)
 
 def log_edit(kind, key, field, old_v, new_v, by, reason):
     """Git history carries the diff; this log carries the account: what field
@@ -267,7 +279,7 @@ def log_edit(kind, key, field, old_v, new_v, by, reason):
                           'from': str(old_v)[:300], 'to': str(new_v)[:300],
                           'by': by, 'date': time.strftime('%Y-%m-%d', time.gmtime()), 'at': now_iso(),
                           'reason': reason})
-    p_.write_text(json.dumps(doc, indent=1) + '\n')
+    _archive_write_json(p_, doc)
 
 def is_uncl_run(r):
     """Check whether a run is in the unclassified category."""
@@ -289,8 +301,13 @@ def next_report_id():
     """Allocate the next report identifier."""
     ids = [0]
     for rj in ARCHIVE.glob('games/*/*/runs/*/run.json'):
-        for rep in json.loads(rj.read_text()).get('reports', []):
-            ids.append(rep['id'])
+        try:
+            reps = json.loads(rj.read_text()).get('reports', [])
+        except (OSError, ValueError):
+            continue
+        for rep in reps:
+            if isinstance(rep.get('id'), int):
+                ids.append(rep['id'])
     return max(ids) + 1
 
 SCOPE_GAME_RE = re.compile(r'[a-z0-9-]+/[a-z0-9-]+')
@@ -391,7 +408,7 @@ def load_claims():
 
 def save_claims(doc):
     """Write identity claims to the archive."""
-    (ARCHIVE / 'claims.json').write_text(json.dumps(doc, indent=1) + '\n')
+    _archive_write_json(ARCHIVE / 'claims.json', doc)
 
 def may_decide_claims(user):
     """The Steering Committee assesses identity. Nobody else, on any route.
@@ -415,13 +432,13 @@ def expert_covers_system(user, system_key):
     scopes = {e['scope'] for e in load_experts() if e['user'].lower() == user.lower()}
     return system_key in scopes
 
-ARCHIVE_EMULATORS = ARCHIVE / 'emulators.json'
 SITE_EMULATORS = pathlib.Path(__file__).resolve().parent.parent / 'assets' / 'emulators.json'
 
 def load_emulators():
     """Read system emulator presets from the archive."""
-    if ARCHIVE_EMULATORS.exists():
-        p = ARCHIVE_EMULATORS
+    archive_emulators = ARCHIVE / 'emulators.json'
+    if archive_emulators.exists():
+        p = archive_emulators
     elif SITE_EMULATORS.exists():
         p = SITE_EMULATORS
     else:
@@ -429,7 +446,7 @@ def load_emulators():
     return json.loads(p.read_text(encoding='utf-8'))
 
 def save_emulators(doc):
-    """Write system emulator presets to the archive."""
+    """Write system emulator presets to the archive (never mutating the website checkout)."""
     clean_doc = {}
     if 'systems' in doc and isinstance(doc['systems'], dict):
         clean_doc['systems'] = _ordered_emulator_systems(doc['systems'])
@@ -441,13 +458,7 @@ def save_emulators(doc):
         if k not in clean_doc:
             clean_doc[k] = v
 
-    ARCHIVE_EMULATORS.parent.mkdir(parents=True, exist_ok=True)
-    ARCHIVE_EMULATORS.write_text(json.dumps(clean_doc, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
-    if SITE_EMULATORS.exists():
-        try:
-            SITE_EMULATORS.write_text(json.dumps(clean_doc, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
-        except Exception:
-            pass
+    _archive_write_json(ARCHIVE / 'emulators.json', clean_doc, ensure_ascii=False)
 
 
 def _ordered_emulator_systems(systems):

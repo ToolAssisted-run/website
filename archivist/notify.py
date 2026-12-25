@@ -25,6 +25,7 @@ from settings import (
     NOTIFY_LINK_WAIT,
     fold_accents,
 )
+from webutil import atomic_write_text
 
 def wait_until_live(url, deadline, poll=15):
     """Block until the URL answers 200, or the deadline passes. Returns
@@ -128,9 +129,9 @@ def _spool_read():
         return []
 
 def _spool_write(items):
-    """Persist the notification spool to disk."""
+    """Atomically persist the notification spool to disk."""
     try:
-        SPOOL.write_text(json.dumps(items))
+        atomic_write_text(SPOOL, json.dumps(items))
     except OSError as exc:
         LOG.warning('notify spool not writable: %s', exc)
 

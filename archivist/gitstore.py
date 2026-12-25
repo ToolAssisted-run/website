@@ -37,13 +37,16 @@ from settings import (
 from identity import (
     _renames,
 )
+from webutil import safe_subproc_env
 
 lock = threading.RLock()   # re-entrant: a refresh may be taken inside a locked section
+_sync_exec_lock = threading.Lock()   # serializes sync_once (never held while taking lock)
 
-def sh(*args, **kw):
-    """Run a git command in the archive checkout."""
+def sh(*args, timeout=60, **kw):
+    """Run a git command in the archive checkout with a default timeout."""
     return subprocess.run(args, cwd=ARCHIVE, check=True, capture_output=True,
-                          text=True, env={**os.environ, 'GIT_SSH_COMMAND': GIT_SSH}, **kw)
+                          text=True, timeout=timeout,
+                          env={**os.environ, 'GIT_SSH_COMMAND': GIT_SSH}, **kw)
 
 def next_id():
     """Reserve the next unused run identifier."""
@@ -144,16 +147,21 @@ def checkout_branch():
     Local and immediate: nothing here waits on GitHub. Whatever a failed
     request left behind is discarded (an untracked half-written file, a
     corrupted tracked one, a rebase it broke off); commits not yet pushed are
-    kept, and the syncer takes them out (sync_once)."""
+    kept, and the syncer takes them out (sync_once). Never resets an existing
+    local branch back to origin, which would discard unpushed commits.
+    """
     _abandon_unfinished_git_state()
     try:
         on = sh('git', 'symbolic-ref', '--short', 'HEAD').stdout.strip()
     except subprocess.CalledProcessError:
         on = None
     if on != BRANCH:
-        try:
+        branch_exists = subprocess.run(
+            ['git', 'show-ref', '--verify', '--quiet', f'refs/heads/{BRANCH}'],
+            cwd=ARCHIVE, capture_output=True, timeout=30).returncode == 0
+        if branch_exists:
             sh('git', 'checkout', '-q', '-f', BRANCH)
-        except subprocess.CalledProcessError:
+        else:
             target, _ = _remote_branch_head()
             sh('git', 'checkout', '-q', '-f', '-B', BRANCH, target)
     if sh('git', 'status', '--porcelain').stdout.strip():
@@ -250,8 +258,8 @@ def _fetch_and_integrate():
     tree moved, False when nothing arrived, None when it failed."""
     _last_refresh['t'] = time.time()
     try:
-        sh('git', 'fetch', '-q', 'origin')
-    except subprocess.CalledProcessError as e:
+        sh('git', 'fetch', '-q', 'origin', timeout=120)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         _sync_failed('fetch', e)
         return None
     with _sync_mutex:
@@ -270,54 +278,51 @@ def sync_once(fetch=True):
     """Bring origin in (fetch=True) and take our commits out. True when the
     archive and GitHub agree afterwards.
 
-    After a commit the syncer only pushes: that is the common case and needs
-    no fetch, which costs half a second of git checking what it received. It
-    fetches when the push is refused because GitHub moved, and on its own
-    clock. The network is touched with no lock held; the lock is taken only
-    to change the tree, which is local and fast, so a write never waits on
-    GitHub and nothing here waits on a lock while holding another. Safe to
-    run from any thread, at the same time as the syncer."""
-    if fetch and _fetch_and_integrate() is None:
-        return False
-    for attempt in range(2):
+    Serialized by _sync_exec_lock so concurrent callers (background syncer and
+    refresh_archive(0)) never race git fetch/rebase against git push.
+    """
+    with _sync_exec_lock:
+        if fetch and _fetch_and_integrate() is None:
+            return False
+        for attempt in range(2):
+            with lock:
+                target, _ = _remote_branch_head()
+                try:
+                    ahead = int(sh('git', 'rev-list', '--count', f'{target}..HEAD').stdout)
+                except (subprocess.CalledProcessError, ValueError):
+                    ahead = 0
+            if not ahead:
+                break
+            try:
+                sh('git', 'push', '-q', 'origin', f'{BRANCH}:{BRANCH}', timeout=120)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+                said = (getattr(e, 'stderr', None) or '') + (getattr(e, 'stdout', None) or '')
+                moved_on = any(w in said for w in ('fetch first', 'non-fast-forward', 'rejected'))
+                if attempt == 0 and moved_on:
+                    # GitHub has something we lack: bring it in under ours, again
+                    if _fetch_and_integrate() is None:
+                        return False
+                    continue
+                return _sync_failed('push', e)
+            with _sync_mutex:
+                sync_state['last_push'] = time.time()
+            dispatch_site_rebuild()         # the Pages standby follows behind
+            break
         with lock:
             target, _ = _remote_branch_head()
             try:
-                ahead = int(sh('git', 'rev-list', '--count', f'{target}..HEAD').stdout)
+                waiting = int(sh('git', 'rev-list', '--count', f'{target}..HEAD').stdout)
             except (subprocess.CalledProcessError, ValueError):
-                ahead = 0
-        if not ahead:
-            break
-        try:
-            sh('git', 'push', '-q', 'origin', f'{BRANCH}:{BRANCH}')
-        except subprocess.CalledProcessError as e:
-            said = (e.stderr or '') + (e.stdout or '')
-            moved_on = any(w in said for w in ('fetch first', 'non-fast-forward', 'rejected'))
-            if attempt == 0 and moved_on:
-                # GitHub has something we lack: bring it in under ours, again
-                if _fetch_and_integrate() is None:
-                    return False
-                continue
-            return _sync_failed('push', e)
+                waiting = 0
+        if waiting:
+            return False                    # a write landed meanwhile: the next pass
         with _sync_mutex:
-            sync_state['last_push'] = time.time()
-        dispatch_site_rebuild()         # the Pages standby follows behind
-        break
-    with lock:
-        target, _ = _remote_branch_head()
-        try:
-            waiting = int(sh('git', 'rev-list', '--count', f'{target}..HEAD').stdout)
-        except (subprocess.CalledProcessError, ValueError):
-            waiting = 0
-    if waiting:
-        return False                    # a write landed meanwhile: the next pass
-    with _sync_mutex:
-        recovered = sync_state['alerted'] or sync_state['diverged']
-        sync_state.update(unpushed_since=None, error=None, diverged=False, alerted=False)
-    if recovered:
-        _say('\u2705 The archive is in step with GitHub again: every commit kept on the '
-             'server has gone out.')
-    return True
+            recovered = sync_state['alerted'] or sync_state['diverged']
+            sync_state.update(unpushed_since=None, error=None, diverged=False, alerted=False)
+        if recovered:
+            _say('\u2705 The archive is in step with GitHub again: every commit kept on the '
+                 'server has gone out.')
+        return True
 
 
 _sync_fetch_wanted = threading.Event()   # set: the next pass fetches too
@@ -342,6 +347,27 @@ def start_syncer():
                 sh('git', 'config', key, value)
             except subprocess.CalledProcessError:
                 pass
+        # Clean up any stale .git/index.lock left by an OOM/SIGKILL crash
+        # (only if older than 5 minutes so an active git process is never disturbed).
+        idx_lock = ARCHIVE / '.git' / 'index.lock'
+        try:
+            if idx_lock.is_file() and time.time() - idx_lock.stat().st_mtime > 300:
+                idx_lock.unlink(missing_ok=True)
+                LOG.warning('removed stale archive .git/index.lock at startup')
+        except OSError:
+            pass
+        # If local commits survived a restart without reaching GitHub yet,
+        # initialize unpushed_since so stuck-sync alerts fire on schedule.
+        try:
+            with lock:
+                target, _ = _remote_branch_head()
+                ahead = int(sh('git', 'rev-list', '--count', f'{target}..HEAD').stdout)
+            if ahead > 0:
+                with _sync_mutex:
+                    if sync_state['unpushed_since'] is None:
+                        sync_state['unpushed_since'] = time.time()
+        except Exception:                                      # noqa: BLE001
+            pass
         # one validation now, while nobody waits on it: the validator's cache
         # starts the process empty, and a cold run checks the whole archive
         # (seconds), which would otherwise fall on the first member to write
@@ -388,14 +414,9 @@ _distrusted = {'v': False}
 
 
 def distrust_checkout():
-    """Have the next request start from a clean tree, whoever makes it.
-
-    A write that fails somewhere nobody foresaw has already changed files on
-    disk and committed none of them. Reads decide from the working tree, so
-    the very next request puts it back to the last commit first (locally,
-    at once) instead of reading the leftovers as the record.
-    """
-    _distrusted['v'] = True
+    """Have the next request start from a clean tree, whoever makes it."""
+    with lock:
+        _distrusted['v'] = True
 
 
 def refresh_archive(max_age=None):
@@ -410,8 +431,8 @@ def refresh_archive(max_age=None):
     """
     if max_age is None:
         max_age = REFRESH_MAX_AGE
-    if _distrusted['v']:
-        with lock:
+    with lock:
+        if _distrusted['v']:
             try:
                 checkout_branch()
                 _distrusted['v'] = False
@@ -474,22 +495,31 @@ class ArchiveUnreachable(Exception):
 VALIDATE_TIMEOUT = 120
 
 def _touched_keys():
-    """Paths this request wrote, plus the run directory that owns each.
-
-    What the validator names in a complaint is a file or a run folder, so
-    these are the strings that say "this one is mine".
-    """
+    """Paths this request wrote (including rename sources & non-ASCII names),
+    plus the run directory that owns each."""
     keys = set()
-    for line in sh('git', 'status', '--porcelain').stdout.splitlines():
-        path = line[3:].strip().strip('"').split(' -> ')[-1].replace('\\', '/')
-        if not path:
+    raw = sh('git', '-c', 'core.quotePath=false', 'status', '--porcelain', '-z').stdout
+    entries = raw.split('\0')
+    i = 0
+    while i < len(entries):
+        rec = entries[i]
+        i += 1
+        if len(rec) < 4:
             continue
-        keys.add(path)
-        parts = path.split('/')
-        for i, part in enumerate(parts[:-1]):
-            if part == 'runs':
-                keys.add('/'.join(parts[:i + 2]))
-                break
+        code = rec[:2]
+        paths = [rec[3:].replace('\\', '/')]
+        if ('R' in code or 'C' in code) and i < len(entries):
+            paths.append(entries[i].replace('\\', '/'))
+            i += 1
+        for path in paths:
+            if not path:
+                continue
+            keys.add(path)
+            parts = path.split('/')
+            for idx, part in enumerate(parts[:-1]):
+                if part == 'runs':
+                    keys.add('/'.join(parts[:idx + 2]))
+                    break
     return keys
 
 
@@ -536,11 +566,27 @@ for line in sys.stdin:
 _vhost = {'proc': None}
 
 
+def _close_vhost(proc):
+    """Close pipe FDs and reap a terminated validator host to avoid zombies."""
+    if proc is None:
+        return
+    for stream in (proc.stdin, proc.stdout):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
 def _run_validator(script, extra_env):
     """Run the archive's validate.py; answers a CompletedProcess. Through the
     validator host where there is fork, else (or if the host fails) as a
     fresh process; either way a run that hangs is cut off at
-    VALIDATE_TIMEOUT."""
+    VALIDATE_TIMEOUT. Never passes archivist secrets into the child env."""
     if os.name != 'nt':
         try:
             return _run_in_host(script, extra_env)
@@ -551,17 +597,23 @@ def _run_validator(script, extra_env):
     return subprocess.run([sys.executable, str(script)], cwd=ARCHIVE,
                           capture_output=True, text=True,
                           encoding='utf-8', errors='replace',
-                          timeout=VALIDATE_TIMEOUT, env={**os.environ, **extra_env})
+                          timeout=VALIDATE_TIMEOUT,
+                          env=safe_subproc_env(extra_env))
 
 
 def _run_in_host(script, extra_env):
     import select
     import tempfile
     proc = _vhost['proc']
-    if proc is None or proc.poll() is not None:
+    if proc is not None and proc.poll() is not None:
+        _close_vhost(proc)
+        proc = None
+        _vhost['proc'] = None
+    if proc is None:
         proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-c', _VALIDATOR_HOST],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True,
+                                env=safe_subproc_env(),
                                 start_new_session=True)
         _vhost['proc'] = proc
     fd, out_path = tempfile.mkstemp(prefix='validate-', suffix='.txt')
@@ -578,10 +630,12 @@ def _run_in_host(script, extra_env):
                 os.killpg(proc.pid, 9)
             except OSError:
                 pass
+            _close_vhost(proc)
             _vhost['proc'] = None
             raise subprocess.TimeoutExpired('validate.py', VALIDATE_TIMEOUT)
         line = proc.stdout.readline()
         if not line:
+            _close_vhost(proc)
             _vhost['proc'] = None
             raise OSError('the validator host ended')
         code = json.loads(line)['code']
@@ -596,8 +650,8 @@ def _run_in_host(script, extra_env):
 
 
 def validate_worktree():
-    """Reject pre-commit archive errors on touched paths; ignore unrelated
-    errors or validator outages. Return the complaint, or None."""
+    """Reject pre-commit archive errors on touched paths; fail closed on
+    timeouts or unexpected validator crashes. Return the complaint, or None."""
     script = ARCHIVE / 'validate.py'
     if not script.exists():
         return None            # a fixture archive carries no validator
@@ -607,18 +661,23 @@ def validate_worktree():
         # a fraction of a second instead of re-checking the whole archive
         r = _run_validator(script, {'VALIDATE_CACHE':
                                     str(ARCHIVE / '.git' / 'validate-cache.json')})
+    except subprocess.TimeoutExpired:
+        LOG.error('archive validator timed out after %ss; refusing write', VALIDATE_TIMEOUT)
+        return f'archive validator timed out after {VALIDATE_TIMEOUT}s'
     except (OSError, subprocess.SubprocessError) as e:
-        LOG.warning('archive validator could not run (%s): the write goes '
-                    'through and the daily sweep has the last word', e)
-        return None
+        LOG.warning('archive validator could not run (%s): refusing write', e)
+        return f'archive validator could not run: {e}'
     if r.returncode == 0:
         return None
     said = ((r.stdout or '') + (r.stderr or '')).strip()
     if 'INVALID' not in said:
-        # its own setup complaints ("jsonschema is not installed", "no
-        # schemas found") are not a verdict on this content
-        LOG.warning('archive validator unavailable: %s', said[:300])
-        return None
+        # Only tolerate explicit missing-dependency setup complaints in minimal dev envs;
+        # fail closed on real crashes (JSONDecodeError, UnicodeDecodeError, etc.).
+        if 'No module named' in said or 'jsonschema is not installed' in said or 'no schemas' in said.lower():
+            LOG.warning('archive validator unavailable: %s', said[:300])
+            return None
+        LOG.error('archive validator crashed unexpectedly: %s', said[:400])
+        return f'archive validator failed unexpectedly: {said[:300]}'
     problems = [l.strip() for l in said.splitlines() if l.strip().startswith('\u2717')]
     keys = _touched_keys()
     mine = [l for l in problems if any(k in l.replace('\\', '/') for k in keys)]
@@ -644,7 +703,11 @@ def commit_push(message):
         # request's leftovers are discarded, so the next write starts clean
         checkout_branch()
         raise ArchiveInvalid(bad)
-    sh('git', 'commit', '-q', '-m', message)
+    try:
+        sh('git', 'commit', '-q', '-m', message)
+    except Exception:
+        checkout_branch()
+        raise
     _serial_cache['n'] = None
     with _sync_mutex:
         if sync_state['unpushed_since'] is None:
