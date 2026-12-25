@@ -29,6 +29,7 @@ from gitstore import (
     checkout_branch,
     commit_push,
     lock,
+    next_report_id_indexed,
     refresh_archive,
 )
 from identity import current_name, roles_suspended
@@ -141,6 +142,43 @@ def sync_status(r):
     r['status']['verified'] = ('confirmed' if any(a.get('expert') for a in live_v) else
                                'provisional' if live_v else 'none')
 
+# Mtime-cached read-only JSON snapshots for hot governance/taxonomy files.
+# Callers that mutate documents (save_groups, append_role_event, etc.) still
+# read fresh copies via load_groups() / load_roles().
+_ro_json_cache = {}   # path_str -> ((mtime_ns, size, ino), parsed_obj)
+
+
+def _read_ro_json(path, default):
+    key = str(path)
+    try:
+        st = os.stat(key)
+    except OSError:
+        _ro_json_cache.pop(key, None)
+        return default
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _ro_json_cache.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return default
+    _ro_json_cache[key] = (stamp, data)
+    return data
+
+
+def _roles_events_ro():
+    return _read_ro_json(ARCHIVE / 'roles.json', {}).get('events', ())
+
+
+def _groups_list_ro():
+    return _read_ro_json(ARCHIVE / 'groups.json', {}).get('groups', ())
+
+
+def _systems_map_ro():
+    return _read_ro_json(ARCHIVE / 'systems.json', {})
+
+
 def load_roles():
     """Read role events from the archive."""
     p = ARCHIVE / 'roles.json'
@@ -169,7 +207,7 @@ def holds_any_role(user):
 def held_roles(events=None):
     """Fold the log into what is held right now."""
     held = {}
-    for ev in (events if events is not None else load_roles()):
+    for ev in (events if events is not None else _roles_events_ro()):
         key = (ev['user'].lower(), ev['role'], ev.get('scope', ''))
         if ev['action'] == 'granted':
             held[key] = ev
@@ -187,19 +225,18 @@ def scopes_over(game_key):
     everything, 'group:<key>' covers a game group (group), a system covers its
     games, 'sys/slug' covers one game."""
     reach = {'site', game_key.split('/')[0], game_key}
-    p = ARCHIVE / 'groups.json'
-    if p.exists():
-        for gr in json.loads(p.read_text()).get('groups', []):
-            if game_key in gr.get('games', []):
-                reach.add('group:' + gr['key'])
+    for gr in _groups_list_ro():
+        if game_key in gr.get('games', ()):
+            reach.add('group:' + gr['key'])
     return reach
 
 def is_site_expert(user):
     """Site-wide scope, and nothing narrower: an identity is not a game."""
-    if roles_suspended(user):
+    ul = (user or '').lower()
+    if not any(e['user'].lower() == ul and e['scope'] == 'site'
+               for e in load_experts()):
         return False
-    return any(e['user'].lower() == user.lower() and e['scope'] == 'site'
-               for e in load_experts())
+    return not roles_suspended(user)
 
 def already_covers(user, scope):
     """Does this member already speak for that scope, by any route?
@@ -216,11 +253,13 @@ def already_covers(user, scope):
 
 def expert_covers(user, game_key):
     """Check whether an expert covers the given game."""
-    if roles_suspended(user):
+    ul = (user or '').lower()
+    scopes = {e['scope'] for e in load_experts() if e['user'].lower() == ul}
+    if not scopes:
         return False
-    reach = scopes_over(game_key)
-    return any(e['user'].lower() == user.lower() and e['scope'] in reach
-               for e in load_experts())
+    if 'site' not in scopes and not (scopes & scopes_over(game_key)):
+        return False
+    return not roles_suspended(user)
 
 def load_groups():
     """Read the archive group definitions."""
@@ -242,15 +281,19 @@ def covers_group(user, gr):
     group reaches nobody, so only site scope or an active expert who created it
     covers one; a suspended or former expert loses authority immediately.
     """
-    if roles_suspended(user):
+    ul = (user or '').lower()
+    scopes = {e['scope'] for e in load_experts() if e['user'].lower() == ul}
+    if not scopes:
         return False
-    scopes = {e['scope'] for e in load_experts() if e['user'].lower() == user.lower()}
     if 'site' in scopes or ('group:' + gr['key']) in scopes:
-        return True
+        return not roles_suspended(user)
     games = gr.get('games', [])
     if not games:
-        return bool(scopes) and (gr.get('createdBy') or '').lower() == user.lower()
-    return all(expert_covers(user, g) for g in games)
+        return ((gr.get('createdBy') or '').lower() == ul
+                and not roles_suspended(user))
+    if not all(scopes & scopes_over(g) for g in games):
+        return False
+    return not roles_suspended(user)
 
 def log_deletion(kind, key, title, by, reason, moved_to=None):
     """The deleted thing is gone, so the log is the only readable remnant of
@@ -267,19 +310,29 @@ def log_deletion(kind, key, title, by, reason, moved_to=None):
     doc['events'].append(entry)
     _archive_write_json(p_, doc)
 
-def log_edit(kind, key, field, old_v, new_v, by, reason):
-    """Git history carries the diff; this log carries the account: what field
-    of what, by whom, from what to what, and why."""
+def log_edits(entries):
+    """Append a batch of field-level audit events to edits.json in one atomic write."""
+    if not entries:
+        return
     p_ = ARCHIVE / 'edits.json'
     doc = (json.loads(p_.read_text()) if p_.exists()
            else {'comment': 'Every expert modification of the record, field by '
                             'field. Git history carries the diffs; this carries '
                             'the account.', 'events': []})
-    doc['events'].append({'kind': kind, 'key': key, 'field': field,
-                          'from': str(old_v)[:300], 'to': str(new_v)[:300],
-                          'by': by, 'date': time.strftime('%Y-%m-%d', time.gmtime()), 'at': now_iso(),
-                          'reason': reason})
+    today = time.strftime('%Y-%m-%d', time.gmtime())
+    at = now_iso()
+    for kind, key, field, old_v, new_v, by, reason in entries:
+        doc['events'].append({'kind': kind, 'key': key, 'field': field,
+                              'from': str(old_v)[:300], 'to': str(new_v)[:300],
+                              'by': by, 'date': today, 'at': at,
+                              'reason': reason})
     _archive_write_json(p_, doc)
+
+
+def log_edit(kind, key, field, old_v, new_v, by, reason):
+    """Git history carries the diff; this log carries the account: what field
+    of what, by whom, from what to what, and why."""
+    log_edits([(kind, key, field, old_v, new_v, by, reason)])
 
 def is_uncl_run(r):
     """Check whether a run is in the unclassified category."""
@@ -298,17 +351,8 @@ def case_derived_status(case):
     return 'open'
 
 def next_report_id():
-    """Allocate the next report identifier."""
-    ids = [0]
-    for rj in ARCHIVE.glob('games/*/*/runs/*/run.json'):
-        try:
-            reps = json.loads(rj.read_text()).get('reports', [])
-        except (OSError, ValueError):
-            continue
-        for rep in reps:
-            if isinstance(rep.get('id'), int):
-                ids.append(rep['id'])
-    return max(ids) + 1
+    """Allocate the next report identifier (O(1) via archive index)."""
+    return next_report_id_indexed()
 
 SCOPE_GAME_RE = re.compile(r'[a-z0-9-]+/[a-z0-9-]+')
 SCOPE_SYS_RE = re.compile(r'[a-z0-9-]+')
@@ -348,14 +392,10 @@ def scope_exists(scope):
     if scope == 'site':
         return True
     if scope.startswith('group:'):
-        p = ARCHIVE / 'groups.json'
-        if not p.exists():
-            return False
-        return any(g['key'] == scope[6:]
-                   for g in json.loads(p.read_text()).get('groups', []))
+        return any(g['key'] == scope[6:] for g in _groups_list_ro())
     if '/' in scope:
         return (ARCHIVE / 'games' / scope / 'game.json').is_file()
-    return scope in json.loads((ARCHIVE / 'systems.json').read_text())
+    return scope in _systems_map_ro()
 
 def scope_covers(wider, narrower):
     """Can an expert holding `wider` appoint into `narrower`?
@@ -372,29 +412,27 @@ def scope_covers(wider, narrower):
     if wider == 'site':
         return True
     if wider.startswith('group:'):
-        p = ARCHIVE / 'groups.json'
-        if not p.exists():
-            return False
-        gr = next((g for g in json.loads(p.read_text()).get('groups', [])
-                   if g['key'] == wider[6:]), None)
-        return bool(gr) and narrower in gr.get('games', [])
+        gr = next((g for g in _groups_list_ro() if g['key'] == wider[6:]), None)
+        return bool(gr) and narrower in gr.get('games', ())
     if '/' not in wider:                      # a system covers its own games
         return narrower.startswith(wider + '/')
     return False
 
 def is_founder(user):
     """Check whether a member holds the founder role."""
-    if roles_suspended(user):
+    ul = (user or '').lower()
+    if not any(u == ul and role == 'founder'
+               for (u, role, scope) in held_roles()):
         return False
-    return any(u == user.lower() and role == 'founder'
-               for (u, role, scope) in held_roles())
+    return not roles_suspended(user)
 
 def is_committee(user):
     """Check whether a member sits on the committee."""
-    if roles_suspended(user):
+    ul = (user or '').lower()
+    if not any(u == ul and role == 'committee'
+               for (u, role, scope) in held_roles()):
         return False
-    return any(u == user.lower() and role == 'committee'
-               for (u, role, scope) in held_roles())
+    return not roles_suspended(user)
 
 def load_claims():
     """Read identity claims from the archive."""
@@ -427,10 +465,12 @@ def expert_covers_system(user, system_key):
         return False
     if is_site_expert(user):
         return True
-    if system_key == 'default' or roles_suspended(user):
+    if system_key == 'default':
         return False
     scopes = {e['scope'] for e in load_experts() if e['user'].lower() == user.lower()}
-    return system_key in scopes
+    if system_key not in scopes:
+        return False
+    return not roles_suspended(user)
 
 SITE_EMULATORS = pathlib.Path(__file__).resolve().parent.parent / 'assets' / 'emulators.json'
 

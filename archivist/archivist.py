@@ -38,7 +38,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from flask import Flask, jsonify, make_response, redirect, render_template, request
+from flask import Flask, g, jsonify, make_response, redirect, render_template, request
 from werkzeug.exceptions import HTTPException
 
 import movieparse
@@ -115,6 +115,7 @@ from gitstore import (
     distrust_checkout,
     duplicate_of,
     find_run,
+    find_run_by_topic,
     load_game,
     lock,
     next_id,
@@ -347,7 +348,7 @@ def say_roles_are_off(resp):
     """
     try:
         if (resp.status_code == 403 and resp.is_json and request.path.startswith('/api/')
-                and roles_suspended() and holds_any_role(session_user())):
+                and holds_any_role(session_user()) and roles_suspended()):
             body = resp.get_json(silent=True)
             if isinstance(body, dict) and body.get('error') and not body.get('roles2fa'):
                 state = session_second_factor()
@@ -374,14 +375,16 @@ def stamp_serial(resp):
     if (request.method == 'POST' and request.path.startswith('/api/')
             and resp.status_code == 200
             and resp.mimetype == 'application/json'):
-        try:
-            body = json.loads(resp.get_data())
-        except Exception:                                     # noqa: BLE001
-            return resp
-        if isinstance(body, dict) and body.get('ok') and not body.get('dry_run') \
-                and 'serial' not in body:
-            body['serial'] = current_serial()
-            resp.set_data(json.dumps(body))
+        ws = getattr(g, 'write_serial', None)
+        if ws is not None:
+            try:
+                body = json.loads(resp.get_data())
+            except Exception:                                 # noqa: BLE001
+                body = None
+            if isinstance(body, dict) and body.get('ok') and not body.get('dry_run') \
+                    and 'serial' not in body:
+                body['serial'] = ws
+                resp.set_data(json.dumps(body))
     # the hardening headers (OWASP ZAP pass, 2026-08-22): the API answers
     # JSON and is never framed; the fallback form page is the one HTML
     resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
@@ -618,6 +621,42 @@ def health():
         # writes commit here and go out to GitHub in the background
         'sync': st,
     })
+
+_build_wait_sem = threading.Semaphore(6)
+
+
+@app.get('/api/build/wait')
+def build_wait():
+    """Long-poll until the live site build publishes at least `serial`.
+
+    Capped by a semaphore so concurrent waiters can never starve Waitress
+    worker threads; when saturated, answers immediately with busy=true so the
+    client falls back to buildstamp.json polling.
+    """
+    try:
+        target = int(request.args.get('serial') or 0)
+    except ValueError:
+        return fail('serial must be an integer')
+    try:
+        timeout = min(20.0, max(0.5, float(request.args.get('timeout') or 15.0)))
+    except ValueError:
+        timeout = 15.0
+    import sitebuild
+    if target <= 0:
+        cur = sitebuild.get_last().get('serial') or 0
+        return jsonify({'ok': True, 'live': True, 'serial': cur})
+    cur = sitebuild.get_last().get('serial') or 0
+    if cur >= target:
+        return jsonify({'ok': True, 'live': True, 'serial': cur})
+    if not _build_wait_sem.acquire(blocking=False):
+        return jsonify({'ok': True, 'live': False, 'busy': True, 'serial': cur})
+    try:
+        live = sitebuild.wait_for_serial(target, timeout=timeout)
+        cur = sitebuild.get_last().get('serial') or 0
+        return jsonify({'ok': True, 'live': live, 'serial': cur})
+    finally:
+        _build_wait_sem.release()
+
 
 @app.post('/api/build/rebuild')
 def trigger_rebuild():
@@ -1428,15 +1467,8 @@ def github_hook():
 
 def _run_for_topic(topic_id):
     """The run whose forum topic this is, as (run dir, run), or (None, None).
-    Read under the archive lock, from the checkout as it stands."""
-    for rjson in (ARCHIVE / 'games').glob('*/*/runs/*/run.json'):
-        try:
-            run = json.loads(rjson.read_text())
-        except ValueError:
-            continue
-        if (run.get('forum') or {}).get('topicId') == topic_id:
-            return rjson.parent, run
-    return None, None
+    O(1) via the archive index instead of scanning every run.json."""
+    return find_run_by_topic(topic_id)
 
 
 def _post_moment(post):
@@ -1470,8 +1502,11 @@ def record_comment(post, event):
     if not member_exists(poster):
         return 'not a member here'
     user = current_name(poster)
+    # Check topic ownership via O(1) index BEFORE acquiring lock + git status
+    # so general forum posts never touch git or block writes.
+    if find_run_by_topic(topic_id)[0] is None:
+        return 'not a run topic'
     with lock:
-        checkout_branch()
         run_dir, run = _run_for_topic(topic_id)
         if not run_dir:
             return 'not a run topic'
@@ -1479,6 +1514,8 @@ def record_comment(post, event):
             return 'the run is withdrawn'
         if user.lower() in run_authors_now(run):
             return 'an author of the run'
+        checkout_branch()
+        run = json.loads((run_dir / 'run.json').read_text())
         mine = [c for c in run.get('comments', []) if c['user'].lower() == user.lower()]
         if event == 'post_destroyed':
             if not mine or mine[0].get('post') != number:
@@ -1494,10 +1531,12 @@ def record_comment(post, event):
             run.setdefault('comments', []).append({'user': user, 'date': date, 'at': at,
                                                    'post': number})
             verb = 'Comment'
-        (run_dir / 'run.json').write_text(json.dumps(
+        rj_path = run_dir / 'run.json'
+        rj_path.write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
         commit_push(f'{verb} {run["id"]}: by {user}\n\n'
-                    f'Forum post {number} in topic {topic_id}\nVia: archivist (forum hook)')
+                    f'Forum post {number} in topic {topic_id}\nVia: archivist (forum hook)',
+                    paths=[rj_path])
     return None
 
 
@@ -1645,6 +1684,8 @@ DISCUSSION_CACHE = {}      # topic id -> (fetched_at, payload)
 
 ENCODE_CACHE = {}       # url -> (when, payload); the submit page asks on every keystroke
 
+INSPECT_CACHE = {}      # token -> (when, owner_key, filename, ext, movie_bytes, parsed)
+
 
 
 
@@ -1682,6 +1723,7 @@ runs_routes.register(app,
     CW_ALLOWED=CW_ALLOWED,
     EXPERT_EDITABLE=EXPERT_EDITABLE,
     GAME_PROPERTY_FIELDS=GAME_PROPERTY_FIELDS,
+    INSPECT_CACHE=INSPECT_CACHE,
     MOVIE_EMPTY=MOVIE_EMPTY,
     REPRO_FIELDS=REPRO_FIELDS,
     SCORING_FIELDS=SCORING_FIELDS,
@@ -1740,6 +1782,7 @@ from routes import reading as reading_routes
 reading_routes.register(app,
     DISCUSSION_CACHE=DISCUSSION_CACHE,
     ENCODE_CACHE=ENCODE_CACHE,
+    INSPECT_CACHE=INSPECT_CACHE,
     _helper_gate=_helper_gate,
     _name_seen=_name_seen,
     _search_index=_search_index,

@@ -977,11 +977,12 @@ own old address keeps forwarding.
 `/games/<key>/edit/` (covering experts) edits one local draft
 of the whole record (title, thumbnail, properties, categories with their
 rules, metrics, subcategories, and the order of both levels) and writes
-nothing until the single **Save all changes** at the bottom. Save turns the
-draft's differences into the archivist's logged edits in a safe order (new
-categories, then new subcategories, renames and rules, metrics, deletions,
-orders last), all under one public reason; the first failure stops the
-sequence, what went through is the new baseline, the rest stays pending.
+nothing until the single **Save all changes** at the bottom. Save submits
+the draft's ordered operations atomically to `POST /api/game/edit-batch`
+under one public reason: all operations validate in memory before any file
+changes, write individual per-field entries to `edits.json` in one batch,
+and land as one archive commit, one validation, and one site rebuild. If
+any operation fails, nothing is committed and the draft stays intact.
 The page shows "N changes pending: …" as you go and guards the tab against
 leaving with unsaved changes. Category cards span the page.
 
@@ -1282,15 +1283,24 @@ archivist, module responsibilities). What matters designwise:
   puts the tree back to the last commit, so nothing lands and nothing wedges.
   The validator runs with its result cache (`VALIDATE_CACHE`, kept in
   `.git/validate-cache.json`, outside the worktree): a game whose files' git
-  blob ids are unchanged is replayed whole, a run's findings and a schema
-  verdict likewise while everything they read is unchanged, and the checks
-  across games always run in full; a game with unstaged or untracked files,
-  or with report ids (unique across runs), is always checked afresh. It runs
-  in a validator host, a Python that has already imported `jsonschema` and
-  forks a child per run, since a fresh interpreter cost as much as the
-  checks. So a write is validated in about 0.2 s instead of re-checking about
-  a thousand unchanged runs (2.7 s); the service warms the cache with one
-  full run as it starts, and CI and the daily sweep validate from scratch.
+  blob ids are unchanged is replayed whole (including its `formerKeys` and
+  report ids for cross-game uniqueness checks), `edits.json` validates newly
+  appended events incrementally against the cached prefix, and
+  `commit_push` passes `VALIDATE_ALL_STAGED=1` immediately after staging so
+  the validator inspects staged blob ids directly without re-scanning
+  untracked directories. Path-scoped staging (`git add -A -- <paths>`), an
+  in-memory lock-guarded archive index (`gitstore.py` O(1) run, duplicate,
+  topic, report-id, and `formerKeys` lookups), mtime-cached governance reads,
+  batched `edits.json` writes (`log_edits`), an LRU thumbnail cache in
+  `providers.py`, parallel Discourse topic creation outside `gitstore.lock`
+  over a pooled keep-alive `DISCOURSE_API_URL` transport, and `GET
+  /api/build/wait?serial=N` long-polling keep write roundtrips fast and
+  non-blocking. Role checks verify membership before consulting two-factor
+  state so ordinary members never trigger forum lookups, and only mutating
+  commits stamp an archive `serial`. The validator runs in a validator host
+  that has already imported `jsonschema` and forks a child per run; the
+  service warms the cache at startup, while CI and the daily sweep validate
+  from scratch.
   Refusal beats reporting
   because 2.8.2 forbids rewriting history: an invalid state that lands is in
   the archive for good. Only complaints about the paths this write touched

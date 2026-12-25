@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 import html as _html
 import json
 import re
+import secrets
 import threading
 import time
 import urllib.error
@@ -14,15 +15,16 @@ import providers
 from settings import ARCHIVE, allowed_movie_exts, DISCOURSE_KEY, DISCOURSE_URL, LOG, SITE_ORIGIN, THUMB_MAX, USERNAME_RE, movie_ext_of, movie_refusal
 from webutil import fail
 from identity import origin_ok, session_user
-from gitstore import current_serial
-from forumapi import _forum_get, forum_account_exists, reserved_usernames
+from gitstore import is_known_topic
+from forumapi import _forum_get, forum_account_exists, forum_http, reserved_usernames
 
 _NAME_STATUS_RE = re.compile(r'[A-Za-z0-9._-]{1,60}')
 _DISCUSSION_CACHE_MAX = 500
 _ENCODE_CACHE_MAX = 1000
+_INSPECT_CACHE_MAX = 16
+_INSPECT_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_INSPECT_CACHE_TTL = 300.0
 _cache_lock = threading.Lock()
-_topic_cache = {'serial': None, 'at': 0.0, 'ids': set()}
-_topic_lock = threading.Lock()
 
 _SKIP_TAGS = frozenset({
     'script', 'style', 'iframe', 'object', 'embed', 'applet', 'svg', 'math',
@@ -143,31 +145,36 @@ def _sanitize_cooked(raw_html, base_url):
 
 
 def _known_archive_topic(topic_id):
-    """True when topic_id belongs to an archived run or game."""
-    serial = current_serial()
+    """True when topic_id belongs to an archived run or game (O(1) via archive index)."""
+    return is_known_topic(topic_id)
+
+
+def _inspect_owner_key():
+    u = session_user()
+    if u:
+        return f'u:{u.lower()}'
+    ip = request.headers.get('X-Real-IP') or request.remote_addr or '?'
+    return f'ip:{ip}'
+
+
+def _store_inspect_cache(cache, owner_key, filename, ext, movie_bytes, parsed):
+    """Store parsed movie bytes under a short-lived token so /api/submit can
+    skip re-uploading and re-parsing the same movie file."""
+    if len(movie_bytes) > _INSPECT_CACHE_MAX_BYTES // 2:
+        return None
+    token = secrets.token_hex(12)
     now = time.monotonic()
-    with _topic_lock:
-        if (_topic_cache['serial'] == serial and _topic_cache['at'] > 0
-                and (topic_id in _topic_cache['ids'] or now - _topic_cache['at'] < 60)):
-            return topic_id in _topic_cache['ids']
-    ids = set()
-    for p in ARCHIVE.glob('games/*/*/runs/*/run.json'):
-        try:
-            tid = (json.loads(p.read_text()).get('forum') or {}).get('topicId')
-            if isinstance(tid, int) and tid > 0:
-                ids.add(tid)
-        except (OSError, ValueError):
-            continue
-    for p in ARCHIVE.glob('games/*/*/game.json'):
-        try:
-            tid = (json.loads(p.read_text()).get('forum') or {}).get('topicId')
-            if isinstance(tid, int) and tid > 0:
-                ids.add(tid)
-        except (OSError, ValueError):
-            continue
-    with _topic_lock:
-        _topic_cache.update(serial=serial, at=now, ids=ids)
-    return topic_id in ids
+    with _cache_lock:
+        for k in [k for k, v in cache.items() if now - v[0] >= _INSPECT_CACHE_TTL]:
+            cache.pop(k, None)
+        total = sum(len(v[4]) for v in cache.values())
+        while cache and (len(cache) >= _INSPECT_CACHE_MAX or total + len(movie_bytes) > _INSPECT_CACHE_MAX_BYTES):
+            oldest = min(cache.items(), key=lambda kv: kv[1][0])[0]
+            dropped = cache.pop(oldest, None)
+            if dropped:
+                total -= len(dropped[4])
+        cache[token] = (now, owner_key, filename, ext, movie_bytes, parsed)
+    return token
 
 
 def _cache_put(cache, key, value, max_entries):
@@ -179,7 +186,7 @@ def _cache_put(cache, key, value, max_entries):
         cache[key] = value
 
 
-def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _search_index):
+def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate, _name_seen, _search_index):
     """Attach the reading endpoints with explicit request dependencies."""
 
     @app.get('/api/name/status')
@@ -298,6 +305,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
         game_key = (request.form.get('game') or '').strip()
         if frames and not fps and re.fullmatch(r'[a-z0-9-]+/[a-z0-9-]+', game_key):
             fps = json.loads((ARCHIVE / 'systems.json').read_text()).get(game_key.split('/')[0], {}).get('fps')
+        inspect_token = _store_inspect_cache(
+            INSPECT_CACHE, _inspect_owner_key(), movie_upload.filename, ext, movie_bytes, parsed) if known else None
         resp = jsonify({'ok': True, 'format': ext, 'known': known, 'parsed': bool(parsed.get('ok')),
                         'frames': frames, 'fps': fps, 'rerecords': parsed.get('rerecords') if parsed.get('ok') else None,
                         'seconds': (frames / fps) if (frames and fps) else None,
@@ -309,6 +318,7 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
                         # the tool and the files (a Chimera project's fills
                         # them by itself while they are empty)
                         'made': parsed.get('made') if parsed.get('ok') else None,
+                        **({'inspect_token': inspect_token} if inspect_token else {}),
                         'error': None if parsed.get('ok') else parsed.get('error')})
         resp.headers['Cache-Control'] = 'no-store'
         return resp
@@ -500,11 +510,13 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
         if len(body.encode()) > 32 * 1024:
             return fail('reply exceeds 32 KB')
         post_body = urllib.parse.urlencode({'topic_id': topic_id, 'raw': body}).encode()
-        forum_request = urllib.request.Request(f'{DISCOURSE_URL}/posts.json', data=post_body, method='POST',
-                                     headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': user})
         try:
-            with urllib.request.urlopen(forum_request, timeout=20) as forum_response:
-                posted = json.loads(forum_response.read())
+            raw_resp = forum_http(
+                '/posts.json', method='POST', body=post_body,
+                headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': user,
+                         'Content-Type': 'application/x-www-form-urlencoded'},
+                timeout=20)
+            posted = json.loads(raw_resp)
         except urllib.error.HTTPError as exc:
             # the forum's own words ("Body is too short (minimum is 20
             # characters)"), under a status of ours: a refusal is the member's
@@ -523,5 +535,16 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
             return fail(f'could not reach the forum: {exc}', 503)
         with _cache_lock:
             DISCUSSION_CACHE.pop(topic_id, None)
+        raw_avatar = (posted.get('avatar_template') or '').replace('{size}', '48')
+        rendered = {
+            'id': posted.get('id'),
+            'number': posted.get('post_number'),
+            'user': posted.get('username') or user,
+            'name': posted.get('display_username') or '',
+            'avatar': _safe_forum_url(raw_avatar, DISCOURSE_URL),
+            'html': _sanitize_cooked(posted.get('cooked') or '', DISCOURSE_URL),
+            'date': (posted.get('created_at') or '')[:19],
+            'staff': bool(posted.get('staff')),
+        }
         return jsonify({'ok': True, 'topic': topic_id, 'post': posted.get('post_number'),
-                        'user': user})
+                        'user': user, 'rendered': rendered})

@@ -2,6 +2,7 @@
 import json
 import re
 import shutil
+import threading
 import time
 from flask import jsonify, request
 from settings import now_iso, ARCHIVE, SITE_URL, slugify
@@ -9,7 +10,7 @@ from webutil import fail
 from gitstore import checkout_branch, commit_push, lock, refresh_archive
 from notify import member_md, notify_discord
 from records import append_role_event, covers_group, ensure_member, expert_covers, expert_covers_system, held_roles, is_committee, is_site_expert, load_emulators, load_experts, load_groups, log_deletion, log_edit, save_emulators, save_groups
-from forumapi import close_announce_topic, ensure_game_topic
+from forumapi import close_announce_topic, create_game_topic, ensure_game_topic
 
 
 def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, SYSTEM_FPS_MIN, SYSTEM_KEY, SYSTEM_KEY_MAX, _category_gate, _deletion_gate, auth_precheck, load_systems, notify_edit, option_in, pace_gate, parse_game_property, parse_metric_defs, request_identity, system_key_for):
@@ -50,18 +51,22 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         # the first subcategory changes what the category's runs need: a
         # run already there would then name none, so the category must
         # be empty, or the new subcategory must take them all
-        holders = [rp for rp in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json')
-                   if (json.loads(rp.read_text()).get('category') or {}).get('goal') == parent_key
-                   and not (json.loads(rp.read_text()).get('category') or {}).get('sub')]
+        holders = []
+        for rp in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json'):
+            doc = json.loads(rp.read_text())
+            cat = doc.get('category') or {}
+            if cat.get('goal') == parent_key and not cat.get('sub'):
+                holders.append((rp, doc))
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'key': option_key, 'parent': parent_key,
                             'runs_moved': len(holders) if not subs else 0})
         moved = 0
+        touched = [categories_file, 'edits.json', 'authors']
         if not subs and holders:
-            for rp in holders:
-                run_doc = json.loads(rp.read_text())
+            for rp, run_doc in holders:
                 run_doc['category']['sub'] = option_key
                 rp.write_text(json.dumps(run_doc, indent=1) + '\n')
+                touched.append(rp)
                 moved += 1
         subs.append({'key': option_key, 'label': label, **({'rule': rule} if rule else {})})
         categories_file.write_text(json.dumps(categories, indent=1) + '\n')
@@ -69,7 +74,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                  (category_form.get('reason') or 'Created it.').strip()[:500])
         ensure_member(expert)
         commit_push(f'Subcategory add {game_key}:{parent_key}/{option_key}: by {expert}\n\n'
-                    f'Label: {label}\nRuns moved into it: {moved}\nVia: archivist')
+                    f'Label: {label}\nRuns moved into it: {moved}\nVia: archivist',
+                    paths=touched)
         return jsonify({'ok': True, 'game': game_key, 'key': option_key, 'parent': parent_key,
                         'label': label, 'runs_moved': moved})
 
@@ -140,13 +146,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         game_title = json.loads((ARCHIVE / 'games' / game_key / 'game.json')
                             .read_text()).get('title', game_key)
         commit_push(f'Category add {game_key}:{option_key}: by {expert}\n\n'
-                    f'Label: {label}\nVia: archivist')
-        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** created the category '
-                       f'[{label}](<{SITE_URL}/games/{game_key}/>) in '
-                       f'[[{game_key.split("/")[0].upper()}] {game_title}]'
-                       f'(<{SITE_URL}/games/{game_key}/>)',
-                       wait_for=f'{SITE_URL}/games/{game_key}/')
-        return True, (game_key, label, option_key)
+                    f'Label: {label}\nVia: archivist',
+                    paths=[categories_file, 'edits.json', 'authors'])
+        return True, (game_key, label, option_key, expert, game_title)
 
     @app.post('/api/category/add')
     def category_add():
@@ -169,7 +171,12 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        game_key, label, option_key = locked_result[1]
+        game_key, label, option_key, expert, game_title = locked_result[1]
+        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** created the category '
+                       f'[{label}](<{SITE_URL}/games/{game_key}/>) in '
+                       f'[[{game_key.split("/")[0].upper()}] {game_title}]'
+                       f'(<{SITE_URL}/games/{game_key}/>)',
+                       wait_for=f'{SITE_URL}/games/{game_key}/')
         return jsonify({'ok': True, 'game': game_key, 'key': option_key, 'label': label})
 
 
@@ -221,7 +228,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                  expert, (form.get('reason') or 'Reordered.').strip()[:500])
         ensure_member(expert)
         commit_push(f'Category order {game_key}{":" + option_key if option_key else ""}: by {expert}\n\n'
-                    f'Order: {", ".join(wanted)}\nVia: archivist')
+                    f'Order: {", ".join(wanted)}\nVia: archivist',
+                    paths=[categories_file, 'edits.json', 'authors'])
         return True, (game_key, wanted)
 
     @app.post('/api/category/reorder')
@@ -254,9 +262,12 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         sub = next((s for s in subs if s['key'] == sub_key), None)
         if not sub:
             return fail(f'{option["label"]} has no subcategory {sub_key!r}', 404)
-        holders = [rp for rp in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json')
-                   if (json.loads(rp.read_text()).get('category') or {}).get('goal') == option_key
-                   and (json.loads(rp.read_text()).get('category') or {}).get('sub') == sub_key]
+        holders = []
+        for rp in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json'):
+            doc = json.loads(rp.read_text())
+            cat = doc.get('category') or {}
+            if cat.get('goal') == option_key and cat.get('sub') == sub_key:
+                holders.append((rp, doc))
         last = len(subs) == 1
         # the last subcategory dissolves the level: its runs stay in the
         # category, naming none (the mirror of the first one taking them);
@@ -267,11 +278,12 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'runs_released': len(holders) if last else 0})
         released = 0
+        touched = [categories_file, 'edits.json', 'authors']
         if last:
-            for rp in holders:
-                run_doc = json.loads(rp.read_text())
+            for rp, run_doc in holders:
                 run_doc['category'].pop('sub', None)
                 rp.write_text(json.dumps(run_doc, indent=1) + '\n')
+                touched.append(rp)
                 released += 1
         option['subcategories'] = [s for s in subs if s['key'] != sub_key]
         if not option['subcategories']:
@@ -281,7 +293,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                  '', expert, (category_form.get('reason') or 'Removed unused by a covering expert.').strip()[:500])
         ensure_member(expert)
         commit_push(f'Subcategory remove {game_key}:{option_key}/{sub_key}: by expert {expert}\n\n'
-                    f'Runs released into the category: {released}\nVia: archivist')
+                    f'Runs released into the category: {released}\nVia: archivist',
+                    paths=touched)
         return jsonify({'ok': True, 'game': game_key, 'removed': f'{option_key}/{sub_key}',
                         'runs_released': released})
 
@@ -304,9 +317,11 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if sub_key:
             return _delete_subcategory(sub_key, option, game_key, option_key, dry_run,
                                        categories_file, categories, expert, category_form)
-        runs_in_category = [json.loads(run_json_path.read_text())['id']
-                 for run_json_path in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json')
-                 if (json.loads(run_json_path.read_text()).get('category') or {}).get('goal') == option_key]
+        runs_in_category = []
+        for run_json_path in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json'):
+            doc = json.loads(run_json_path.read_text())
+            if (doc.get('category') or {}).get('goal') == option_key:
+                runs_in_category.append(doc['id'])
         if runs_in_category:
             return fail(f'{option_key!r} holds {len(runs_in_category)} run(s) ({", ".join(runs_in_category[:4])}'
                         f'{"…" if len(runs_in_category) > 4 else ""}); a category with runs '
@@ -321,7 +336,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                  (category_form.get('reason') or 'Removed unused by a covering expert.').strip()[:500])
         ensure_member(expert)
         commit_push(f'Category remove {game_key}:{option_key}: by expert {expert}\n\n'
-                    f'Via: archivist')
+                    f'Via: archivist',
+                    paths=[categories_file, 'edits.json', 'authors'])
         return True, (game_key, option_key)
 
     @app.post('/api/category/delete')
@@ -448,12 +464,16 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
             return locked_result
         actor, deleted_runs, game, game_key, orphan_topics, reason = locked_result[1]
         # each deleted run's announce topic closes with the reason; Discord
-        # hears once for the whole act; all best-effort, after the write
-        for orphan_run_id, orphan_topic in orphan_topics:
-            close_announce_topic(orphan_topic,
-                                 f'This run was deleted from the archive with its game '
-                                 f'{game_key}, by expert {actor}. Reason, from the public '
-                                 f'log: {reason}')
+        # hears once for the whole act; all best-effort, off the response path
+        if orphan_topics:
+            def _close_orphans(topics=list(orphan_topics), gk=game_key, who=actor, why=reason):
+                for _rid, tid in topics:
+                    close_announce_topic(
+                        tid,
+                        f'This run was deleted from the archive with its game '
+                        f'{gk}, by expert {who}. Reason, from the public '
+                        f'log: {why}')
+            threading.Thread(target=_close_orphans, daemon=True).start()
         notify_discord(f'\U0001f5d1\ufe0f Game {game.get("title", game_key)} ({game_key}) was '
                        f'deleted by expert **{member_md(actor)}** with '
                        f'{len(deleted_runs)} run(s): {reason}')
@@ -533,32 +553,34 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                 properties[property_field] = property_value
         return properties, None
 
-    def _save_new_game(system, slug, game_key, game, first_category, group_key, expert, title, cat_key):
+    def _save_new_game(system, slug, game_key, game, first_category, group_key, expert, title, cat_key, forum=None):
         """Archive the game, initial goal and group placement in one commit."""
         checkout_branch()
         game_dir = ARCHIVE / 'games' / system / slug
         if (game_dir / 'game.json').exists():
             return fail(f'{game_key} already exists', 409)
         game_dir.mkdir(parents=True, exist_ok=True)
+        if forum:
+            game['forum'] = forum
         (game_dir / 'game.json').write_text(json.dumps(game, indent=1) + '\n')
         (game_dir / 'categories.json').write_text(json.dumps(
             {'dimensions': [{'key': 'goal', 'name': 'Category',
                              'options': [first_category]}]}, indent=1) + '\n')
         (game_dir / 'runs').mkdir(exist_ok=True)
+        touched = [game_dir, 'authors']
         if group_key:
             groups_doc = load_groups()
             group = next((g for g in groups_doc['groups'] if g['key'] == group_key), None)
+            if not group:
+                return fail(f'no group with the key {group_key!r}', 404)
             group['games'] = sorted(set(group['games']) | {game_key})
             save_groups(groups_doc)
+            touched.append('groups.json')
         ensure_member(expert)
-        ensure_game_topic(*game_key.split('/'), title)
         commit_push(f'Create {game_key}: by {expert}\n\n'
                     f'Title: {title}\nFirst category: {cat_key}\n'
-                    f'Group: {group_key or "none"}\nVia: archivist')
-        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** created the '
-                       f'[game](<{SITE_URL}/games/{game_key}/>) {title}'
-                       + (f' in the {group_key} group' if group_key else ''),
-                       wait_for=f'{SITE_URL}/games/{game_key}/')
+                    f'Group: {group_key or "none"}\nVia: archivist',
+                    paths=touched)
         return None
 
     def _new_game_identity(game_form, expert):
@@ -627,11 +649,7 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
             return jsonify({'ok': True, 'dry_run': True, 'would_create': game_key,
                             'game': game, 'category': first_category,
                             'group': group_key or None})
-        save_error = _save_new_game(system, slug, game_key, game,
-                                    first_category, group_key, expert, title, cat_key)
-        if save_error is not None:
-            return save_error
-        return True, (cat_key, game_key, group_key)
+        return True, (system, slug, game_key, game, first_category, group_key, expert, title, cat_key)
 
     @app.post('/api/game/create')
     def game_create():
@@ -650,7 +668,20 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        cat_key, game_key, group_key = locked_result[1]
+        system, slug, game_key, game, first_category, group_key, expert, title, cat_key = locked_result[1]
+        # Create the anchor forum topic outside the archive write lock so
+        # concurrent writes never wait on Discourse.
+        forum = create_game_topic(system, slug, title)
+        with lock:
+            save_error = _save_new_game(system, slug, game_key, game,
+                                        first_category, group_key, expert, title, cat_key,
+                                        forum=forum)
+        if save_error is not None:
+            return save_error
+        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** created the '
+                       f'[game](<{SITE_URL}/games/{game_key}/>) {title}'
+                       + (f' in the {group_key} group' if group_key else ''),
+                       wait_for=f'{SITE_URL}/games/{game_key}/')
         return jsonify({'ok': True, 'game': game_key, 'category': cat_key,
                         'group': group_key or None,
                         'note': 'It has no runs yet, so it shows as an empty game until '
@@ -715,10 +746,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         commit_push(f'System {key}: created by {actor}\n\n'
                     f'Name: {name}\nFrame rate: {fps}\n'
                     f'Hard to reproduce: {"yes" if entry.get("hardToReproduce") else "no"}\n'
-                    f'By: {actor}\nVia: archivist')
-        notify_discord(f'\U0001f579\ufe0f **{member_md(actor)}** added the system '
-                       f'**{name}**: runs on it can be submitted now')
-        return True, (entry, key)
+                    f'By: {actor}\nVia: archivist',
+                    paths=['systems.json', 'authors'])
+        return True, (entry, key, actor, name)
 
     @app.post('/api/system/create')
     def system_create():
@@ -737,7 +767,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        entry, key = locked_result[1]
+        entry, key, actor, name = locked_result[1]
+        notify_discord(f'\U0001f579\ufe0f **{member_md(actor)}** added the system '
+                       f'**{name}**: runs on it can be submitted now')
         return jsonify({'ok': True, 'key': key, 'system': entry,
                         'note': 'Games can be created on it now. Its frame rate '
                                 'times every movie filed under it, and a whole-site '
@@ -835,10 +867,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         ensure_member(actor)
         commit_push(f'System {key}: {", ".join(changed)} by {actor}\n\n'
                     + ''.join(f'{f}: {befores[f]} -> {entry.get(f)}\n' for f in changed)
-                    + f'By: {actor}\nVia: archivist')
-        notify_edit(actor, f'the system **{entry["name"]}**', changed,
-                    reason=(system_form.get('reason') or '').strip())
-        return True, (changed, entry, key)
+                    + f'By: {actor}\nVia: archivist',
+                    paths=['systems.json', 'edits.json', 'authors'])
+        return True, (changed, entry, key, actor, (system_form.get('reason') or '').strip())
 
     @app.post('/api/system/edit')
     def system_edit():
@@ -861,7 +892,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        changed, entry, key = locked_result[1]
+        changed, entry, key, actor, reason = locked_result[1]
+        notify_edit(actor, f'the system **{entry["name"]}**', changed, reason=reason)
         return jsonify({'ok': True, 'key': key, 'system': entry, 'changed': changed})
 
 
@@ -915,10 +947,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         (ARCHIVE / 'systems.json').write_text(json.dumps(systems_doc, indent=1) + '\n')
         ensure_member(actor)
         commit_push(f'System {key}: removed by {actor}\n\n'
-                    f'Name: {name}\nReason: {reason}\nBy: {actor}\nVia: archivist')
-        notify_discord(f'\U0001f5d1\ufe0f **{member_md(actor)}** removed the empty '
-                       f'system **{name}**: {reason}')
-        return True, (key, name)
+                    f'Name: {name}\nReason: {reason}\nBy: {actor}\nVia: archivist',
+                    paths=['systems.json', 'authors'])
+        return True, (key, name, actor, reason)
 
     @app.post('/api/system/delete')
     def system_delete():
@@ -941,7 +972,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        key, name = locked_result[1]
+        key, name, actor, reason = locked_result[1]
+        notify_discord(f'\U0001f5d1\ufe0f **{member_md(actor)}** removed the empty '
+                       f'system **{name}**: {reason}')
         return jsonify({'ok': True, 'key': key, 'name': name})
 
 
@@ -1079,7 +1112,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         save_emulators(doc)
         log_edit('system', system, f'emulators ({", ".join(changed)})', 'previous', 'updated', actor, reason)
         ensure_member(actor)
-        commit_push(f'Emulators ({system}): {", ".join(changed)} by {actor}\n\nReason: {reason}\nBy: {actor}\nVia: archivist')
+        commit_push(f'Emulators ({system}): {", ".join(changed)} by {actor}\n\nReason: {reason}\nBy: {actor}\nVia: archivist',
+                    paths=['emulators.json', 'edits.json', 'authors'])
 
         return jsonify({'ok': True, 'system': system, 'changed': changed})
         return True, ()
@@ -1178,12 +1212,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         ensure_member(expert)
         commit_push(f'Group {key}: created by {expert}\n\n'
                     f'Title: {title}\nGames: {", ".join(games) or "none yet"}\n'
-                    f'Via: archivist')
-        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** created the '
-                       f'[group](<{SITE_URL}/groups/{key}/>) {title}, '
-                       f'{len(games) or "no"} game{"s" if len(games) != 1 else ""} in it',
-                       wait_for=f'{SITE_URL}/groups/{key}/')
-        return True, (games, key)
+                    f'Via: archivist',
+                    paths=['groups.json', 'authors'])
+        return True, (games, key, expert, title)
 
     @app.post('/api/group/create')
     def group_create():
@@ -1208,7 +1239,11 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        games, key = locked_result[1]
+        games, key, expert, title = locked_result[1]
+        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** created the '
+                       f'[group](<{SITE_URL}/groups/{key}/>) {title}, '
+                       f'{len(games) or "no"} game{"s" if len(games) != 1 else ""} in it',
+                       wait_for=f'{SITE_URL}/groups/{key}/')
         return jsonify({'ok': True, 'group': key, 'games': games,
                         'note': 'The group exists. A mistaken one is deleted by an '
                                 'expert, on the record.'})
@@ -1286,11 +1321,9 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                  ', '.join(group['games']) if (add or move or drop) else group['title'],
                  expert, f'Changed from the group form: {change_summary}')
         ensure_member(expert)
-        commit_push(f'Group {key}: {change_summary}\n\nBy: {expert}\nVia: archivist')
-        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** changed the '
-                       f'[group](<{SITE_URL}/groups/{key}/>) {group["title"]}: {change_summary}',
-                       wait_for=f'{SITE_URL}/groups/{key}/')
-        return group, None
+        commit_push(f'Group {key}: {change_summary}\n\nBy: {expert}\nVia: archivist',
+                    paths=['groups.json', 'edits.json', 'authors'])
+        return (group, change_summary, expert), None
 
     def _group_edit_target(key, expert, add, move, drop, title):
         """Require a nonempty revision and authority over its existing group."""
@@ -1330,10 +1363,11 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'would_hold': after,
                             'title': title or group['title']})
-        group, error = _commit_group_edit(key, add, move, drop, title, expert)
+        committed, error = _commit_group_edit(key, add, move, drop, title, expert)
         if error is not None:
             return error
-        return True, (group, key)
+        group, change_summary, expert = committed
+        return True, (group, key, change_summary, expert)
 
     @app.post('/api/group/edit')
     def group_edit():
@@ -1355,5 +1389,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        group, key = locked_result[1]
+        group, key, change_summary, expert = locked_result[1]
+        notify_discord(f'\U0001f5c2\ufe0f **{member_md(expert)}** changed the '
+                       f'[group](<{SITE_URL}/groups/{key}/>) {group["title"]}: {change_summary}',
+                       wait_for=f'{SITE_URL}/groups/{key}/')
         return jsonify({'ok': True, 'group': key, 'games': group['games'], 'title': group['title']})

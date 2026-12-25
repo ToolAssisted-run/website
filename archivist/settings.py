@@ -42,7 +42,24 @@ GIT_SSH = os.environ.get(
     '-o StrictHostKeyChecking=accept-new',
 )
 
-DISCOURSE_URL = os.environ.get('DISCOURSE_URL', 'https://forum.toolassisted.run')
+DISCOURSE_URL = os.environ.get('DISCOURSE_URL', 'https://forum.toolassisted.run').rstrip('/')
+# Optional local transport for server-to-server Discourse API calls (e.g.
+# http://127.0.0.1:8088 on the VPS so calls skip Cloudflare hairpinning).
+# Public URLs stored in the archive always use DISCOURSE_URL.
+DISCOURSE_API_URL = (os.environ.get('DISCOURSE_API_URL') or DISCOURSE_URL).rstrip('/')
+DISCOURSE_API_HOST = (urllib.parse.urlparse(DISCOURSE_URL).netloc
+                      if DISCOURSE_API_URL != DISCOURSE_URL else '')
+
+
+def discourse_request(path, data=None, method=None, headers=None):
+    """Build a Request to the Discourse API transport, setting Host when local."""
+    hdrs = dict(headers or {})
+    if DISCOURSE_API_HOST and 'Host' not in hdrs and 'host' not in hdrs:
+        hdrs['Host'] = DISCOURSE_API_HOST
+    if method is None:
+        method = 'POST' if data is not None else 'GET'
+    return urllib.request.Request(f'{DISCOURSE_API_URL}{path}', data=data,
+                                  method=method, headers=hdrs)
 
 # Every outgoing request names the archivist. The forum sits behind Cloudflare
 # since 2026-08-22, whose bot protection answers urllib's default agent

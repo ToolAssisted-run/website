@@ -21,6 +21,8 @@ import json
 import os
 import re
 import socket
+import threading
+import time
 import urllib.parse
 import urllib.request
 
@@ -365,16 +367,30 @@ def _thumbnail_field(body, fmt, path):
     return match.group(1).strip() if match else None
 
 
+_THUMB_CACHE = {}   # (mock_base, yt_base, kind, vid, max_bytes) -> (ts, data, ext, url)
+_THUMB_CACHE_LOCK = threading.Lock()
+_THUMB_CACHE_MAX = 256
+_THUMB_CACHE_TTL = 900
+
+
 def thumbnail(kind, vid, max_bytes=256 * 1024):
     """The still frame itself: (bytes, extension), or (None, None).
 
     Direct templates are tried in order first (they cost one request), then the
     API lookup. Whatever comes back must actually be an image of a size we are
-    willing to keep in the archive.
+    willing to keep in the archive. Successful fetches are cached briefly in
+    memory so an /api/encode/check preview warms the subsequent submit or edit.
     """
     p = BY_KIND.get(kind)
     if not p:
         return None, None
+    ckey = (MOCK_BASE, YT_THUMB_BASE, kind, vid, max_bytes)
+    now = time.monotonic()
+    with _THUMB_CACHE_LOCK:
+        hit = _THUMB_CACHE.get(ckey)
+        if hit and now - hit[0] < _THUMB_CACHE_TTL:
+            LAST_THUMB_URL[(kind, vid)] = hit[3]
+            return hit[1], hit[2]
     candidates = [t.format(id=vid, ytbase=YT_THUMB_BASE) for t in p.get('thumbs', ())]
     api = p.get('thumb_api')
     if api:
@@ -393,6 +409,11 @@ def thumbnail(kind, vid, max_bytes=256 * 1024):
         for magic, ext in IMAGE_MAGIC:
             if data.startswith(magic):
                 LAST_THUMB_URL[(kind, vid)] = url
+                with _THUMB_CACHE_LOCK:
+                    if len(_THUMB_CACHE) >= _THUMB_CACHE_MAX and ckey not in _THUMB_CACHE:
+                        oldest = min(_THUMB_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                        _THUMB_CACHE.pop(oldest, None)
+                    _THUMB_CACHE[ckey] = (now, data, ext, url)
                 return data, ext
     return None, None
 

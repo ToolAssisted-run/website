@@ -1,4 +1,6 @@
 """Runs HTTP endpoints; registered by the executable archivist entrypoint."""
+import concurrent.futures
+import copy
 import hashlib
 import json
 import pathlib
@@ -13,10 +15,23 @@ import providers
 from settings import now_iso, ACT_NOTES_MAX, ARCHIVE, BRANCH, ENCODE_ALT_MAX, ENCODE_DESC_MAX, ENCODE_TITLE_MAX, IMAGE_MAGIC, LEGACY_SITE_URL, NOTES_MAX, SHOT_MAX_EACH, SHOT_MAX_TOTAL, SITE_URL, THUMB_MAX, movie_ext_of, movie_refusal, slugify
 from webutil import fail
 from identity import current_name, run_authors_now, session_user
-from gitstore import checkout_branch, commit_push, duplicate_of, find_run, load_game, lock, next_id, refresh_archive
+from gitstore import (
+    checkout_branch,
+    commit_push,
+    duplicate_of,
+    find_run,
+    find_video_only_duplicate,
+    former_key_owner,
+    load_game,
+    lock,
+    next_id,
+    refresh_archive,
+    release_reserved_id,
+    reserve_next_id,
+)
 from notify import movie_md, member_md, notify_discord
-from records import append_role_event, covers_group, ensure_member, expert_covers, held_roles, is_uncl_run, load_groups, log_edit, save_groups, sync_status
-from forumapi import ensure_game_topic, ensure_topic, move_game_tags, note_in_topic
+from records import append_role_event, covers_group, ensure_member, expert_covers, held_roles, is_uncl_run, load_groups, log_edit, log_edits, save_groups, sync_status
+from forumapi import create_game_topic, create_run_topic, ensure_game_topic, ensure_topic, move_game_tags, note_in_topic
 
 
 def latest_today():
@@ -27,7 +42,7 @@ def latest_today():
     return time.strftime('%Y-%m-%d', time.gmtime(time.time() + 14 * 3600))
 
 
-def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EMPTY, REPRO_FIELDS, SCORING_FIELDS, act_common, attach_movie, auth_precheck, in_category, live_acts, notify_edit, option_in, pace_gate, parse_file_rows, parse_game_property, parse_metric_defs, parse_stated_time, place_subcategory, read_attachments, request_identity, split_notes_header, void_acts_for):
+def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_CACHE, MOVIE_EMPTY, REPRO_FIELDS, SCORING_FIELDS, act_common, attach_movie, auth_precheck, in_category, live_acts, notify_edit, option_in, pace_gate, parse_file_rows, parse_game_property, parse_metric_defs, parse_stated_time, place_subcategory, read_attachments, request_identity, split_notes_header, void_acts_for):
     """Attach the runs endpoints with explicit request dependencies."""
 
     def _submission_uploaded_movie(movie_upload, submission, wants_time, goal):
@@ -59,14 +74,38 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         movie_sha1 = hashlib.sha1(movie_bytes).hexdigest()
         return (duration, ext, movie_bytes, movie_sha1, parsed), None
 
+    def _inspect_owner_key():
+        u = session_user()
+        if u:
+            return f'u:{u.lower()}'
+        ip = request.headers.get('X-Real-IP') or request.remote_addr or '?'
+        return f'ip:{ip}'
+
     def _submission_movie(submission, wants_time, goal):
-        """Validate an optional movie and derive its stated time and identity."""
+        """Validate an optional movie (or recent inspect_token) and derive its stated time and identity."""
         movie_upload = request.files.get('movie')
+        inspect_token = (submission.get('inspect_token') or '').strip()
         video_only_flag = (submission.get('video_only') or '').strip() in ('1', 'true', 'yes', 'on')
-        if video_only_flag and movie_upload and movie_upload.filename:
+        has_movie = bool(movie_upload and movie_upload.filename)
+        if video_only_flag and (has_movie or inspect_token):
             return None, fail('you attached a movie file and called the run video-only; '
                         'pick one')
-        video_only = video_only_flag or not (movie_upload and movie_upload.filename)
+        if not has_movie and inspect_token:
+            hit = INSPECT_CACHE.get(inspect_token)
+            if not hit or time.monotonic() - hit[0] >= 300.0 or hit[1] != _inspect_owner_key():
+                return None, fail('the inspected movie cache expired; please re-attach the movie file and submit again')
+            _ts, _owner, _fname, ext, movie_bytes, raw_parsed = hit
+            parsed = dict(raw_parsed) if raw_parsed.get('ok') else {
+                'ok': False, 'frames': 0, 'rerecords': None, 'start': 'power-on', 'fps': None}
+            duration = None
+            if wants_time and goal != 'unclassified':
+                duration, time_error = parse_stated_time(submission.get('time'))
+                if time_error:
+                    return None, fail(f'this category ranks by time, so the run states it '
+                                f'(Import from movie fills it when the movie can be read): {time_error}')
+            movie_sha1 = hashlib.sha1(movie_bytes).hexdigest()
+            return (False, duration, ext, movie_bytes, movie_sha1, parsed), None
+        video_only = video_only_flag or not has_movie
         if video_only:
             duration = None
             if wants_time and goal != 'unclassified':
@@ -252,7 +291,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             if main_ident == verify_ident:
                 main_ident = None   # the verification encode is the main one by default
         seen = {verify_ident} if verify_ident else set()
-        entries, thumbs = [], []
+        entries, thumbs, to_fetch = [], [], []
         for i, raw in enumerate(urls):
             url = (raw or '').strip()
             title = ' '.join((titles[i] if i < len(titles) else '').split())
@@ -287,14 +326,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             if before and before.get('thumbnail'):
                 entry['thumbnail'] = before['thumbnail']
             elif title or is_main:
-                # an untitled one made main needs a frame too: it stands for the run
-                thumb_bytes, thumb_ext = providers.thumbnail(provider['kind'], provider['id'], THUMB_MAX)
-                if not thumb_bytes:
-                    return None, fail(f'the alternate encode "{title or url[:80]}" does not resolve to a '
-                                      f'watchable {provider["name"]} video; check the URL')
-                entry['thumbnail'] = ('alt-' + hashlib.sha1(
-                    f'{provider["kind"]}:{provider["id"]}'.encode()).hexdigest()[:12] + thumb_ext)
-                thumbs.append((entry['thumbnail'], thumb_bytes))
+                to_fetch.append((entry, provider, title, url))
             if is_main:
                 entry['main'] = True
             entries.append(entry)
@@ -302,6 +334,21 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             return None, fail(f'a run takes {ENCODE_ALT_MAX} alternate encodes at most')
         if main_ident and not any(e.get('main') for e in entries):
             return None, fail('the encode made main must be one of the run\'s encodes')
+        if len(to_fetch) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(to_fetch))) as pool:
+                fetched = list(pool.map(
+                    lambda item: providers.thumbnail(item[1]['kind'], item[1]['id'], THUMB_MAX),
+                    to_fetch))
+        else:
+            fetched = [providers.thumbnail(item[1]['kind'], item[1]['id'], THUMB_MAX)
+                       for item in to_fetch]
+        for (entry, provider, title, url), (thumb_bytes, thumb_ext) in zip(to_fetch, fetched):
+            if not thumb_bytes:
+                return None, fail(f'the alternate encode "{title or url[:80]}" does not resolve to a '
+                                  f'watchable {provider["name"]} video; check the URL')
+            entry['thumbnail'] = ('alt-' + hashlib.sha1(
+                f'{provider["kind"]}:{provider["id"]}'.encode()).hexdigest()[:12] + thumb_ext)
+            thumbs.append((entry['thumbnail'], thumb_bytes))
         return (entries, thumbs), None
 
     def _alternates_said(alternates):
@@ -324,15 +371,12 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         """Refuse an active run with the same encode or movie under the archive lock."""
         if video_only:
             # no bytes to compare, so the encode is the fingerprint: the same
-            # video twice is the same run twice
-            for other_run_json in ARCHIVE.glob('games/*/*/runs/*/run.json'):
-                other_run = json.loads(other_run_json.read_text())
-                if other_run.get('withdrawn'):
-                    continue   # a withdrawn run never blocks a resubmission
-                if any(e.get('url') == encode for e in other_run.get('encodes', [])):
-                    return fail(f'this video is already archived as '
-                                f'{other_run["id"]}: the encode is the run, and it is '
-                                f'the same encode', 409)
+            # video twice is the same run twice (O(1) via archive index)
+            dup_id = find_video_only_duplicate(encode)
+            if dup_id:
+                return fail(f'this video is already archived as '
+                            f'{dup_id}: the encode is the run, and it is '
+                            f'the same encode', 409)
         else:
             dup_id, why = duplicate_of(movie_sha1, f'{system}/{slug}',
                                        dim_keys.get('goal'), parsed['frames'], authors)
@@ -344,10 +388,13 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
 
     def _save_submission(submitter, run_dir, run, run_id, video_only, ext, movie_bytes,
                          thumb_ext, thumb_bytes, notes, attachments, game, goal,
-                         authors, system, slug, alternate_thumbs=()):
-        """Persist one run, create discussion pointers, commit, then notify."""
+                         authors, system, slug, alternate_thumbs=(),
+                         game_forum=None, run_forum=None):
+        """Persist one run with pre-created discussion pointers and commit."""
         ensure_member(submitter)
         run[notefmt.FORMAT_KEY] = notefmt.CURRENT_FORMAT
+        if run_forum:
+            run['forum'] = run_forum
         run_dir.mkdir(parents=True)
         if not video_only:
             (run_dir / f'{run_id}.{ext}').write_bytes(movie_bytes)
@@ -362,19 +409,18 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             for name, data in attachments:
                 (run_dir / 'attachments' / name).write_bytes(data)
 
-        title = f"New run archived: {game['title']} ({goal}) by {', '.join(authors)}"
-        # topics BEFORE the push: written after it, the pointers sat only in
-        # the working tree and the next request's hard reset erased them,
-        # leaving orphan topics and run pages with no visible discussion
-        ensure_game_topic(system, slug, game['title'])
-        if ensure_topic(run, game['title'], system, slug, goal, authors):
-            (run_dir / 'run.json').write_text(json.dumps(run, indent=1))
+        touched = [run_dir, 'authors']
+        if game_forum:
+            gfile = ARCHIVE / 'games' / system / slug / 'game.json'
+            if gfile.is_file():
+                gdoc = json.loads(gfile.read_text())
+                if not gdoc.get('forum'):
+                    gdoc['forum'] = game_forum
+                    gfile.write_text(json.dumps(gdoc, indent=1) + '\n')
+                    touched.append(gfile)
         commit_push(f'Archive {run_id}: {game["title"]} ({goal}) by {", ".join(authors)}\n\n'
-                    f'Submitted-By: {submitter}\nVia: archivist')
-        notify_discord(f'\U0001f3ac New run archived: '
-                       + movie_md(run, game['title']) + f' ({goal})',
-                       wait_for=f'{SITE_URL}/runs/{run_id}/',
-                       image=SITE_URL + _face_path(run, thumb_ext))
+                    f'Submitted-By: {submitter}\nVia: archivist',
+                    paths=touched)
 
     def _face_path(run, thumb_ext):
         """Where the site serves the picture that stands for a run: the
@@ -480,31 +526,72 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
 
         dry_run = submission.get('dry_run') in ('1', 'true', 'yes')
 
-        with lock:
-            checkout_branch()
-            # refuse a movie the archive already holds: the same bytes (a double
-            # click, or a run already imported from TASVideos) or the same work
-            # saved again. Checked under the lock, against the fresh checkout.
-            duplicate_error = _submission_duplicate(
-                video_only, encode, movie_sha1, system, slug, dim_keys, parsed, authors)
-            if duplicate_error is not None:
-                return duplicate_error
-            run_number = next_id()
-            run_id = f'M{run_number}'
-            run_dir = ARCHIVE / 'games' / system / slug / 'runs' / run_id
-            run = _submission_record(run_id, system, slug, dim_keys, authors,
-                                     stated_metrics, video_only, duration, ext, movie_sha1,
-                                     parsed, thumb_ext, goal_description, content_warnings,
-                                     files, submission, encode_provider, encode, attachments,
-                                     completed, submitter)
-            run['encodes'] += alternates
-            if dry_run:
-                return jsonify({'ok': True, 'dry_run': True, 'would_be': run_id, 'run': run,
-                                'game_key': f'{system}/{slug}'})
-            _save_submission(submitter, run_dir, run, run_id, video_only, ext,
-                             movie_bytes, thumb_ext, thumb_bytes, notes,
-                             attachments, game, goal, authors, system, slug,
-                             alternate_thumbs)
+        run_number = None
+        try:
+            with lock:
+                checkout_branch()
+                # refuse a movie the archive already holds: the same bytes (a double
+                # click, or a run already imported from TASVideos) or the same work
+                # saved again. Checked under the lock, against the fresh checkout.
+                duplicate_error = _submission_duplicate(
+                    video_only, encode, movie_sha1, system, slug, dim_keys, parsed, authors)
+                if duplicate_error is not None:
+                    return duplicate_error
+                if dry_run:
+                    run_id = f'M{next_id()}'
+                    run = _submission_record(run_id, system, slug, dim_keys, authors,
+                                             stated_metrics, video_only, duration, ext, movie_sha1,
+                                             parsed, thumb_ext, goal_description, content_warnings,
+                                             files, submission, encode_provider, encode, attachments,
+                                             completed, submitter)
+                    run['encodes'] += alternates
+                    return jsonify({'ok': True, 'dry_run': True, 'would_be': run_id, 'run': run,
+                                    'game_key': f'{system}/{slug}'})
+                run_number = reserve_next_id()
+                run_id = f'M{run_number}'
+                gfile = ARCHIVE / 'games' / system / slug / 'game.json'
+                need_game_topic = not (gfile.is_file() and json.loads(gfile.read_text()).get('forum'))
+
+            # Create forum topics outside gitstore.lock (in parallel when both
+            # are needed) so Discourse latency never stalls concurrent writes.
+            game_forum, run_forum = None, None
+            if need_game_topic:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    fg = pool.submit(create_game_topic, system, slug, game['title'])
+                    fr = pool.submit(create_run_topic, run_id, game['title'], system, slug, goal, authors)
+                    game_forum = fg.result()
+                    run_forum = fr.result()
+            else:
+                run_forum = create_run_topic(run_id, game['title'], system, slug, goal, authors)
+
+            with lock:
+                checkout_branch()
+                duplicate_error = _submission_duplicate(
+                    video_only, encode, movie_sha1, system, slug, dim_keys, parsed, authors)
+                if duplicate_error is not None:
+                    return duplicate_error
+                run_dir = ARCHIVE / 'games' / system / slug / 'runs' / run_id
+                run = _submission_record(run_id, system, slug, dim_keys, authors,
+                                         stated_metrics, video_only, duration, ext, movie_sha1,
+                                         parsed, thumb_ext, goal_description, content_warnings,
+                                         files, submission, encode_provider, encode, attachments,
+                                         completed, submitter)
+                run['encodes'] += alternates
+                _save_submission(submitter, run_dir, run, run_id, video_only, ext,
+                                 movie_bytes, thumb_ext, thumb_bytes, notes,
+                                 attachments, game, goal, authors, system, slug,
+                                 alternate_thumbs, game_forum=game_forum, run_forum=run_forum)
+        finally:
+            if run_number is not None:
+                release_reserved_id(run_number)
+
+        inspect_token = (submission.get('inspect_token') or '').strip()
+        if inspect_token:
+            INSPECT_CACHE.pop(inspect_token, None)
+        notify_discord(f'\U0001f3ac New run archived: '
+                       + movie_md(run, game['title']) + f' ({goal})',
+                       wait_for=f'{SITE_URL}/runs/{run_id}/',
+                       image=SITE_URL + _face_path(run, thumb_ext))
 
         return jsonify({'ok': True, 'id': run_id,
                         'archive': f'https://github.com/ToolAssisted-run/archive/tree/{BRANCH}/games/{system}/{slug}/runs/{run_id}',
@@ -571,11 +658,9 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         (run_dir / 'run.json').write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
         ensure_member(user)
-        commit_push(f'Reproduce {run["id"]}: by {user}\n\nVia: archivist')
-        notify_discord(f'\u21bb **{member_md(user)}** reproduced '
-                       + movie_md(run) + in_category(run),
-                       wait_for=f'{SITE_URL}/runs/{run["id"]}/')
-        return True, (run,)
+        commit_push(f'Reproduce {run["id"]}: by {user}\n\nVia: archivist',
+                    paths=[run_dir, 'authors'])
+        return True, (run, user)
 
     @app.post('/api/reproduce')
     def reproduce():
@@ -594,7 +679,10 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        run, = locked_result[1]
+        run, user = locked_result[1]
+        notify_discord(f'\u21bb **{member_md(user)}** reproduced '
+                       + movie_md(run) + in_category(run),
+                       wait_for=f'{SITE_URL}/runs/{run["id"]}/')
         return jsonify({'ok': True, 'run': run['id'], 'status': run['status'],
                         'reproductions': len([a for a in run['reproductions'] if not a.get('invalidated')])})
 
@@ -974,13 +1062,10 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             return None, fail('the game already has the address its title makes')
         if (ARCHIVE / 'games' / new_key).exists():
             return None, fail(f'{new_key} is another game\'s address', 409)
-        for other in ARCHIVE.glob('games/*/*/game.json'):
-            here = f'{other.parent.parent.name}/{other.parent.name}'
-            if here == target:
-                continue
-            if new_key in (json.loads(other.read_text()).get('formerKeys') or []):
-                return None, fail(f'{new_key} was the address of {here}, and still '
-                                  f'forwards there', 409)
+        owner = former_key_owner(new_key)
+        if owner and owner != target:
+            return None, fail(f'{new_key} was the address of {owner}, and still '
+                              f'forwards there', 409)
         return new_key, None
 
     def _point_run_at(run_json_path, new_key):
@@ -1364,15 +1449,20 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         old_value, value, voided, run_dir = outcome
 
         ensure_member(actor)
+        edit_paths = None
+        if kind == 'run' and run_dir is not None:
+            edit_paths = [run_dir, 'edits.json', 'authors']
+        elif kind == 'game' and field != 'address':
+            edit_paths = [ARCHIVE / 'games' / target, 'edits.json', 'authors']
+        elif kind == 'category':
+            edit_paths = [ARCHIVE / 'games' / target.split(':', 1)[0] / 'categories.json', 'edits.json', 'authors']
+        elif kind == 'group':
+            edit_paths = ['groups.json', 'edits.json', 'authors']
         commit_push(f'Expert edit {kind} {target}: {field}\n\n'
                     f'From: {str(old_value)[:120]}\nTo: {value[:120]}\n'
-                    f'By: {actor}\nReason: {reason}\nVia: archivist')
-        # a run is said the way runs are said; anything else names its kind
-        _notify_expert_edit(kind, actor, target, field, voided, reason, run_dir, value)
-        if kind == 'game' and field == 'address':
-            # its forum home (the tag is the address) follows, best-effort
-            threading.Thread(target=move_game_tags, daemon=True).start()
-        return True, (field, kind, old_value, target, value)
+                    f'By: {actor}\nReason: {reason}\nVia: archivist',
+                    paths=edit_paths)
+        return True, (field, kind, old_value, target, value, actor, voided, reason, run_dir)
 
     @app.post('/api/expert/edit')
     def expert_edit():
@@ -1391,10 +1481,492 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        field, kind, old_value, target, value = locked_result[1]
+        field, kind, old_value, target, value, actor, voided, reason, run_dir = locked_result[1]
+        # a run is said the way runs are said; anything else names its kind
+        _notify_expert_edit(kind, actor, target, field, voided, reason, run_dir, value)
+        if kind == 'game' and field == 'address':
+            # its forum home (the tag is the address) follows, best-effort
+            threading.Thread(target=move_game_tags, daemon=True).start()
 
         return jsonify({'ok': True, 'kind': kind, 'key': target, 'field': field,
                         'from': old_value, 'to': value})
+
+
+    def _batch_game_ops(game_key, ops, actor, reason, dry_run, thumb_payload):
+        """Validate and apply an ordered list of Game Editor operations atomically
+        in memory, then persist to disk in one commit and one edits.json write."""
+        game_dir = ARCHIVE / 'games' / game_key
+        game_file = game_dir / 'game.json'
+        cats_file = game_dir / 'categories.json'
+        if not game_file.is_file() or not cats_file.is_file():
+            return fail(f'unknown game {game_key}', 404)
+        if not expert_covers(actor, game_key):
+            return fail(f'{actor!r} is not an expert covering {game_key}', 403)
+        game = json.loads(game_file.read_text())
+        categories = json.loads(cats_file.read_text())
+        runs_dir = game_dir / 'runs'
+        game_runs = {}
+        if runs_dir.is_dir():
+            for rp in sorted(runs_dir.glob('*/run.json')):
+                game_runs[rp] = json.loads(rp.read_text())
+        dirty_runs = set()
+        game_dirty = False
+        cats_dirty = False
+        thumb_write = None       # (old_thumb_name, new_thumb_name, bytes)
+        address_target = None
+        audit_entries = []       # (kind, key, field, old_v, new_v, by, reason)
+        changed_summary = []
+        results = []
+
+        def _goal_dim():
+            dim = next((d for d in categories['dimensions'] if d['key'] == 'goal'),
+                       categories['dimensions'][0] if categories['dimensions'] else None)
+            if dim is None:
+                categories['dimensions'] = [{'key': 'goal', 'name': 'Category', 'options': []}]
+                dim = categories['dimensions'][0]
+            return dim
+
+        for idx, spec in enumerate(ops):
+            if not isinstance(spec, dict):
+                return fail(f'op #{idx + 1} must be an object')
+            op = (spec.get('op') or '').strip()
+            if op == 'game_field':
+                field = (spec.get('field') or '').strip()
+                value = (spec.get('value') or '').strip() if spec.get('value') is not None else ''
+                if field == 'title':
+                    out = _expert_game_title(game, game_key, field, value, dry_run)
+                elif field in GAME_PROPERTY_FIELDS:
+                    out = _expert_game_property(game, game_key, field, value, dry_run)
+                else:
+                    return fail(f'unsupported game field {field!r} in batch')
+                if not isinstance(out, tuple) or len(out) != 3:
+                    return out
+                old_v, new_v, _ = out
+                game_dirty = True
+                audit_entries.append(('game', game_key, field, old_v, new_v, actor, reason))
+                changed_summary.append(field)
+                results.append({'op': op, 'field': field, 'from': old_v, 'to': new_v})
+            elif op == 'game_thumbnail':
+                if not thumb_payload:
+                    return fail('attach the thumbnail image')
+                stored_ext, image_bytes = thumb_payload
+                old_v = game.get('thumbnail', '')
+                new_v = f'thumb{stored_ext}'
+                game['thumbnail'] = new_v
+                thumb_write = (old_v, new_v, image_bytes)
+                game_dirty = True
+                audit_entries.append(('game', game_key, 'thumbnail', old_v, new_v, actor, reason))
+                changed_summary.append('thumbnail')
+                results.append({'op': op, 'field': 'thumbnail', 'from': old_v, 'to': new_v})
+            elif op == 'category_selector':
+                val = (spec.get('value') or '').strip()
+                if val not in ('buttons', 'dropdown'):
+                    return fail('selector is buttons or dropdown')
+                dim = _goal_dim()
+                old_v = dim.get('selector', 'buttons')
+                if old_v == val:
+                    return fail('that is already how they are shown')
+                if val == 'buttons':
+                    dim.pop('selector', None)
+                else:
+                    dim['selector'] = val
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:*', 'selector', old_v, val, actor, reason))
+                changed_summary.append('selector')
+                results.append({'op': op, 'from': old_v, 'to': val})
+            elif op == 'category_add':
+                label = (spec.get('label') or '').strip()
+                rule = (spec.get('rule') or '').strip()
+                if not (1 <= len(label) <= 80):
+                    return fail('a label fits in 80 characters')
+                if not (1 <= len(rule) <= 2000):
+                    return fail('a rule fits in 2000 characters of markdown; it is what a verifier holds a run to')
+                raw_metrics = spec.get('metrics')
+                if isinstance(raw_metrics, list):
+                    raw_metrics = json.dumps(raw_metrics)
+                metric_defs, metric_err = parse_metric_defs(raw_metrics)
+                if metric_err:
+                    return fail(metric_err)
+                opt_key = slugify((spec.get('option_key') or label).strip())
+                if not opt_key:
+                    return fail('the label yields an empty key')
+                if opt_key == 'unclassified':
+                    return fail('unclassified is reserved: every game already has it')
+                dim = _goal_dim()
+                if any(o['key'] == opt_key for d in categories['dimensions'] for o in d['options']):
+                    return fail(f'{opt_key!r} already exists on this game', 409)
+                dim['options'].append({'key': opt_key, 'label': label, 'rule': rule,
+                                       **({'metrics': metric_defs} if metric_defs else {})})
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{opt_key}', 'added', '', label, actor, reason))
+                changed_summary.append(f'+{opt_key}')
+                results.append({'op': op, 'key': opt_key, 'label': label})
+            elif op == 'category_edit':
+                opt_key = (spec.get('option') or '').strip()
+                field = (spec.get('field') or '').strip()
+                val = (spec.get('value') or '').strip() if spec.get('value') is not None else ''
+                opt = option_in(categories, opt_key)
+                if not opt:
+                    return fail(f'{game_key} defines no category {opt_key!r}', 404)
+                if field in ('label', 'rule'):
+                    limit = 80 if field == 'label' else 2000
+                    if not (1 <= len(val) <= limit):
+                        return fail(f'a {field} fits in {limit} characters')
+                    old_v = opt.get(field, '')
+                    if old_v == val:
+                        return fail(f'that is already its {field}')
+                    opt[field] = val
+                    cats_dirty = True
+                    audit_entries.append(('category', f'{game_key}:{opt_key}', field, old_v, val, actor, reason))
+                    changed_summary.append(f'{opt_key}.{field}')
+                    results.append({'op': op, 'option': opt_key, 'field': field, 'from': old_v, 'to': val})
+                elif field == 'subSelector':
+                    if val not in ('buttons', 'dropdown'):
+                        return fail('subSelector is buttons or dropdown')
+                    old_v = opt.get('subSelector', 'buttons')
+                    if old_v == val:
+                        return fail('that is already how they are shown')
+                    if val == 'buttons':
+                        opt.pop('subSelector', None)
+                    else:
+                        opt['subSelector'] = val
+                    cats_dirty = True
+                    audit_entries.append(('category', f'{game_key}:{opt_key}', field, old_v, val, actor, reason))
+                    changed_summary.append(f'{opt_key}.subSelector')
+                    results.append({'op': op, 'option': opt_key, 'field': field, 'from': old_v, 'to': val})
+                elif field == 'metrics':
+                    raw_metrics = spec.get('value')
+                    if isinstance(raw_metrics, list):
+                        raw_metrics = json.dumps(raw_metrics)
+                    metric_defs, metric_err = parse_metric_defs(raw_metrics)
+                    if metric_err:
+                        return fail(metric_err)
+                    old_defs = opt.get('metrics')
+                    old_v = json.dumps(old_defs) if old_defs else '(classic: time)'
+                    new_v = json.dumps(metric_defs) if metric_defs else '(classic: time)'
+                    if old_v == new_v:
+                        return fail('that is already its metric definition')
+                    if metric_defs:
+                        opt['metrics'] = metric_defs
+                    else:
+                        opt.pop('metrics', None)
+                    old_keys = {m['key'] for m in (old_defs or [])}
+                    fresh = [m['key'] for m in (metric_defs or [])
+                             if m['key'] != 'time' and m['key'] not in old_keys]
+                    seeded = 0
+                    if fresh:
+                        for rp, rdoc in game_runs.items():
+                            if (rdoc.get('category') or {}).get('goal') != opt_key:
+                                continue
+                            for fk in fresh:
+                                rdoc.setdefault('metrics', {}).setdefault(fk, 0)
+                            dirty_runs.add(rp)
+                            seeded += 1
+                    cats_dirty = True
+                    audit_entries.append(('category', f'{game_key}:{opt_key}', 'metrics',
+                                          old_v[:300], new_v[:300], actor, reason))
+                    changed_summary.append(f'{opt_key}.metrics')
+                    results.append({'op': op, 'option': opt_key, 'field': field, 'runs_seeded': seeded})
+                else:
+                    return fail(f'unsupported category field {field!r}')
+            elif op == 'subcategory_add':
+                parent_key = (spec.get('parent') or '').strip()
+                label = (spec.get('label') or '').strip()
+                rule = (spec.get('rule') or '').strip()
+                if not (1 <= len(label) <= 80):
+                    return fail('a label fits in 80 characters')
+                if len(rule) > 2000:
+                    return fail('a rule fits in 2000 characters of markdown')
+                opt_key = slugify((spec.get('option_key') or label).strip())
+                if not opt_key or opt_key == 'unclassified':
+                    return fail('bad subcategory key')
+                parent = option_in(categories, parent_key)
+                if not parent:
+                    return fail(f'{game_key} defines no category {parent_key!r}', 404)
+                subs = parent.setdefault('subcategories', [])
+                if any(s['key'] == opt_key for s in subs):
+                    return fail(f'{opt_key!r} already exists in {parent["label"]}', 409)
+                moved = 0
+                if not subs:
+                    for rp, rdoc in game_runs.items():
+                        rc = rdoc.get('category') or {}
+                        if rc.get('goal') == parent_key and not rc.get('sub'):
+                            rc['sub'] = opt_key
+                            dirty_runs.add(rp)
+                            moved += 1
+                subs.append({'key': opt_key, 'label': label, **({'rule': rule} if rule else {})})
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{parent_key}/{opt_key}', 'added', '', label, actor, reason))
+                changed_summary.append(f'+{parent_key}/{opt_key}')
+                results.append({'op': op, 'parent': parent_key, 'key': opt_key, 'label': label, 'runs_moved': moved})
+            elif op == 'subcategory_edit':
+                opt_key = (spec.get('option') or '').strip()
+                sub_key = (spec.get('sub') or '').strip()
+                field = (spec.get('field') or '').strip()
+                val = (spec.get('value') or '').strip() if spec.get('value') is not None else ''
+                if field not in ('label', 'rule'):
+                    return fail('a subcategory has a label and a rule; metrics are the category\'s')
+                opt = option_in(categories, opt_key)
+                if not opt:
+                    return fail(f'{game_key} defines no category {opt_key!r}', 404)
+                sub = next((s for s in opt.get('subcategories', []) if s['key'] == sub_key), None)
+                if not sub:
+                    return fail(f'{opt["label"]} has no subcategory {sub_key!r}', 404)
+                limit = 80 if field == 'label' else 2000
+                if not (1 <= len(val) <= limit):
+                    return fail(f'a {field} fits in {limit} characters')
+                old_v = sub.get(field, '')
+                if old_v == val:
+                    return fail(f'that is already its {field}')
+                sub[field] = val
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{opt_key}/{sub_key}', field, old_v, val, actor, reason))
+                changed_summary.append(f'{opt_key}/{sub_key}.{field}')
+                results.append({'op': op, 'option': opt_key, 'sub': sub_key, 'field': field, 'from': old_v, 'to': val})
+            elif op == 'subcategory_delete':
+                opt_key = (spec.get('option') or '').strip()
+                sub_key = (spec.get('sub') or '').strip()
+                opt = option_in(categories, opt_key)
+                if not opt:
+                    return fail(f'{game_key} defines no category {opt_key!r}', 404)
+                subs = opt.get('subcategories') or []
+                sub = next((s for s in subs if s['key'] == sub_key), None)
+                if not sub:
+                    return fail(f'{opt["label"]} has no subcategory {sub_key!r}', 404)
+                holders = [rp for rp, rdoc in game_runs.items()
+                           if (rdoc.get('category') or {}).get('goal') == opt_key
+                           and (rdoc.get('category') or {}).get('sub') == sub_key]
+                last = len(subs) == 1
+                if holders and not last:
+                    return fail(f'{sub_key!r} holds {len(holders)} run(s); a subcategory with runs '
+                                f'in it is their home, not clutter', 409)
+                released = 0
+                if last:
+                    for rp in holders:
+                        game_runs[rp]['category'].pop('sub', None)
+                        dirty_runs.add(rp)
+                        released += 1
+                opt['subcategories'] = [s for s in subs if s['key'] != sub_key]
+                if not opt['subcategories']:
+                    opt.pop('subcategories')
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{opt_key}/{sub_key}', 'removed',
+                                      sub.get('label', sub_key), '', actor, reason))
+                changed_summary.append(f'-{opt_key}/{sub_key}')
+                results.append({'op': op, 'option': opt_key, 'sub': sub_key, 'runs_released': released})
+            elif op == 'category_key':
+                opt_key = (spec.get('option') or '').strip()
+                new_key = slugify((spec.get('value') or '').strip())
+                if not new_key or new_key == 'unclassified':
+                    return fail('bad category key')
+                opt = option_in(categories, opt_key)
+                if not opt:
+                    return fail(f'{game_key} defines no category {opt_key!r}', 404)
+                if new_key == opt_key:
+                    return fail('that is already its key')
+                if any(o['key'] == new_key for d in categories['dimensions'] for o in d['options']):
+                    return fail(f'{new_key!r} already exists on this game', 409)
+                moved = 0
+                for rp, rdoc in game_runs.items():
+                    if (rdoc.get('category') or {}).get('goal') == opt_key:
+                        rdoc['category']['goal'] = new_key
+                        dirty_runs.add(rp)
+                        moved += 1
+                opt['key'] = new_key
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{opt_key}', 'key', opt_key, new_key, actor, reason))
+                changed_summary.append(f'{opt_key}->{new_key}')
+                results.append({'op': op, 'from': opt_key, 'to': new_key, 'runs_moved': moved})
+            elif op == 'category_delete':
+                opt_key = (spec.get('option') or '').strip()
+                opt = option_in(categories, opt_key)
+                if not opt:
+                    return fail(f'{game_key} defines no category {opt_key!r}', 404)
+                holders = [rdoc['id'] for rdoc in game_runs.values()
+                           if (rdoc.get('category') or {}).get('goal') == opt_key]
+                if holders:
+                    return fail(f'{opt_key!r} holds {len(holders)} run(s) ({", ".join(holders[:4])}'
+                                f'{"…" if len(holders) > 4 else ""}); a category with runs '
+                                f'in it is their home, not clutter', 409)
+                for dim in categories['dimensions']:
+                    dim['options'] = [o for o in dim['options'] if o['key'] != opt_key]
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{opt_key}', 'removed',
+                                      opt.get('label', opt_key), '', actor, reason))
+                changed_summary.append(f'-{opt_key}')
+                results.append({'op': op, 'removed': opt_key})
+            elif op == 'category_reorder':
+                raw_order = spec.get('order')
+                wanted = ([str(k).strip() for k in raw_order if str(k).strip()]
+                          if isinstance(raw_order, list)
+                          else [k.strip() for k in str(raw_order or '').split(',') if k.strip()])
+                dim = _goal_dim()
+                have = [o['key'] for o in dim['options']]
+                if sorted(wanted) != sorted(have):
+                    return fail(f'order must list exactly the categories: {", ".join(have)}')
+                if wanted == have:
+                    return fail('that is already the order')
+                by_key = {o['key']: o for o in dim['options']}
+                dim['options'] = [by_key[k] for k in wanted]
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:*', 'order',
+                                      ', '.join(have), ', '.join(wanted), actor, reason))
+                changed_summary.append('order')
+                results.append({'op': op, 'order': wanted})
+            elif op == 'subcategory_reorder':
+                opt_key = (spec.get('option') or '').strip()
+                raw_order = spec.get('order')
+                wanted = ([str(k).strip() for k in raw_order if str(k).strip()]
+                          if isinstance(raw_order, list)
+                          else [k.strip() for k in str(raw_order or '').split(',') if k.strip()])
+                opt = option_in(categories, opt_key)
+                if not opt:
+                    return fail(f'{game_key} defines no category {opt_key!r}', 404)
+                subs = opt.get('subcategories') or []
+                have = [s['key'] for s in subs]
+                if sorted(wanted) != sorted(have):
+                    return fail(f'order must list exactly the {opt_key} subcategories: {", ".join(have)}')
+                if wanted == have:
+                    return fail('that is already the order')
+                by_key = {s['key']: s for s in subs}
+                opt['subcategories'] = [by_key[k] for k in wanted]
+                cats_dirty = True
+                audit_entries.append(('category', f'{game_key}:{opt_key}', 'order',
+                                      ', '.join(have), ', '.join(wanted), actor, reason))
+                changed_summary.append(f'{opt_key}.order')
+                results.append({'op': op, 'option': opt_key, 'order': wanted})
+            elif op == 'game_address':
+                val = (spec.get('value') or '').strip()
+                new_key, addr_err = _game_address_target(game_key, game, val)
+                if addr_err is not None:
+                    return addr_err
+                address_target = new_key
+                changed_summary.append('address')
+                results.append({'op': op, 'from': game_key, 'to': new_key})
+            else:
+                return fail(f'unknown batch op {op!r}')
+
+        if dry_run:
+            return jsonify({'ok': True, 'dry_run': True, 'game': address_target or game_key,
+                            'moved_to': address_target, 'count': len(results), 'results': results})
+
+        # Persist all validated changes atomically in one commit.
+        if thumb_write:
+            old_t, new_t, img_bytes = thumb_write
+            if old_t and old_t != new_t:
+                (game_dir / old_t).unlink(missing_ok=True)
+            (game_dir / new_t).write_bytes(img_bytes)
+        if game_dirty:
+            game_file.write_text(json.dumps(game, indent=1) + '\n')
+        if cats_dirty:
+            cats_file.write_text(json.dumps(categories, indent=1) + '\n')
+        for rp in dirty_runs:
+            rp.write_text(json.dumps(game_runs[rp], indent=1) + '\n')
+
+        final_key = game_key
+        if address_target:
+            former = [k for k in (game.get('formerKeys') or []) if k != address_target]
+            if game_key not in former:
+                former.append(game_key)
+            game['formerKeys'] = former
+            game_file.write_text(json.dumps(game, indent=1) + '\n')
+            for rp in sorted((game_dir / 'runs').glob('*/run.json')):
+                _point_run_at(rp, address_target)
+            shutil.move(str(game_dir), str(ARCHIVE / 'games' / address_target))
+            groups_doc = load_groups()
+            if any(game_key in g.get('games', []) for g in groups_doc['groups']):
+                for group in groups_doc['groups']:
+                    if game_key in group.get('games', []):
+                        group['games'] = sorted((set(group['games']) - {game_key}) | {address_target})
+                save_groups(groups_doc)
+            scoped = [ev for (_h, role, scope), ev in held_roles().items()
+                      if role == 'expert' and scope == game_key]
+            today = time.strftime('%Y-%m-%d', time.gmtime())
+            for ev in scoped:
+                for action, scope, why in (
+                        ('revoked', game_key, f'The game moved to {address_target}; the appointment follows it.'),
+                        ('granted', address_target, f'Follows the game from {game_key}, where it was held.')):
+                    append_role_event({'user': ev['user'], 'role': 'expert', 'scope': scope,
+                                       'action': action, 'by': actor, 'date': today,
+                                       'at': now_iso(), 'reason': f'{why} {reason}'})
+            audit_entries.append(('game', game_key, 'address', game_key, address_target, actor, reason))
+            final_key = address_target
+
+        log_edits(audit_entries)
+        ensure_member(actor)
+        batch_paths = None if address_target else [game_dir, 'edits.json', 'authors']
+        commit_push(
+            f'Edit game {final_key}: {", ".join(changed_summary[:8])}'
+            f'{"..." if len(changed_summary) > 8 else ""}\n\n'
+            f'Operations: {len(results)}\nBy: {actor}\nReason: {reason}\nVia: archivist',
+            paths=batch_paths)
+        return True, (final_key, address_target, results, changed_summary, actor, reason)
+
+    @app.post('/api/game/edit-batch')
+    def game_edit_batch():
+        """Apply a Game Editor draft's ordered changes atomically in one commit,
+        one edits.json write, one archive validation, and one site rebuild.
+
+        Who: an expert covering the game
+        Reads: form fields game (system/slug), reason (8-500 chars), ops (JSON
+            array of operation objects), optional file thumbnail, dry_run
+        Answers: {ok, game, moved_to, count, results, serial}
+        """
+        form = request.form
+        auth_error = auth_precheck(form)
+        if auth_error:
+            return auth_error
+        dry_run = form.get('dry_run') in ('1', 'true', 'yes')
+        game_key = (form.get('game') or '').strip()
+        if not re.fullmatch(r'[a-z0-9-]+/[a-z0-9-]+', game_key):
+            return fail('game must be system/slug')
+        reason = (form.get('reason') or '').strip()
+        if not (8 <= len(reason) <= 500):
+            return fail('say why, publicly: the edit log carries your reason')
+        try:
+            ops = json.loads(form.get('ops') or '[]')
+        except ValueError:
+            return fail('ops must be a JSON array')
+        if not isinstance(ops, list) or not ops:
+            return fail('ops must be a non-empty JSON array')
+        if len(ops) > 100:
+            return fail('at most 100 operations per batch')
+
+        # Pre-read and validate optional thumbnail outside gitstore.lock.
+        thumb_payload = None
+        thumb_upload = request.files.get('thumbnail')
+        if thumb_upload and thumb_upload.filename:
+            upload_ext = pathlib.Path(thumb_upload.filename).suffix.lower()
+            stored_ext = '.jpg' if upload_ext == '.jpeg' else upload_ext
+            if stored_ext not in IMAGE_MAGIC:
+                return fail('thumbnail must be png, jpg or webp')
+            img_bytes = thumb_upload.read()
+            if not img_bytes or len(img_bytes) > THUMB_MAX:
+                return fail(f'thumbnail must be non-empty and under {THUMB_MAX >> 10} KB')
+            if not any(img_bytes.startswith(magic) for magic in IMAGE_MAGIC[stored_ext]):
+                return fail('that file is not the image its name claims')
+            thumb_payload = (stored_ext, img_bytes)
+
+        refresh_archive()
+        with lock:
+            auth_error = auth_precheck(form)
+            if auth_error:
+                return auth_error
+            actor, error = request_identity(form, 'expert')
+            if error:
+                return error
+            if not dry_run:
+                checkout_branch()
+            outcome = _batch_game_ops(game_key, ops, actor, reason, dry_run, thumb_payload)
+        if not (isinstance(outcome, tuple) and len(outcome) == 2 and outcome[0] is True):
+            return outcome
+        final_key, moved_to, results, changed_summary, actor, reason = outcome[1]
+        notify_edit(actor, f'the game [{final_key}](<{SITE_URL}/games/{final_key}/>)',
+                    changed_summary[:10], (), reason, link=f'{SITE_URL}/games/{final_key}/')
+        if moved_to:
+            threading.Thread(target=move_game_tags, daemon=True).start()
+        return jsonify({'ok': True, 'game': final_key, 'moved_to': moved_to,
+                        'count': len(results), 'results': results})
 
 
     def _move_time_constraints(run, goal, wants_time):
@@ -2013,21 +2585,21 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
                            'attachments': ', '.join(pathlib.Path(a['file']).name for a in (run.get('attachments') or [])) or '(none)',
                            }.get(field, ''))[:300])
 
-    def _log_run_revision(run, run_id, changed, befores, user, is_author, reason, voided):
-        """Log every changed field and commit the complete run revision."""
+    def _log_run_revision(run, run_dir, run_id, changed, befores, user, is_author, reason, voided):
+        """Log every changed field in one edits.json write and commit the revision."""
         # every revision joins the same history the expert edits live in: the
         # author owes nobody a justification for editing their own work, but
         # the history prevails either way
-        for field in changed:
-            log_edit('run', run_id, field,
-                     befores.get(field, '(previous value in git history)'),
-                     _revision_field_value(run, field),
-                     user, "The author's own revision." if is_author else reason)
+        why = "The author's own revision." if is_author else reason
+        log_edits([
+            ('run', run_id, field,
+             befores.get(field, '(previous value in git history)'),
+             _revision_field_value(run, field), user, why)
+            for field in changed
+        ])
         commit_push(f'Edit {run_id}: {", ".join(changed)} by '
-                    f'{"author" if is_author else "expert"} {user}\n\nVia: archivist')
-        notify_edit(user, movie_md(run) + in_category(run), changed, voided,
-                    '' if is_author else reason,
-                    link=f'{SITE_URL}/runs/{run_id}/')
+                    f'{"author" if is_author else "expert"} {user}\n\nVia: archivist',
+                    paths=[run_dir, 'edits.json'])
 
     def _apply_edit_fields(edit_form, run, run_dir, run_id, user, is_author,
                            dry_run, changed, befores):
@@ -2138,8 +2710,44 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             return preview
         voided = _persist_run_revision(run, run_dir, changed, user, notes,
                                        deleted_files_to_remove, new_attachments)
-        _log_run_revision(run, run_id, changed, befores, user, is_author, reason, voided)
-        return True, (changed, run_id, voided)
+        _log_run_revision(run, run_dir, run_id, changed, befores, user, is_author, reason, voided)
+        return True, (changed, run_id, voided, run, user, is_author, reason)
+
+    def _prewarm_edit_thumbnails(edit_form):
+        """Pre-fetch changed verification/alternate encode thumbnails into
+        providers' LRU cache before acquiring gitstore.lock."""
+        run_id = (edit_form.get('run') or '').strip()
+        if not re.fullmatch(r'M[0-9]+', run_id):
+            return
+        rdir = find_run(run_id)
+        if not rdir:
+            return
+        try:
+            cur = json.loads((rdir / 'run.json').read_bytes())
+        except (OSError, ValueError):
+            return
+        to_warm = []
+        if 'encode' in edit_form:
+            url = (edit_form.get('encode') or '').strip()
+            if url and url != (cur.get('encodes') or [{}])[0].get('url', ''):
+                pv = providers.resolve(url)
+                if pv:
+                    to_warm.append((pv['kind'], pv['id']))
+        if edit_form.get('alts') in ('1', 'true', 'yes'):
+            known_ids = set()
+            for e in (cur.get('encodes') or [])[1:]:
+                pv = providers.resolve(e.get('url', ''))
+                if pv and e.get('thumbnail'):
+                    known_ids.add((pv['kind'], pv['id']))
+            for raw in edit_form.getlist('alt_url'):
+                pv = providers.resolve((raw or '').strip())
+                if pv and (pv['kind'], pv['id']) not in known_ids:
+                    to_warm.append((pv['kind'], pv['id']))
+        if len(to_warm) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, len(to_warm))) as pool:
+                list(pool.map(lambda kv: providers.thumbnail(kv[0], kv[1], THUMB_MAX), to_warm))
+        elif len(to_warm) == 1:
+            providers.thumbnail(to_warm[0][0], to_warm[0][1], THUMB_MAX)
 
     @app.post('/api/edit')
     def edit_run():
@@ -2152,12 +2760,17 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         """
         edit_form = request.form
         dry_run = edit_form.get('dry_run') in ('1', 'true', 'yes')
+        if not dry_run:
+            _prewarm_edit_thumbnails(edit_form)
         with lock:
             locked_result = _locked_edit_run(dry_run, edit_form)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        changed, run_id, voided = locked_result[1]
+        changed, run_id, voided, run, user, is_author, reason = locked_result[1]
+        notify_edit(user, movie_md(run) + in_category(run), changed, voided,
+                    '' if is_author else reason,
+                    link=f'{SITE_URL}/runs/{run_id}/')
         return jsonify({'ok': True, 'run': run_id, 'changed': changed, 'voided': voided})
 
 
@@ -2277,10 +2890,12 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'liked': liked,
                             'likes': len(run['likes'])})
-        (run_dir / 'run.json').write_text(json.dumps(
+        rj_path = run_dir / 'run.json'
+        rj_path.write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
         ensure_member(user)
-        commit_push(f'{"Like" if liked else "Unlike"} {run_id}: by {user}\n\nVia: archivist')
+        commit_push(f'{"Like" if liked else "Unlike"} {run_id}: by {user}\n\nVia: archivist',
+                    paths=[rj_path, 'authors'])
         return True, (liked, run, run_id)
 
     @app.post('/api/like')
@@ -2336,25 +2951,13 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             return jsonify({'ok': True, 'dry_run': True, 'would_record': entry,
                             'status': run['status']})
 
-        (run_dir / 'run.json').write_text(json.dumps(
+        rj_path = run_dir / 'run.json'
+        rj_path.write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
         ensure_member(user)
-        commit_push(f'Verify {run["id"]}: by {user}\n\nVia: archivist')
-        # every act is about a run in a category, and the category closes the
-        # line: "verified [PS2] Athens 2004 by toca, Pole Vault" says what
-        # was judged, and the reproduction notice says the same
-        notify_discord(f'\u2713 **{member_md(user)}** verified '
-                       + movie_md(run) + in_category(run),
-                       wait_for=f'{SITE_URL}/runs/{run["id"]}/')
-        # the run's topic opened saying it awaited verification; it hears,
-        # in a new post, the moment that stops being true (#121)
-        topic = (run.get('forum') or {}).get('topicId')
-        if topic and not was_verified:
-            threading.Thread(target=note_in_topic, daemon=True, args=(
-                topic, f'This run is now **verified**: {user} judged its goal met '
-                       f'from the encode. The [run page]({SITE_URL}/runs/{run["id"]}/) '
-                       f'always shows where it stands.')).start()
-        return True, (run,)
+        commit_push(f'Verify {run["id"]}: by {user}\n\nVia: archivist',
+                    paths=[rj_path, 'authors'])
+        return True, (run, user, was_verified)
 
     @app.post('/api/verify')
     def verify():
@@ -2371,7 +2974,21 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        run, = locked_result[1]
+        run, user, was_verified = locked_result[1]
+        # every act is about a run in a category, and the category closes the
+        # line: "verified [PS2] Athens 2004 by toca, Pole Vault" says what
+        # was judged, and the reproduction notice says the same
+        notify_discord(f'\u2713 **{member_md(user)}** verified '
+                       + movie_md(run) + in_category(run),
+                       wait_for=f'{SITE_URL}/runs/{run["id"]}/')
+        # the run's topic opened saying it awaited verification; it hears,
+        # in a new post, the moment that stops being true (#121)
+        topic = (run.get('forum') or {}).get('topicId')
+        if topic and not was_verified:
+            threading.Thread(target=note_in_topic, daemon=True, args=(
+                topic, f'This run is now **verified**: {user} judged its goal met '
+                       f'from the encode. The [run page]({SITE_URL}/runs/{run["id"]}/) '
+                       f'always shows where it stands.')).start()
         return jsonify({'ok': True, 'run': run['id'], 'status': run['status'],
                         'verifications': len([a for a in run['verifications'] if not a.get('invalidated')])})
 
@@ -2407,10 +3024,12 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
                           'reason': reason, 'role': 'author'}
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'would_withdraw': run['withdrawn']})
-        (run_dir / 'run.json').write_text(json.dumps(
+        rj_path = run_dir / 'run.json'
+        rj_path.write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
         ensure_member(user)
-        commit_push(f'Withdraw {run_id}: by {user}\n\nReason: {reason}\nVia: archivist')
+        commit_push(f'Withdraw {run_id}: by {user}\n\nReason: {reason}\nVia: archivist',
+                    paths=[rj_path, 'authors'])
         return True, (run, run_id)
 
     @app.post('/api/withdraw')

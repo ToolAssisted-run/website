@@ -31,6 +31,7 @@ from settings import (
     SITE_ORIGIN,
     SITE_ORIGINS,
     SSO_SECRET,
+    discourse_request,
 )
 
 def sso_sign(payload_b64):
@@ -145,8 +146,8 @@ def second_factor_lookup(username, external_id):
         paths.append(f'/u/{urllib.parse.quote(username, safe="")}.json')
     for path in paths:
         try:
-            req = urllib.request.Request(
-                DISCOURSE_URL + path,
+            req = discourse_request(
+                path,
                 headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86'})
             with urllib.request.urlopen(req, timeout=6) as resp:
                 doc = json.loads(resp.read() or b'{}')

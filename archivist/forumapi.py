@@ -6,6 +6,8 @@ import base64
 import hashlib
 import hmac
 import html
+import http.client
+import io
 import json
 import logging
 import os
@@ -13,6 +15,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import threading
 import time
@@ -25,6 +28,8 @@ from settings import (
     ARCHIVE_TREE_URL,
     BOT_USER,
     COMMITTEE_GROUP,
+    DISCOURSE_API_HOST,
+    DISCOURSE_API_URL,
     DISCOURSE_KEY,
     DISCOURSE_URL,
     LOG,
@@ -32,6 +37,7 @@ from settings import (
     MOVIES_CATEGORY_ID,
     ROLE_GROUP,
     SITE_URL,
+    USER_AGENT,
 )
 from identity import (
     _renames,
@@ -42,26 +48,194 @@ from records import (
     held_roles,
 )
 
-avatar_cache = {}   # user_lower -> (url_or_None, expires)
+_forum_tls = threading.local()
+_FORUM_KEEPALIVE_IDLE = 30.0
+_SSL_CTX = ssl.create_default_context()
 
-def avatar_for(user):
-    """Small avatar URL from the forum's public profile, cached an hour."""
-    now = time.time()
-    hit = avatar_cache.get(user.lower())
-    if hit and hit[1] > now:
-        return hit[0]
+
+def _close_forum_conn():
+    conn = getattr(_forum_tls, 'conn', None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:                                      # noqa: BLE001
+            pass
+    _forum_tls.conn = None
+    _forum_tls.conn_key = None
+    _forum_tls.conn_at = 0.0
+
+
+def _get_forum_conn(parsed, timeout):
+    key = (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80))
+    now = time.monotonic()
+    conn = getattr(_forum_tls, 'conn', None)
+    if (conn is not None
+            and getattr(_forum_tls, 'conn_key', None) == key
+            and now - getattr(_forum_tls, 'conn_at', 0.0) < _FORUM_KEEPALIVE_IDLE):
+        conn.timeout = timeout
+        return conn
+    _close_forum_conn()
+    if parsed.scheme == 'https':
+        conn = http.client.HTTPSConnection(parsed.hostname, key[2], timeout=timeout, context=_SSL_CTX)
+    else:
+        conn = http.client.HTTPConnection(parsed.hostname, key[2], timeout=timeout)
+    _forum_tls.conn = conn
+    _forum_tls.conn_key = key
+    _forum_tls.conn_at = now
+    return conn
+
+
+def forum_http(path, method='GET', body=None, headers=None, timeout=20):
+    """Issue a Discourse API request over DISCOURSE_API_URL with thread-local
+    HTTP/1.1 keep-alive pooling. Raises urllib.error.HTTPError on 4xx/5xx."""
+    parsed = urllib.parse.urlparse(DISCOURSE_API_URL)
+    base_path = parsed.path.rstrip('/')
+    full_path = base_path + (path if path.startswith('/') else '/' + path)
+    hdrs = {'User-Agent': USER_AGENT, 'Connection': 'keep-alive'}
+    if DISCOURSE_API_HOST:
+        hdrs['Host'] = DISCOURSE_API_HOST
+    if headers:
+        hdrs.update(headers)
+    if body is not None:
+        hdrs.setdefault('Content-Length', str(len(body)))
+
+    attempts = 2 if method in ('GET', 'HEAD') else 1
+    for attempt in range(attempts):
+        conn = _get_forum_conn(parsed, timeout)
+        try:
+            conn.request(method, full_path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+            reason = resp.reason
+            resp_hdrs = resp.headers
+            _forum_tls.conn_at = time.monotonic()
+            if resp.will_close or (resp_hdrs.get('Connection') or '').lower() == 'close':
+                _close_forum_conn()
+            if status >= 400:
+                raise urllib.error.HTTPError(
+                    f'{DISCOURSE_URL}{path}', status, reason, resp_hdrs, io.BytesIO(raw))
+            return raw
+        except urllib.error.HTTPError:
+            raise
+        except (http.client.RemoteDisconnected, http.client.BadStatusLine,
+                http.client.CannotSendRequest, BrokenPipeError, ConnectionResetError):
+            _close_forum_conn()
+            if attempt + 1 < attempts:
+                continue
+            raise
+        except Exception:
+            _close_forum_conn()
+            raise
+
+
+avatar_cache = {}   # user_lower -> (url_or_None, expires)
+_avatar_refreshing = set()
+_avatar_lock = threading.Lock()
+
+
+def _fetch_avatar_url(user):
     url = None
     try:
-        req = urllib.request.Request(
-            f'{DISCOURSE_URL}/u/{urllib.parse.quote(user, safe="")}.json',
-            headers={'User-Agent': 'toolAssisted.run archivist (avatar)'})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            tmpl = json.loads(resp.read())['user']['avatar_template']
+        raw = forum_http(
+            f'/u/{urllib.parse.quote(user, safe="")}.json',
+            headers={'User-Agent': 'toolAssisted.run archivist (avatar)'},
+            timeout=6)
+        tmpl = json.loads(raw)['user']['avatar_template']
         url = (DISCOURSE_URL + tmpl if tmpl.startswith('/') else tmpl).replace('{size}', '48')
     except Exception:
         pass
-    avatar_cache[user.lower()] = (url, now + 3600)
+    with _avatar_lock:
+        if len(avatar_cache) > 4000:
+            avatar_cache.clear()
+        avatar_cache[user.lower()] = (url, time.time() + 3600)
+        _avatar_refreshing.discard(user.lower())
     return url
+
+
+def avatar_for(user):
+    """Small avatar URL from the forum's public profile, cached an hour
+    with stale-while-revalidate refresh so /api/me never stalls on expiry."""
+    now = time.time()
+    key = user.lower()
+    with _avatar_lock:
+        hit = avatar_cache.get(key)
+        if hit and hit[1] > now:
+            return hit[0]
+        if hit is not None:
+            if key not in _avatar_refreshing:
+                _avatar_refreshing.add(key)
+                threading.Thread(target=_fetch_avatar_url, args=(user,), daemon=True).start()
+            return hit[0]
+    return _fetch_avatar_url(user)
+
+
+def create_run_topic(run_id, game_title, system, slug, goal_label, authors,
+                     kind='submitted', imported_source=''):
+    """Create a run's discussion topic on Discourse without touching the archive
+    checkout. Returns {'topicId': int, 'url': str} or None."""
+    if not DISCOURSE_KEY:
+        return None
+    who = ', '.join(authors)
+    if kind == 'imported':
+        title = f'{game_title} ({goal_label}) by {who} [{run_id}]'
+        body = (f'**{game_title}** ({goal_label}) by {who}.\n\n'
+                f'[Run page]({SITE_URL}/runs/{run_id}/) · '
+                f'[files in the archive]({ARCHIVE_TREE_URL}/games/{system}/{slug}/runs/{run_id})'
+                + (f' · [original publication]({imported_source})' if imported_source else '')
+                + '\n\nImported from a trusted site, where it was verified and '
+                  'reproduced before joining this archive.')
+    else:
+        title = f'{game_title} ({goal_label}) by {who} [{run_id}]'
+        body = (f'A new run was archived in **{game_title}** ({goal_label}).\n\n'
+                f'Authors: {who}\n\n'
+                f'[Run page]({SITE_URL}/runs/{run_id}/) · '
+                f'[files in the archive]({ARCHIVE_TREE_URL}/games/{system}/{slug}/runs/{run_id})\n\n'
+                f'It awaits verification. The run page always shows where it stands, '
+                f'and the archivist says so here when it is verified.')
+    try:
+        raw = forum_http(
+            '/posts.json', method='POST',
+            headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'archivist',
+                     'Content-Type': 'application/json'},
+            body=json.dumps({'title': title[:255], 'raw': body,
+                             'category': MOVIES_CATEGORY_ID,
+                             'tags': [f'{system}-{slug}'[:60]]}).encode(),
+            timeout=20)
+        topic = json.loads(raw)
+        if topic.get('topic_id'):
+            return {'topicId': int(topic['topic_id']),
+                    'url': f'{DISCOURSE_URL}/t/{topic["topic_id"]}'}
+    except Exception:                                         # noqa: BLE001
+        return None
+    return None
+
+
+def create_game_topic(system, slug, title):
+    """Create a game's anchor topic on Discourse without touching the archive
+    checkout. Returns {'topicId': int, 'url': str} or None."""
+    if not DISCOURSE_KEY:
+        return None
+    body = (f'Discussion for **{title}**.\n\n'
+            f'[Game page]({SITE_URL}/games/{system}/{slug}/) · every run archived '
+            f'in it gets its own topic under this tag.')
+    try:
+        raw = forum_http(
+            '/posts.json', method='POST',
+            headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'archivist',
+                     'Content-Type': 'application/json'},
+            body=json.dumps({'title': f'{title} [{system}/{slug}]'[:255],
+                             'raw': body, 'category': GAMES_CATEGORY_ID,
+                             'tags': [f'{system}-{slug}'[:60]]}).encode(),
+            timeout=20)
+        topic = json.loads(raw)
+        if topic.get('topic_id'):
+            return {'topicId': int(topic['topic_id']),
+                    'url': f'{DISCOURSE_URL}/t/{topic["topic_id"]}'}
+    except Exception:                                         # noqa: BLE001
+        return None
+    return None
+
 
 def ensure_topic(run, game_title, system, slug, goal_label, authors, kind='submitted'):
     """Give a run its discussion topic and remember it on the run.
@@ -71,39 +245,12 @@ def ensure_topic(run, game_title, system, slug, goal_label, authors, kind='submi
     hiccup must never cost the archival."""
     if not DISCOURSE_KEY or run.get('forum'):
         return None
-    who = ', '.join(authors)
-    if kind == 'imported':
-        title = f'{game_title} ({goal_label}) by {who} [{run["id"]}]'
-        body = (f'**{game_title}** ({goal_label}) by {who}.\n\n'
-                f'[Run page]({SITE_URL}/runs/{run["id"]}/) · '
-                f'[files in the archive]({ARCHIVE_TREE_URL}/games/{system}/{slug}/runs/{run["id"]})'
-                + (f' · [original publication]({run["imported"]["source"]})'
-                   if (run.get("imported") or {}).get("source") else '')
-                + '\n\nImported from a trusted site, where it was verified and '
-                  'reproduced before joining this archive.')
-    else:
-        title = f'{game_title} ({goal_label}) by {who} [{run["id"]}]'
-        body = (f'A new run was archived in **{game_title}** ({goal_label}).\n\n'
-                f'Authors: {who}\n\n'
-                f'[Run page]({SITE_URL}/runs/{run["id"]}/) · '
-                f'[files in the archive]({ARCHIVE_TREE_URL}/games/{system}/{slug}/runs/{run["id"]})\n\n'
-                f'It awaits verification. The run page always shows where it stands, '
-                f'and the archivist says so here when it is verified.')
-    try:
-        req = urllib.request.Request(f'{DISCOURSE_URL}/posts.json', method='POST',
-            headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'archivist',
-                     'Content-Type': 'application/json'},
-            data=json.dumps({'title': title[:255], 'raw': body,
-                             'category': MOVIES_CATEGORY_ID,
-                             'tags': [f'{system}-{slug}'[:60]]}).encode())
-        with urllib.request.urlopen(req, timeout=20) as r:
-            topic = json.loads(r.read())
-        if topic.get('topic_id'):
-            run['forum'] = {'topicId': int(topic['topic_id']),
-                            'url': f'{DISCOURSE_URL}/t/{topic["topic_id"]}'}
-            return run['forum']['url']
-    except Exception:                                         # noqa: BLE001
-        return None
+    forum = create_run_topic(
+        run['id'], game_title, system, slug, goal_label, authors,
+        kind=kind, imported_source=(run.get('imported') or {}).get('source', ''))
+    if forum:
+        run['forum'] = forum
+        return forum['url']
     return None
 
 def ensure_game_topic(system, slug, title):
@@ -121,35 +268,22 @@ def ensure_game_topic(system, slug, title):
     game = json.loads(gfile.read_text())
     if game.get('forum'):
         return game['forum'].get('url')
-    body = (f'Discussion for **{game.get("title") or title}**.\n\n'
-            f'[Game page]({SITE_URL}/games/{system}/{slug}/) · every run archived '
-            f'in it gets its own topic under this tag.')
-    try:
-        req = urllib.request.Request(f'{DISCOURSE_URL}/posts.json', method='POST',
-            headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'archivist',
-                     'Content-Type': 'application/json'},
-            data=json.dumps({'title': f'{game.get("title") or title} [{system}/{slug}]'[:255],
-                             'raw': body, 'category': GAMES_CATEGORY_ID,
-                             'tags': [f'{system}-{slug}'[:60]]}).encode())
-        with urllib.request.urlopen(req, timeout=20) as r:
-            topic = json.loads(r.read())
-        if topic.get('topic_id'):
-            game['forum'] = {'topicId': int(topic['topic_id']),
-                             'url': f'{DISCOURSE_URL}/t/{topic["topic_id"]}'}
-            gfile.write_text(json.dumps(game, indent=1) + '\n')
-            return game['forum']['url']
-    except Exception:                                         # noqa: BLE001
-        return None
+    forum = create_game_topic(system, slug, game.get('title') or title)
+    if forum:
+        game['forum'] = forum
+        gfile.write_text(json.dumps(game, indent=1) + '\n')
+        return forum['url']
     return None
 
 def discourse_api(path, method='GET', payload=None):
     """Send a Discourse API request and decode its response."""
     body = json.dumps(payload).encode() if payload is not None else None
-    req = urllib.request.Request(DISCOURSE_URL + path, data=body, method=method,
-                                 headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86',
-                                          'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read() or b'{}')
+    raw = forum_http(
+        path, method=method, body=body,
+        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86',
+                 'Content-Type': 'application/json'},
+        timeout=20)
+    return json.loads(raw or b'{}')
 
 _moved_tags_done = set()   # old tags moved, or found never made, in this process
 
@@ -208,11 +342,13 @@ def move_game_tags():
 
 def _put_reserved_usernames(value):
     """Write the forum's reserved-name list, pipe separated."""
-    req = urllib.request.Request(
-        DISCOURSE_URL + '/admin/site_settings/reserved_usernames',
-        data=urllib.parse.urlencode({'reserved_usernames': value}).encode(),
-        method='PUT', headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86'})
-    urllib.request.urlopen(req, timeout=20)
+    forum_http(
+        '/admin/site_settings/reserved_usernames',
+        method='PUT',
+        body=urllib.parse.urlencode({'reserved_usernames': value}).encode(),
+        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86',
+                 'Content-Type': 'application/x-www-form-urlencoded'},
+        timeout=20)
 
 
 def unlock_forum_username(claimant, tv_user):
@@ -533,13 +669,13 @@ def note_in_topic(topic_id, raw):
     if not DISCOURSE_KEY or not topic_id:
         return None
     try:
-        req = urllib.request.Request(
-            f'{DISCOURSE_URL}/posts.json', method='POST',
+        res = forum_http(
+            '/posts.json', method='POST',
             headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'archivist',
                      'Content-Type': 'application/json'},
-            data=json.dumps({'topic_id': int(topic_id), 'raw': raw}).encode())
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read()).get('post_number')
+            body=json.dumps({'topic_id': int(topic_id), 'raw': raw}).encode(),
+            timeout=20)
+        return json.loads(res).get('post_number')
     except Exception as exc:                                  # noqa: BLE001
         LOG.warning('forum note in topic %s: %s', topic_id, exc)
         return None
@@ -613,9 +749,9 @@ def public_category_ids():
 
 def _forum_get(path):
     """Read a public forum API path anonymously without admin credentials."""
-    req = urllib.request.Request(
-        f'{DISCOURSE_URL}{path}',
+    raw = forum_http(
+        path, method='GET',
         headers={'Accept': 'application/json',
-                 'User-Agent': 'toolAssisted.run archivist'})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read())
+                 'User-Agent': 'toolAssisted.run archivist'},
+        timeout=20)
+    return json.loads(raw)

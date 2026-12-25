@@ -359,6 +359,9 @@ def main():
                 ('/api/category/add', {'game': 'nes/testgame', 'label': 'X',
                                        'rule': 'A rule for the csrf probe.',
                                        'dry_run': '1'}),
+                ('/api/game/edit-batch', {'game': 'nes/testgame', 'reason': 'csrf probe reason',
+                                          'ops': '[{"op":"game_field","field":"title","value":"X"}]',
+                                          'dry_run': '1'}),
                 ('/api/import/scan', {}),
                 ('/api/import/run', {}),
                 ('/api/discussion/reply', {'topic': '1', 'body': 'a reply here'}),
@@ -850,6 +853,83 @@ def main():
                                      'attachments': ('sym.zip', sym_zip.getvalue())})
             ck('zip attachment containing a Unix symlink is refused',
                code == 400 and 'not a regular file' in str(r), f'{code} {r}')
+
+            # ---------------- Wave 2: atomic game/edit-batch, build/wait, inspect_token ----------------
+            # Non-expert cannot call /api/game/edit-batch
+            code, r, _ = call(U + '/api/game/edit-batch', {
+                'game': 'nes/testgame',
+                'reason': 'non-expert batch attempt',
+                'ops': json.dumps([{'op': 'game_field', 'field': 'released', 'value': '1991'}]),
+            }, cookie=cookie)
+            ck('game/edit-batch refuses non-expert with 403', code == 403, f'{code} {r}')
+
+            # Atomic rollback on mid-batch failure (op 1 valid, op 2 invalid -> 0 commits)
+            def _git(*args):
+                return subprocess.run(['git', *args], cwd=str(work), check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            before_head = _git('rev-parse', 'HEAD')
+            code, r, _ = call(U + '/api/game/edit-batch', {
+                'key': KEY, 'expert': 'NesExpert',
+                'game': 'nes/testgame',
+                'reason': 'atomic rollback verification',
+                'ops': json.dumps([
+                    {'op': 'game_field', 'field': 'released', 'value': '1991'},
+                    {'op': 'category_delete', 'option': 'fastest'},  # holds runs -> 409!
+                ]),
+            })
+            after_head = _git('rev-parse', 'HEAD')
+            ck('game/edit-batch rolls back atomically on mid-batch error',
+               code == 409 and before_head == after_head, f'{code} {r}')
+
+            # Multi-op atomic commit: game property + new category + subcategory in ONE commit!
+            code, r, _ = call(U + '/api/game/edit-batch', {
+                'key': KEY, 'expert': 'NesExpert',
+                'game': 'nes/testgame',
+                'reason': 'atomic batch edit of game and categories',
+                'ops': json.dumps([
+                    {'op': 'game_field', 'field': 'released', 'value': '1991'},
+                    {'op': 'category_add', 'label': 'Low Score', 'rule': 'Lowest score wins.'},
+                    {'op': 'subcategory_add', 'parent': 'low-score', 'label': 'Warpless', 'rule': 'No warps.'},
+                ]),
+            })
+            after_batch = _git('rev-parse', 'HEAD')
+            commits_n = int(_git('rev-list', '--count', f'{before_head}..{after_batch}'))
+            ed_events = json.loads((work / 'edits.json').read_text()).get('events', [])
+            ck('game/edit-batch commits multi-op changes atomically with per-field audit log',
+               code == 200 and r.get('count') == 3 and commits_n == 1
+               and isinstance(r.get('serial'), int)
+               and len([e for e in ed_events if e.get('reason') == 'atomic batch edit of game and categories']) == 3,
+               f'{code} commits={commits_n} {r}')
+
+            # /api/build/wait validates serial and answers immediately for serial=0
+            code, r, _ = call(U + '/api/build/wait?serial=0', method='GET')
+            ck('build/wait answers ok for serial=0', code == 200 and r.get('ok') and r.get('live'), f'{code} {r}')
+            code, r, _ = call(U + '/api/build/wait?serial=abc', method='GET')
+            ck('build/wait rejects non-integer serial', code == 400, f'{code} {r}')
+
+            # /api/movie/inspect token -> /api/submit without re-uploading movie, and cross-user isolation
+            code, ri, _ = call(U + '/api/movie/inspect', {'game': 'nes/testgame'},
+                               files={'movie': ('tok.bk2', bk2())}, cookie=cookie)
+            tok = ri.get('inspect_token')
+            ck('movie/inspect returns inspect_token', code == 200 and bool(tok), f'{code} {ri}')
+            # Different user cannot steal Member's inspect_token
+            other_cookie = session_cookie('CommA')
+            code, rs_bad, _ = call(U + '/api/submit',
+                                   dict(sub, game='nes/testgame', goal='fastest', inspect_token=tok, dry_run='1'),
+                                   cookie=other_cookie)
+            ck('inspect_token cannot be used by a different user', code == 400, f'{code} {rs_bad}')
+            # Same user can submit dry_run using inspect_token with no movie upload
+            code, rs_ok, _ = call(U + '/api/submit',
+                                  dict(sub, game='nes/testgame', goal='fastest', inspect_token=tok, dry_run='1'),
+                                  cookie=cookie)
+            ck('submit accepts inspect_token from same user without re-uploading movie',
+               code == 200 and rs_ok.get('dry_run') and not rs_ok.get('run', {}).get('videoOnly'),
+               f'{code} {rs_ok}')
+
+            # Non-mutating POSTs (/api/visit, /api/preview) carry no spurious serial
+            code, rv, _ = call(U + '/api/visit', {'run': 'M900401'})
+            ck('visit POST carries no spurious archive serial',
+               code == 200 and 'serial' not in rv, f'{code} {rv}')
 
             # atomic_write_text falls back to in-place write when a writable
             # state file sits inside a read-only parent directory (as

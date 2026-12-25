@@ -48,10 +48,292 @@ def sh(*args, timeout=60, **kw):
                           text=True, timeout=timeout,
                           env={**os.environ, 'GIT_SSH_COMMAND': GIT_SSH}, **kw)
 
+
+# ---- in-memory archive index (O(1) lookups instead of 1,100-file globs) ----
+# Rebuilt lazily via fast os.scandir (~20ms on the full archive), updated
+# incrementally on path-scoped commits, and invalidated on external pulls,
+# rollbacks, or structural moves/deletes.
+_idx_lock = threading.RLock()
+_idx = {
+    'built': False,
+    'run_dirs': {},        # run_id -> pathlib.Path
+    'max_run_id': 100000,
+    'movie_sha1s': {},     # sha1 -> run_id (non-withdrawn)
+    'run_sha1': {},        # run_id -> sha1
+    'run_meta': {},        # run_id -> (game, goal, frames, frozenset(authors_l))
+    'encode_urls': {},     # url -> run_id (non-withdrawn)
+    'run_encodes': {},     # run_id -> list[str]
+    'topic_to_run': {},    # topic_id -> run_id
+    'run_topic': {},       # run_id -> topic_id
+    'known_topics': set(), # all run + game topic ids
+    'max_report_id': 0,
+    'former_keys': {},     # old_game_key -> current_game_key
+}
+_reserved_run_ids = set()
+
+
+def invalidate_index():
+    """Force the next index lookup to rescan ARCHIVE cleanly."""
+    with _idx_lock:
+        _idx['built'] = False
+
+
+def _index_drop_run_locked(run_id):
+    old_sha = _idx['run_sha1'].pop(run_id, None)
+    if old_sha and _idx['movie_sha1s'].get(old_sha) == run_id:
+        _idx['movie_sha1s'].pop(old_sha, None)
+    _idx['run_meta'].pop(run_id, None)
+    for u in _idx['run_encodes'].pop(run_id, ()):
+        if _idx['encode_urls'].get(u) == run_id:
+            _idx['encode_urls'].pop(u, None)
+    old_tid = _idx['run_topic'].pop(run_id, None)
+    if old_tid and _idx['topic_to_run'].get(old_tid) == run_id:
+        _idx['topic_to_run'].pop(old_tid, None)
+
+
+def _index_put_run_locked(run_dir, doc):
+    rid = doc.get('id') or run_dir.name
+    _index_drop_run_locked(rid)
+    _idx['run_dirs'][rid] = run_dir
+    if rid.startswith('M') and rid[1:].isdigit():
+        num = int(rid[1:])
+        if num > _idx['max_run_id']:
+            _idx['max_run_id'] = num
+    tid = (doc.get('forum') or {}).get('topicId')
+    if isinstance(tid, int) and tid > 0:
+        _idx['topic_to_run'][tid] = rid
+        _idx['run_topic'][rid] = tid
+        _idx['known_topics'].add(tid)
+    for rep in doc.get('reports') or ():
+        repid = rep.get('id')
+        if isinstance(repid, int) and repid > _idx['max_report_id']:
+            _idx['max_report_id'] = repid
+    if not doc.get('withdrawn'):
+        mv = doc.get('movie') or {}
+        sha1 = mv.get('sha1')
+        if sha1:
+            _idx['movie_sha1s'][sha1] = rid
+            _idx['run_sha1'][rid] = sha1
+        frames = mv.get('frames')
+        if frames:
+            aset = frozenset(a['user'].lower() for a in doc.get('authors') or () if a.get('user'))
+            _idx['run_meta'][rid] = (
+                doc.get('game'),
+                (doc.get('category') or {}).get('goal'),
+                frames,
+                aset,
+            )
+        urls = [e.get('url') for e in doc.get('encodes') or () if isinstance(e, dict) and e.get('url')]
+        if urls:
+            _idx['run_encodes'][rid] = urls
+            for u in urls:
+                _idx['encode_urls'][u] = rid
+
+
+def _rebuild_index():
+    run_dirs = {}
+    max_run_id = 100000
+    movie_sha1s = {}
+    run_sha1 = {}
+    run_meta = {}
+    encode_urls = {}
+    run_encodes = {}
+    topic_to_run = {}
+    run_topic = {}
+    known_topics = set()
+    max_report_id = 0
+    former_keys = {}
+    games_root = ARCHIVE / 'games'
+    if games_root.is_dir():
+        for sent in os.scandir(games_root):
+            if not sent.is_dir(follow_symlinks=False):
+                continue
+            for gent in os.scandir(sent.path):
+                if not gent.is_dir(follow_symlinks=False):
+                    continue
+                gkey = f'{sent.name}/{gent.name}'
+                gjson = os.path.join(gent.path, 'game.json')
+                try:
+                    with open(gjson, 'rb') as fh:
+                        gdoc = json.loads(fh.read())
+                    gtid = (gdoc.get('forum') or {}).get('topicId')
+                    if isinstance(gtid, int) and gtid > 0:
+                        known_topics.add(gtid)
+                    for old_k in gdoc.get('formerKeys') or ():
+                        former_keys[old_k] = gkey
+                except (OSError, ValueError):
+                    pass
+                rroot = os.path.join(gent.path, 'runs')
+                if not os.path.isdir(rroot):
+                    continue
+                for rent in os.scandir(rroot):
+                    if not rent.is_dir(follow_symlinks=False):
+                        continue
+                    rname = rent.name
+                    if rname.startswith('M') and rname[1:].isdigit():
+                        num = int(rname[1:])
+                        if num > max_run_id:
+                            max_run_id = num
+                    rj = os.path.join(rent.path, 'run.json')
+                    try:
+                        with open(rj, 'rb') as fh:
+                            doc = json.loads(fh.read())
+                    except (OSError, ValueError):
+                        continue
+                    rid = doc.get('id') or rname
+                    rdir = pathlib.Path(rent.path)
+                    run_dirs[rid] = rdir
+                    tid = (doc.get('forum') or {}).get('topicId')
+                    if isinstance(tid, int) and tid > 0:
+                        topic_to_run[tid] = rid
+                        run_topic[rid] = tid
+                        known_topics.add(tid)
+                    for rep in doc.get('reports') or ():
+                        repid = rep.get('id')
+                        if isinstance(repid, int) and repid > max_report_id:
+                            max_report_id = repid
+                    if not doc.get('withdrawn'):
+                        mv = doc.get('movie') or {}
+                        sha1 = mv.get('sha1')
+                        if sha1:
+                            movie_sha1s[sha1] = rid
+                            run_sha1[rid] = sha1
+                        frames = mv.get('frames')
+                        if frames:
+                            aset = frozenset(a['user'].lower() for a in doc.get('authors') or () if a.get('user'))
+                            run_meta[rid] = (
+                                doc.get('game'),
+                                (doc.get('category') or {}).get('goal'),
+                                frames,
+                                aset,
+                            )
+                        urls = [e.get('url') for e in doc.get('encodes') or ()
+                                if isinstance(e, dict) and e.get('url')]
+                        if urls:
+                            run_encodes[rid] = urls
+                            for u in urls:
+                                encode_urls[u] = rid
+    with _idx_lock:
+        _idx.update(
+            built=True, run_dirs=run_dirs, max_run_id=max_run_id,
+            movie_sha1s=movie_sha1s, run_sha1=run_sha1, run_meta=run_meta,
+            encode_urls=encode_urls, run_encodes=run_encodes,
+            topic_to_run=topic_to_run, run_topic=run_topic,
+            known_topics=known_topics, max_report_id=max_report_id,
+            former_keys=former_keys,
+        )
+
+
+def _ensure_index():
+    if not _idx['built']:
+        _rebuild_index()
+
+
+def _update_index_for_paths(rel_paths):
+    """Incrementally update the archive index for touched archive-relative paths."""
+    if not _idx['built']:
+        return
+    with _idx_lock:
+        for rel in rel_paths:
+            p = ARCHIVE / rel
+            parts = pathlib.PurePosixPath(rel).parts
+            # Single run file or run directory update
+            if len(parts) >= 5 and parts[0] == 'games' and parts[3] == 'runs':
+                rdir = ARCHIVE / parts[0] / parts[1] / parts[2] / parts[3] / parts[4]
+                rj = rdir / 'run.json'
+                if rj.is_file():
+                    try:
+                        _index_put_run_locked(rdir, json.loads(rj.read_bytes()))
+                    except (OSError, ValueError):
+                        _idx['built'] = False
+                        return
+                else:
+                    _idx['built'] = False
+                    return
+            elif len(parts) >= 3 and parts[0] == 'games' and parts[-1] == 'game.json':
+                if p.is_file():
+                    try:
+                        gdoc = json.loads(p.read_bytes())
+                        gtid = (gdoc.get('forum') or {}).get('topicId')
+                        if isinstance(gtid, int) and gtid > 0:
+                            _idx['known_topics'].add(gtid)
+                        gkey = f'{parts[1]}/{parts[2]}'
+                        for old_k in gdoc.get('formerKeys') or ():
+                            _idx['former_keys'][old_k] = gkey
+                    except (OSError, ValueError):
+                        _idx['built'] = False
+                        return
+                else:
+                    _idx['built'] = False
+                    return
+
+
 def next_id():
     """Reserve the next unused run identifier."""
-    ids = [int(p.name[1:]) for p in ARCHIVE.glob('games/*/*/runs/M*') if p.name[1:].isdigit()]
-    return max([100000] + [i for i in ids if i >= 100000]) + 1
+    _ensure_index()
+    with _idx_lock:
+        top = max([_idx['max_run_id']] + list(_reserved_run_ids))
+    return top + 1
+
+
+def reserve_next_id():
+    """Atomically allocate and hold a run id while releasing lock for I/O."""
+    with lock:
+        _ensure_index()
+        with _idx_lock:
+            n = max([_idx['max_run_id']] + list(_reserved_run_ids)) + 1
+            _reserved_run_ids.add(n)
+            return n
+
+
+def release_reserved_id(n):
+    with _idx_lock:
+        _reserved_run_ids.discard(n)
+
+
+def find_video_only_duplicate(encode_url):
+    """Return existing non-withdrawn run id carrying encode_url, or None."""
+    if not encode_url:
+        return None
+    _ensure_index()
+    with _idx_lock:
+        return _idx['encode_urls'].get(encode_url)
+
+
+def find_run_by_topic(topic_id):
+    """Return (run_dir, run_dict) for an archived run carrying topic_id, or (None, None)."""
+    _ensure_index()
+    with _idx_lock:
+        rid = _idx['topic_to_run'].get(topic_id)
+        rdir = _idx['run_dirs'].get(rid) if rid else None
+    if rdir and (rdir / 'run.json').is_file():
+        try:
+            return rdir, json.loads((rdir / 'run.json').read_bytes())
+        except (OSError, ValueError):
+            pass
+    return None, None
+
+
+def is_known_topic(topic_id):
+    """O(1) check whether topic_id belongs to any archived run or game."""
+    _ensure_index()
+    with _idx_lock:
+        return topic_id in _idx['known_topics']
+
+
+def next_report_id_indexed():
+    """O(1) next globally unique report id."""
+    _ensure_index()
+    with _idx_lock:
+        return _idx['max_report_id'] + 1
+
+
+def former_key_owner(game_key):
+    """Return the current game key claiming game_key in formerKeys, or None."""
+    _ensure_index()
+    with _idx_lock:
+        return _idx['former_keys'].get(game_key)
+
 
 def load_game(system, slug):
     """Load a game record from the archive checkout."""
@@ -68,23 +350,18 @@ def duplicate_of(sha1, game_key=None, goal=None, frames=None, authors=None):
     a run back and later submitting it again is the author's right, so a
     tombstone never counts as a duplicate.
     Returns (existing run id, why) or (None, None)."""
-    same_work = None
-    aset = {a.lower() for a in (authors or [])}
-    for rj in ARCHIVE.glob('games/*/*/runs/*/run.json'):
-        try:
-            d = json.loads(rj.read_text())
-        except Exception:                                     # noqa: BLE001
-            continue
-        if d.get('withdrawn'):
-            continue
-        mv = d.get('movie') or {}
-        if sha1 and mv.get('sha1') == sha1:
-            return d.get('id'), 'the same movie file'
-        if _same_run_metadata(d, game_key, goal, frames, aset):
-            same_work = d.get('id')
-    if same_work:
-        return same_work, ('the same game, category, frame count and authors, so it '
-                           'looks like the same run saved again')
+    _ensure_index()
+    with _idx_lock:
+        if sha1:
+            hit = _idx['movie_sha1s'].get(sha1)
+            if hit:
+                return hit, 'the same movie file'
+        if game_key and frames and authors:
+            aset = frozenset(a.lower() for a in authors)
+            for rid, (g, gl, fr, au) in _idx['run_meta'].items():
+                if g == game_key and gl == goal and fr == frames and au == aset:
+                    return rid, ('the same game, category, frame count and authors, so it '
+                                 'looks like the same run saved again')
     return None, None
 
 
@@ -132,6 +409,9 @@ def current_serial():
     the archive's state. Every successful write's response carries it, the
     built site's buildstamp carries the one it was built from, and the
     client compares the two to know when a change is actually live."""
+    n = _serial_cache['n']
+    if n is not None:
+        return n
     with lock:
         if _serial_cache['n'] is None:
             try:
@@ -151,10 +431,17 @@ def checkout_branch():
     local branch back to origin, which would discard unpushed commits.
     """
     _abandon_unfinished_git_state()
+    on = None
+    head_file = ARCHIVE / '.git' / 'HEAD'
     try:
-        on = sh('git', 'symbolic-ref', '--short', 'HEAD').stdout.strip()
-    except subprocess.CalledProcessError:
-        on = None
+        raw_head = head_file.read_text().strip()
+        if raw_head.startswith('ref: refs/heads/'):
+            on = raw_head[len('ref: refs/heads/'):]
+    except OSError:
+        try:
+            on = sh('git', 'symbolic-ref', '--short', 'HEAD').stdout.strip()
+        except subprocess.CalledProcessError:
+            on = None
     if on != BRANCH:
         branch_exists = subprocess.run(
             ['git', 'show-ref', '--verify', '--quiet', f'refs/heads/{BRANCH}'],
@@ -164,9 +451,11 @@ def checkout_branch():
         else:
             target, _ = _remote_branch_head()
             sh('git', 'checkout', '-q', '-f', '-B', BRANCH, target)
+        invalidate_index()
     if sh('git', 'status', '--porcelain').stdout.strip():
         sh('git', 'reset', '-q', '--hard', 'HEAD')
         sh('git', 'clean', '-qfd')
+        invalidate_index()
 
 
 def _is_ancestor(a, b):
@@ -250,6 +539,7 @@ def _integrate():
             return None
     _serial_cache['n'] = None
     _renames['built'] = False       # a pull may carry new claims
+    invalidate_index()
     return True
 
 
@@ -417,6 +707,7 @@ def distrust_checkout():
     """Have the next request start from a clean tree, whoever makes it."""
     with lock:
         _distrusted['v'] = True
+        invalidate_index()
 
 
 def refresh_archive(max_age=None):
@@ -649,7 +940,7 @@ def _run_in_host(script, extra_env):
             pass
 
 
-def validate_worktree():
+def validate_worktree(all_staged=False):
     """Reject pre-commit archive errors on touched paths; fail closed on
     timeouts or unexpected validator crashes. Return the complaint, or None."""
     script = ARCHIVE / 'validate.py'
@@ -659,8 +950,10 @@ def validate_worktree():
         # the validator's own result cache, outside the worktree (git never
         # sees it): unchanged games are replayed, so a write is validated in
         # a fraction of a second instead of re-checking the whole archive
-        r = _run_validator(script, {'VALIDATE_CACHE':
-                                    str(ARCHIVE / '.git' / 'validate-cache.json')})
+        env_extra = {'VALIDATE_CACHE': str(ARCHIVE / '.git' / 'validate-cache.json')}
+        if all_staged:
+            env_extra['VALIDATE_ALL_STAGED'] = '1'
+        r = _run_validator(script, env_extra)
     except subprocess.TimeoutExpired:
         LOG.error('archive validator timed out after %ss; refusing write', VALIDATE_TIMEOUT)
         return f'archive validator timed out after {VALIDATE_TIMEOUT}s'
@@ -689,14 +982,36 @@ def validate_worktree():
     return '\n'.join(mine) if mine else None
 
 
-def commit_push(message):
+def _rel_archive_paths(paths):
+    out = []
+    arch_res = ARCHIVE.resolve()
+    for p in paths:
+        if not p:
+            continue
+        if isinstance(p, pathlib.Path):
+            try:
+                rel = p.resolve().relative_to(arch_res).as_posix()
+            except ValueError:
+                rel = p.as_posix()
+        else:
+            rel = str(p).replace('\\', '/').lstrip('/')
+        if rel:
+            out.append(rel)
+    return out
+
+
+def commit_push(message, paths=None):
     """Validate and commit the archive worktree; the syncer pushes it.
 
     The answer a member gets means the write is committed and validated on
     the server, which is durable: it goes out to GitHub in the background,
     and a GitHub outage delays that without refusing anything."""
-    sh('git', 'add', '-A')
-    bad = validate_worktree()
+    rel_paths = _rel_archive_paths(paths) if paths else None
+    if rel_paths:
+        sh('git', 'add', '-A', '--', *rel_paths)
+    else:
+        sh('git', 'add', '-A')
+    bad = validate_worktree(all_staged=True)
     if bad:
         LOG.error('refusing a write the archive would reject:\n%s', bad[:4000])
         # put the checkout back to the last commit, exactly as a failed
@@ -708,7 +1023,21 @@ def commit_push(message):
     except Exception:
         checkout_branch()
         raise
-    _serial_cache['n'] = None
+    if _serial_cache['n'] is not None:
+        _serial_cache['n'] += 1
+        new_serial = _serial_cache['n']
+    else:
+        new_serial = current_serial()
+    try:
+        from flask import g, has_request_context
+        if has_request_context():
+            g.write_serial = new_serial
+    except Exception:                                          # noqa: BLE001
+        pass
+    if rel_paths:
+        _update_index_for_paths(rel_paths)
+    else:
+        invalidate_index()
     with _sync_mutex:
         if sync_state['unpushed_since'] is None:
             sync_state['unpushed_since'] = time.time()
@@ -718,7 +1047,16 @@ def commit_push(message):
 
 
 def find_run(run_id):
-    """Locate a run record by its identifier."""
-    for p in ARCHIVE.glob(f'games/*/*/runs/{run_id}/run.json'):
-        return p.parent
+    """Locate a run record by its identifier (O(1) via archive index)."""
+    _ensure_index()
+    with _idx_lock:
+        p = _idx['run_dirs'].get(run_id)
+    if p is not None:
+        if (p / 'run.json').is_file():
+            return p
+        # Stale path after an external mutation: rebuild once and re-check.
+        _rebuild_index()
+        with _idx_lock:
+            p2 = _idx['run_dirs'].get(run_id)
+        return p2 if (p2 is not None and (p2 / 'run.json').is_file()) else None
     return None
