@@ -14,6 +14,7 @@ Usage: tests/test_archivist.py [real_archive_dir]
 import base64
 import hashlib
 import hmac
+import http.cookiejar
 import http.server
 import json
 import os
@@ -3545,7 +3546,6 @@ def main():
                reserved_at_first is not None, str(reserved_at_first))
 
             # --- SSO consumer (forge the provider) ---
-            import http.cookiejar
             class NR(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self, *a, **k):
                     return None
