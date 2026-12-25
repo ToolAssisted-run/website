@@ -1815,10 +1815,11 @@ archivist, module responsibilities). What matters designwise:
   regenerated monthly by `infra/vps/cloudflare-realip` from cron, validating
   every IPv4/IPv6 CIDR and minimum range count and rolling back on `nginx -t`
   failure) so Discourse's rate limits and IP logs still see people, not the
-  edge. An optional two-step Cloudflare Authenticated Origin Pulls (mTLS)
-  snippet (`infra/nginx/cloudflare-aop.conf.example`, documented in
-  `infra/vps/RESTORE.md`) lets the operator require client-certificate
-  authentication from Cloudflare at the origin. No
+  edge. Cloudflare Authenticated Origin Pulls (mTLS) is enabled on both HTTPS
+  vhosts (`include snippets/cloudflare-aop.conf;`, verifying Cloudflare's AOP
+  CA at `/etc/nginx/certs/cloudflare-aop.pem`, documented in
+  `infra/vps/RESTORE.md`), rejecting direct-to-origin HTTPS connections that
+  bypass Cloudflare's edge and WAF. No
   cache rules are needed: pages answer `Cache-Control: no-cache` (never
   cached at the edge), versioned assets carry `?v=`, and JSON is not in the
   edge's default cacheable set, so `buildstamp.json` stays live. certbot
