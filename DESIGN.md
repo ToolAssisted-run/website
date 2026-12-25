@@ -1192,7 +1192,7 @@ points), in which the audience lines are summed into "N stars given" and
 "N runs commented on", never listed run by run: a profile says how much
 somebody took part, not what they looked at. The Contribute page carries
 the whole table in a "How tAr points work" disclosure below the worklists
-(`#points`); the Members page, About page and profiles link there. Those
+(`#points`); the Members page and profiles link there. Those
 links automatically open the panel. The **Contributor board is retired**: the Members page is the one ranking.
 
 **Badge and medals**: one plain **Contributor** badge, earned by the first

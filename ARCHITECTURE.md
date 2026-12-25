@@ -46,7 +46,7 @@ never derived state** (who verified what, when; never "this run is ranked").
   the templates that need it. Similarly, `style.css` carries shared design tokens,
   chrome, components, and layout; page-exclusive rules live in dedicated per-page
   stylesheets (`page-search.css`, `page-submit.css`, `page-game-edit.css`,
-  `page-run.css`, `page-tools.css`, `page-about.css`, `page-system.css`,
+  `page-run.css`, `page-tools.css`, `page-system.css`,
   `page-import.css`, `page-game.css`) and feature stylesheets (`page-run-video-float.css`),
   wired in by `styles=` on `page()`. Client code reads embedded `application/json`
   blobs and talks to the archivist's JSON API; it never scrapes pages.
