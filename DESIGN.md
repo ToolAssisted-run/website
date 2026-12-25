@@ -1726,15 +1726,31 @@ archivist, module responsibilities). What matters designwise:
   form", which asks first). Drafts older than 30 days are ignored.
 - Every page ends in the shared footer (constitution links, site log, social
   icons as CSS masks).
+- **Static assets and media delivery**: every build generates cached
+  `480×270` WebP card thumbnails (`/thumbs/c-<stem>.webp`, hardlinked from
+  `SITE_CACHE_DIR/cardthumbs/<oid>.webp` on incremental builds) served
+  inside `<picture><source type="image/webp">` on shelf, game, and collage
+  cards with the original full-resolution thumbnail retained for
+  `og:image`, JSON-LD `thumbnailUrl`, posters, and legacy fallback; the
+  first four cards on the home page load `eager` with `fetchpriority="high"`.
+  Relative local ES module imports (`./app.js`, etc.) are stamped with
+  `?v=<SITE_COMMIT>` at build time, `base.html` emits `preconnect` to the
+  forum and `modulepreload` for `app.js`, and text assets
+  (`assets/*.{css,js,json,svg}` excluding `buildstamp.json`, plus
+  `sitemap.xml`) ship deterministic (`mtime=0`) level-9 `.gz` siblings for
+  nginx `gzip_static on`.
 - **Freshness**: the live origin serves HTML `Cache-Control: no-cache`
   with an ETag, so each fresh navigation revalidates (a 304 nearly always)
-  and a build swap is visible on the very next request. For a tab left
-  open across a change, every build still ships `/assets/buildstamp.json`;
-  each page knows its own build (`window.TAR.v`), and when the reader
-  returns to a tab open for over a minute (`visibilitychange`), the client
-  checks `buildstamp.json` once and offers a green fixed pill ("This page
-  has been updated · Refresh") when they differ. Never automatic: the
-  reload is the reader's.
+  and a build swap is visible on the very next request; static assets are
+  cached aggressively by nginx (1-year `immutable` for `?v=` versioned
+  assets, `walls/`, and `shots/`; 1-day + 7-day SWR for `thumbs/`;
+  30 s + 5 min SWR for archive-derived JSON feeds; `no-store` for
+  `buildstamp.json`). For a tab left open across a change, every build
+  still ships `/assets/buildstamp.json`; each page knows its own build
+  (`window.TAR.v`), and when the reader returns to a tab open for over a
+  minute (`visibilitychange`), the client checks `buildstamp.json` once
+  and offers a green fixed pill ("This page has been updated · Refresh")
+  when they differ. Never automatic: the reload is the reader's.
 - **Search engines**: every public page carries a canonical URL, a meta
   description, Open Graph and Twitter cards (the run's thumbnail, the main
   encode's, as image), and JSON-LD: BreadcrumbList on content pages,
@@ -1828,11 +1844,23 @@ archivist, module responsibilities). What matters designwise:
   scopes 120 m upload limits and long timeouts strictly to upload, inspection
   and import routes, defaults all other `/archivist/` routes to 2 m / 30 s,
   and replaces client-supplied `X-Forwarded-For` with `$remote_addr`),
-  `forum.toolassisted.run` proxied to the Docker Discourse in socketed mode
-  (`web.socketed.template.yml`, unix socket, no ports), and `/archivist/` on
-  both hosts proxied to the archivist on 8100 (served in-process by Waitress,
-  single process, bounded thread pool, with hash-locked Python packages from
-  `requirements-lock.txt`). **GitHub Pages is the hot standby**: every build
+  `forum.toolassisted.run` proxied over HTTP/1.1 keep-alive (`upstream
+  tar_discourse`, HTTP/2 on 443) to the Docker Discourse in socketed mode
+  (`web.socketed.template.yml`, unix socket, no ports, plus a loopback-only
+  `127.0.0.1:8101` proxy so the archivist can reach Discourse locally via
+  `DISCOURSE_API_URL=http://127.0.0.1:8101` without external Cloudflare
+  hairpinning), and `/archivist/` on both hosts proxied over HTTP/1.1
+  keep-alive (`upstream tar_archivist`) to the archivist on 8100 (served
+  in-process by Waitress with `asyncore_use_poll=True`, single process,
+  bounded thread pool, with hash-locked Python packages from
+  `requirements-lock.txt`). Both HTTPS vhosts serve HTTP/2 (`listen 443 ssl
+  http2;`), `toolassisted.conf` enables `gzip_static on` alongside
+  tiered `Cache-Control` headers (`no-cache` on HTML, `no-store` on
+  `buildstamp.json`, short SWR on archive JSON feeds, 1-day SWR on
+  `thumbs/`, and 1-year `immutable` on versioned assets, `walls/`, and
+  `shots/`, each repeating HSTS and `tar-hardening.conf`), and a dedicated
+  `tarassets` rate zone (`100r/s`) prevents burst image/asset loads from
+  hitting the HTML page rate limit. **GitHub Pages is the hot standby**: every build
   still deploys there (`CNAME` shipped, TLS by GitHub), and repointing the apex
   A records back at GitHub restores service if the VPS dies. Mail through
   Infomaniak (`mta-gw.infomaniak.ch`).

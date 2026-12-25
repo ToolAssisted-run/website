@@ -1527,6 +1527,10 @@ tr.lead td:first-child {
   z-index: 1;
 }
 
+.thumb picture {
+  display: contents;
+}
+
 .thumb img {
   position: absolute;
   inset: 0;

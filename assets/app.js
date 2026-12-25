@@ -2468,9 +2468,13 @@ export function setupBlurhash(img) {
   img.addEventListener('error', onDone);
 
   // If container or img already has pre-rendered background data URL, skip canvas
+  const holder =
+    img.parentNode?.tagName === 'PICTURE'
+      ? img.parentNode.parentNode
+      : img.parentNode;
   var parentStyle =
-    img.parentNode && typeof img.parentNode.getAttribute === 'function'
-      ? img.parentNode.getAttribute('style') || ''
+    holder && typeof holder.getAttribute === 'function'
+      ? holder.getAttribute('style') || ''
       : '';
   var imgStyle =
     typeof img.getAttribute === 'function'

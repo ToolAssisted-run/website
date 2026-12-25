@@ -533,6 +533,7 @@ SHIPPED_THUMBS = {}      # run id -> the file name we serve it under
 SHIPPED_ALT_THUMBS = {}  # (run id, an alternate encode's thumbnail) -> the file name we serve it under
 
 SHIPPED_GAME_THUMBS = {} # game key -> the expert-set game face, if any
+SHIPPED_CARD_THUMBS = {} # shipped thumb filename -> 480x270 WebP filename (c-<stem>.webp)
 
 SHIPPED_SHOTS = {}       # (run id, screenshot path) -> the file name we serve
 
@@ -578,10 +579,26 @@ def shot_url(r, rel_path):
 def ship_thumbnails():
     """Ship every run thumbnail, alternate encode thumbnail, game face, and
     reproduction screenshot into the build (hardlinked from immutable cache
-    when available, otherwise copied). Upfront shot shipping keeps shot_url()
-    pure so incremental builds can hardlink unchanged run pages cleanly."""
+    when available, otherwise copied), along with cached 480x270 WebP card
+    variants for fast shelf/grid loading. Upfront shot shipping keeps
+    shot_url() pure so incremental builds can hardlink unchanged run pages."""
     dest = OUT / 'thumbs'
     dest.mkdir(parents=True, exist_ok=True)
+    webp_jobs = []
+    seen_webp = set()
+
+    def _queue_webp(src, shipped_name, rel_arch):
+        if shipped_name in seen_webp:
+            return
+        seen_webp.add(shipped_name)
+        webp_name = f'c-{pathlib.Path(shipped_name).stem}.webp'
+        webp_dst = dest / webp_name
+        linked, cache_key = buildcache.try_link_card_webp(src, webp_dst, rel_arch)
+        if linked:
+            SHIPPED_CARD_THUMBS[shipped_name] = webp_name
+        else:
+            webp_jobs.append((src, webp_dst, cache_key, shipped_name, webp_name))
+
     for r in runs:
         t = r.get('thumbnail')
         if not t:
@@ -593,6 +610,7 @@ def ship_thumbnails():
         name = f"{r['id']}{pathlib.Path(t).suffix.lower()}"
         buildcache.link_or_copy_media(src, dest / name, rel_arch)
         SHIPPED_THUMBS[r['id']] = name
+        _queue_webp(src, name, rel_arch)
     # the selector thumbnails of a run's alternate encodes, beside the run's own
     for r in runs:
         for enc in (r.get('encodes') or [])[1:]:
@@ -606,6 +624,7 @@ def ship_thumbnails():
             name = f"{r['id']}-{t.lower()}"
             buildcache.link_or_copy_media(src, dest / name, rel_arch)
             SHIPPED_ALT_THUMBS[(r['id'], t)] = name
+            _queue_webp(src, name, rel_arch)
     # a game an expert gave its own face to
     for g_ in games.values():
         t = g_.get('thumbnail')
@@ -618,6 +637,26 @@ def ship_thumbnails():
         name = f"g-{g_['key'].replace('/', '-')}{pathlib.Path(t).suffix.lower()}"
         buildcache.link_or_copy_media(src, dest / name, rel_arch)
         SHIPPED_GAME_THUMBS[g_['key']] = name
+        _queue_webp(src, name, rel_arch)
+
+    if webp_jobs:
+        if len(webp_jobs) <= 2:
+            for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs:
+                if buildcache.write_card_webp(src, webp_dst, cache_key):
+                    SHIPPED_CARD_THUMBS[shipped_name] = webp_name
+        else:
+            workers = min(8, os.cpu_count() or 4)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [
+                    (pool.submit(buildcache.write_card_webp, src, webp_dst, cache_key),
+                     shipped_name, webp_name)
+                    for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs
+                ]
+                for fut, shipped_name, webp_name in futs:
+                    if fut.result():
+                        SHIPPED_CARD_THUMBS[shipped_name] = webp_name
+        buildcache.record_webp_misses(len(webp_jobs))
+
     # proof screenshots for non-imported runs (live and invalidated), upfront
     shots_dest = OUT / 'shots'
     for r in runs:
@@ -816,21 +855,44 @@ def thumb_alt(r):
     who = ', '.join(a['user'] for a in r['authors'])
     return f'{g["title"]} ({g["system"].upper()}) TAS by {who}'
 
-def thumb_html(r, dur=''):
+def card_thumb_webp(r):
+    """Root-relative URL of the 480x270 WebP card thumbnail for a run, if built."""
+    enc = main_alternate(r)
+    shipped = (SHIPPED_ALT_THUMBS.get((r['id'], enc['thumbnail'])) if enc
+               else SHIPPED_THUMBS.get(r['id']))
+    webp = SHIPPED_CARD_THUMBS.get(shipped) if shipped else None
+    return f'/thumbs/{webp}' if webp else None
+
+def game_card_webp(g):
+    """Root-relative URL of the 480x270 WebP card thumbnail for a game face, if built."""
+    shipped = SHIPPED_GAME_THUMBS.get(g['key'])
+    webp = SHIPPED_CARD_THUMBS.get(shipped) if shipped else None
+    return f'/thumbs/{webp}' if webp else None
+
+def thumb_html(r, dur='', eager=False):
     """Card thumbnail: the frame derived from the encode, with the system code
     beneath as the fallback while it loads (or for runs still missing one).
-    Sexual-content flags blur it behind the 18+ gate."""
+    Uses a 480x270 WebP <source> inside <picture> with the original frame as
+    fallback. Sexual-content flags blur it behind the 18+ gate."""
     tu = thumb_url(r)
+    wu = card_thumb_webp(r)
     nsfw = 'sexual' in r.get('contentWarnings', [])
     bh, durl = _thumb_bh_durl(r)
     bh_attr = f' data-blurhash="{esc(bh)}"' if bh else ''
     style_attr = (f' style="background-image:url(&#39;{esc(durl)}&#39;);background-size:cover;"'
                   if bh and durl and durl.startswith('data:image/') else '')
-    img = (f'<img class="{"nsfwblur" if nsfw else ""}"{bh_attr} src="{esc(tu)}" alt="{esc(thumb_alt(r))}" loading="lazy" onload="this.classList.add(&#39;blurhash-loaded&#39;)">'
-           if tu else '')
+    load_attrs = 'loading="eager" fetchpriority="high"' if eager else 'loading="lazy"'
+    if tu:
+        img = (f'<img class="{"nsfwblur" if nsfw else ""}"{bh_attr} src="{esc(tu)}" '
+               f'alt="{esc(thumb_alt(r))}" width="480" height="270" decoding="async" '
+               f'{load_attrs} onload="this.classList.add(&#39;blurhash-loaded&#39;)">')
+        media = (f'<picture><source srcset="{esc(wu)}" type="image/webp">{img}</picture>'
+                 if wu else img)
+    else:
+        media = ''
     badge = '<span class="nsfw18">18+</span>' if nsfw else ''
     return (f'<span class="thumb"{style_attr}><span class="sys">{esc(r["_game"]["system"].upper())}</span>'
-            f'{img}{badge}{dur}</span>')
+            f'{media}{badge}{dur}</span>')
 
 FULL_TICK = '<span class="tick full" title="Verified: a member confirmed the goal is met">✓</span>'
 
@@ -1079,7 +1141,7 @@ _HTML_HELPERS = (
     'primary_metric_html seo_head fmt_metric').split()
 _TEXT_HELPERS = (
     'format_date moment clock sec_clock run_clock release_text primary_metric_text thumb_url own_thumb_url '
-    'thumb_alt shot_url breadcrumb_ld thumb_blurhash game_blurhash shot_blurhash '
+    'card_thumb_webp game_card_webp thumb_alt shot_url breadcrumb_ld thumb_blurhash game_blurhash shot_blurhash '
     'thumb_data_url game_data_url shot_data_url').split()
 _HTML_CONSTANTS = ('METRICS_ED FULL_TICK NONE_TICK EYE_ICON RUNS_ICON GAMES_ICON '
                    'SYSTEMS_ICON AUTHORS_ICON').split()
@@ -1098,10 +1160,10 @@ _CARD_FP_CACHE = {}
 _CARD_MACRO = None
 
 
-def run_card_html(r, prefix='runs/', counts_in_thumb=False):
+def run_card_html(r, prefix='runs/', counts_in_thumb=False, eager=False):
     """Memoized run_card rendering backed by templates/_cards.html."""
     global _CARD_MACRO
-    key = (r['id'], prefix, bool(counts_in_thumb))
+    key = (r['id'], prefix, bool(counts_in_thumb), bool(eager))
     cached = _CARD_HTML_CACHE.get(key)
     if cached is not None:
         return cached
@@ -1109,7 +1171,7 @@ def run_card_html(r, prefix='runs/', counts_in_thumb=False):
         _ensure_env()
     if _CARD_MACRO is None:
         _CARD_MACRO = buildcache.get_template(_ENV, '_cards.html').module.run_card
-    out = str(_CARD_MACRO(r, prefix, counts_in_thumb))
+    out = str(_CARD_MACRO(r, prefix, counts_in_thumb, eager))
     _CARD_HTML_CACHE[key] = out
     return out
 
@@ -1134,6 +1196,7 @@ def run_card_fp(r):
         nlikes(r),
         nvisits(r) if visits_known else None,
         thumb_url(r),
+        card_thumb_webp(r),
         bh,
         durl,
         'sexual' in r.get('contentWarnings', []),

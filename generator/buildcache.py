@@ -10,6 +10,7 @@ Strictly optional and stored outside the built site directory (SITE_CACHE_DIR):
   100% byte-identical to a fresh cold build.
 """
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -55,7 +56,8 @@ _CUR = {
     'dirty_hashes': False,
     'dirty_notes': False,
     'stats': {'reused': 0, 'rendered': 0, 'linked_media': 0, 'copied_media': 0,
-              'wall_hits': 0, 'wall_misses': 0, 'notes_hits': 0, 'notes_misses': 0},
+              'wall_hits': 0, 'wall_misses': 0, 'notes_hits': 0, 'notes_misses': 0,
+              'webp_hits': 0, 'webp_misses': 0},
 }
 
 
@@ -178,6 +180,7 @@ def init_build(archive_dir: pathlib.Path, out_dir: pathlib.Path):
         'out_str': str(out_dir),
         'cache_dir': cache_dir,
         'media_dir_str': str(cache_dir / 'media') if cache_dir else '',
+        'cardthumbs_dir_str': str(cache_dir / 'cardthumbs') if cache_dir else '',
         'prev_build': prev_build,
         'prev_str': str(prev_build) if prev_build else '',
         'clean_sha': clean_sha,
@@ -191,7 +194,8 @@ def init_build(archive_dir: pathlib.Path, out_dir: pathlib.Path):
         'dirty_hashes': False,
         'dirty_notes': False,
         'stats': {'reused': 0, 'rendered': 0, 'linked_media': 0, 'copied_media': 0,
-                  'wall_hits': 0, 'wall_misses': 0, 'notes_hits': 0, 'notes_misses': 0},
+                  'wall_hits': 0, 'wall_misses': 0, 'notes_hits': 0, 'notes_misses': 0,
+                  'webp_hits': 0, 'webp_misses': 0},
     })
 
     if cache_dir is not None:
@@ -429,6 +433,97 @@ def link_or_copy_media(src: pathlib.Path, dst: pathlib.Path, rel_in_arch: str | 
             pass
     shutil.copy2(str(src), dst_str)
     _CUR['stats']['copied_media'] += 1
+
+
+def try_link_card_webp(src: pathlib.Path, dst: pathlib.Path, rel_in_arch: str | None = None) -> tuple[bool, str | None]:
+    """Fast-path hardlink of a cached 480x270 card WebP thumbnail.
+
+    Returns (linked, cache_key). On a cache hit, dst is linked in O(1) without
+    decoding the image; on a miss, returns (False, cache_key) so the caller can
+    encode misses in parallel.
+    """
+    ct_dir = _CUR.get('cardthumbs_dir_str') or ''
+    if not ct_dir:
+        return False, None
+    oid = _CUR['oids'].get(rel_in_arch) if (rel_in_arch and _CUR['oids']) else blob_oid(src, rel_in_arch)
+    if not oid:
+        return False, None
+    cached_str = f'{ct_dir}/{oid}.webp'
+    dst_str = str(dst)
+    try:
+        os.link(cached_str, dst_str)
+        _CUR['stats']['webp_hits'] += 1
+        return True, oid
+    except FileExistsError:
+        try:
+            os.unlink(dst_str)
+            os.link(cached_str, dst_str)
+            _CUR['stats']['webp_hits'] += 1
+            return True, oid
+        except OSError:
+            return False, oid
+    except FileNotFoundError:
+        return False, oid
+    except OSError:
+        return False, oid
+
+
+def write_card_webp(src: pathlib.Path, dst: pathlib.Path, cache_key: str | None = None) -> bool:
+    """Encode a deterministic 480x270 WebP card thumbnail (never upscaling tiny
+    images), persisting it into SITE_CACHE_DIR/cardthumbs/<cache_key>.webp when
+    available so subsequent builds reuse it via hardlink."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return False
+    try:
+        with Image.open(src) as im:
+            im.load()
+            if im.mode not in ('RGB', 'RGBA'):
+                im = im.convert('RGB')
+            im.thumbnail((480, 270), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, format='WEBP', quality=80, method=4)
+            webp_bytes = buf.getvalue()
+    except Exception:
+        return False
+    if not webp_bytes:
+        return False
+    ct_dir = _CUR.get('cardthumbs_dir_str') or ''
+    dst_str = str(dst)
+    if ct_dir and cache_key:
+        os.makedirs(ct_dir, exist_ok=True)
+        cached_str = f'{ct_dir}/{cache_key}.webp'
+        tmp = None
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix='.cw-', suffix='.webp', dir=ct_dir)
+            tmp = tmp_name
+            with os.fdopen(fd, 'wb') as fh:
+                fh.write(webp_bytes)
+            os.chmod(tmp_name, 0o644)
+            os.replace(tmp_name, cached_str)
+            tmp = None
+            try:
+                os.link(cached_str, dst_str)
+            except FileExistsError:
+                os.unlink(dst_str)
+                os.link(cached_str, dst_str)
+            return True
+        except OSError:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    try:
+        dst.write_bytes(webp_bytes)
+        return True
+    except OSError:
+        return False
+
+
+def record_webp_misses(n: int):
+    _CUR['stats']['webp_misses'] += n
 
 
 def wall_cache_get(wall_key: str, dst: pathlib.Path) -> str | None:

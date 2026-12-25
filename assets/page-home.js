@@ -42,6 +42,10 @@ function cardsOf(html) {
 
 function holdThumbs(cards) {
   cards.forEach(function (card) {
+    card.querySelectorAll('source[srcset]').forEach((src) => {
+      src.setAttribute('data-held-srcset', src.getAttribute('srcset'));
+      src.removeAttribute('srcset');
+    });
     card.querySelectorAll('img[src]').forEach(function (img) {
       img.setAttribute('data-held-src', img.getAttribute('src'));
       img.removeAttribute('src');
@@ -51,6 +55,10 @@ function holdThumbs(cards) {
 }
 
 function releaseThumbs(grid) {
+  grid.querySelectorAll('source[data-held-srcset]').forEach((src) => {
+    src.setAttribute('srcset', src.getAttribute('data-held-srcset'));
+    src.removeAttribute('data-held-srcset');
+  });
   grid.querySelectorAll('img[data-held-src]').forEach(function (img) {
     img.style.visibility = '';
     img.setAttribute('src', img.getAttribute('data-held-src'));

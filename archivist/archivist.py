@@ -1839,6 +1839,7 @@ if __name__ == '__main__':
             connection_limit=200,
             channel_timeout=60,
             max_request_body_size=134217728,
+            asyncore_use_poll=True,
             ident='toolAssisted.run',
         )
     else:

@@ -1,7 +1,7 @@
 {# A run as a shelf card. Home shelves put stars and views on the thumbnail;
    other horizontal rows keep them in the footer. #}
-{% macro run_card(r, prefix='runs/', counts_in_thumb=false) %}
-<a class="card" href="{{ prefix }}{{ r['id'] }}/">{{ card_body(r, counts_in_thumb) }}</a>
+{% macro run_card(r, prefix='runs/', counts_in_thumb=false, eager=false) %}
+<a class="card" href="{{ prefix }}{{ r['id'] }}/">{{ card_body(r, counts_in_thumb, eager) }}</a>
 {% endmacro %}
 
 {# The home grids' more tile: the bottom-right slot, showing the run that would
@@ -12,7 +12,7 @@
 <a class="card moretile" href="{{ href }}" data-run="{{ r['id'] }}" aria-label="Show more: {{ what }}"><span class="moreprev" aria-hidden="true">{{ card_body(r, true) }}</span><span class="moreplus" aria-hidden="true">+</span></a>
 {% endmacro %}
 
-{% macro card_body(r, counts_in_thumb=false) %}
+{% macro card_body(r, counts_in_thumb=false, eager=false) %}
 {% set g = r['_game'] %}
 {% set rs, vs = eff_state(r) %}
 {% set dur %}<span class="dur">{{ primary_metric_text(r) }}</span>{% endset %}
@@ -21,7 +21,7 @@
 <span class="card-metrics"><span class="card-likes"><span class="starglyph">★</span>{{ nlikes(r) }}</span>{{ card_views(nvisits(r), show_unknown=counts_in_thumb) }}</span>
 {%- endif -%}
 {%- endset %}
-{{ thumb_html(r, dur + metrics) }}
+{{ thumb_html(r, dur + metrics, eager=eager) }}
 {# an Unclassified run has no category to name: what it does is the thing
    worth reading, so its own description takes the slot (#75) #}
 {# the machine, above the title and quietly: a shelf mixes systems, and the

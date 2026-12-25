@@ -17,8 +17,10 @@ Architecture (see ARCHITECTURE.md):
 Usage: build.py [archive_dir] [out_dir]
 """
 import datetime
+import gzip
 import json
 import pathlib
+import re as _re
 import shutil
 
 import buildcache
@@ -94,11 +96,19 @@ import views.sitelog  # noqa: F401,E402  (renders its pages on import)
 # verbatim, except the accepted-platform substitutions (from the providers
 # module), which land wherever ENCODE_HOSTS/ENCODE_NAMES actually appear
 # (today, only the submit page's encode-link check).
+_LOCAL_IMPORT_RE = _re.compile(r"""(from\s+['"])(\./[^'"?]+\.js)(['"])""")
+_ASSET_VER = SITE_COMMIT or 'dev'
+
 def _ship_script(name):
-    (OUT / 'assets' / name).write_text(
+    src = (
         (REPO_ROOT / 'assets' / name).read_text(encoding='utf-8')
         .replace('ENCODE_HOSTS', '|'.join(providers.ALL_HOSTS))
-        .replace('ENCODE_NAMES', ' · '.join(providers.names())), encoding='utf-8')
+        .replace('ENCODE_NAMES', ' · '.join(providers.names()))
+    )
+    # Stamp relative ES module imports with ?v=<SITE_COMMIT> so immutable
+    # edge/browser caching can never serve a stale imported shared module.
+    src = _LOCAL_IMPORT_RE.sub(rf'\1\2?v={_ASSET_VER}\3', src)
+    (OUT / 'assets' / name).write_text(src, encoding='utf-8')
 
 
 for _script in (REPO_ROOT / 'assets').glob('*.js'):
@@ -122,12 +132,12 @@ if (ARCHIVE / 'emulators.json').exists():
 _st = buildcache.stats()
 print(f'built -> {OUT} (pages: {_st["reused"]} reused, {_st["rendered"]} rendered; '
       f'media: {_st["linked_media"]} linked, {_st["copied_media"]} copied; '
+      f'webp: {_st["webp_hits"]} cached, {_st["webp_misses"]} built; '
       f'walls: {_st["wall_hits"]} cached, {_st["wall_misses"]} built)')
 
 # ---------------- search engines: sitemap and robots ----------------
 # Every public content page, with the day it last changed; tooling pages
 # (submit, panels, editors, mocks) carry noindex and stay out of the map.
-import re as _re
 from render import INDEXED_PAGES
 SITE = 'https://toolassisted.run'
 _skip = _re.compile(r'^(submit|claim|import|expert|founder|committee|create-game|'
@@ -146,6 +156,19 @@ _today = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
     + 'Disallow: /games/*/edit/\n'
     + f'Sitemap: {SITE}/sitemap.xml\n', encoding='utf-8')
 print(f'sitemap: {len(_entries)} urls')
+
+# Precompress text assets at level 9 (mtime=0 for byte-deterministic builds)
+# so nginx's `gzip_static on` serves them at zero per-request CPU cost.
+_GZ_EXTS = {'.css', '.js', '.json', '.svg'}
+for _p in list((OUT / 'assets').iterdir()) + [OUT / 'sitemap.xml']:
+    if not _p.is_file() or _p.name == 'buildstamp.json':
+        continue
+    if _p.suffix not in _GZ_EXTS and _p.name != 'sitemap.xml':
+        continue
+    _raw = _p.read_bytes()
+    if len(_raw) >= 256:
+        (_p.with_name(_p.name + '.gz')).write_bytes(
+            gzip.compress(_raw, compresslevel=9, mtime=0))
 
 from fast_blurhash import save_disk_cache
 save_disk_cache()

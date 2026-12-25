@@ -32,8 +32,8 @@ Classic and modern systems. Community-driven. Innovation first.</p>
    links to the runs list sorted the same way, and so does its tile for a
    reader without scripting. The lists ship their first cards here and the
    rest as files read in order (views/home.py). #}
-{% for sh in shelves %}<section><h2><a href="{{ sh.href }}" title="Every run, in this order">{{ sh.title }}</a></h2>
-<div class="hrow homegrid" data-deck="ordered" data-key="{{ sh.key }}" data-shards="{{ sh.files }}" data-shard-stamp="{{ sh.stamp }}">{% for r in sh.cards %}{{ run_card(r, counts_in_thumb=true) }}{% endfor %}{% if sh.next %}{{ more_tile(sh.next, sh.href, sh.title) }}{% endif %}</div></section>
+{% for sh in shelves %}{% set first_shelf = loop.first %}<section><h2><a href="{{ sh.href }}" title="Every run, in this order">{{ sh.title }}</a></h2>
+<div class="hrow homegrid" data-deck="ordered" data-key="{{ sh.key }}" data-shards="{{ sh.files }}" data-shard-stamp="{{ sh.stamp }}">{% for r in sh.cards %}{{ run_card(r, counts_in_thumb=true, eager=(first_shelf and loop.index0 < 4)) }}{% endfor %}{% if sh.next %}{{ more_tile(sh.next, sh.href, sh.title) }}{% endif %}</div></section>
 {% endfor %}
 {# Random picks: the build ships a few cards of the pool inside noscript, so
    a reader with scripting never downloads their thumbnails: the browser lays
