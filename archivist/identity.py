@@ -185,7 +185,11 @@ def session_second_factor():
     if not fields:
         state = None
     elif fields[3] == '1':
-        state = 'on'
+        # Re-check periodically (12h cache in SECOND_FACTOR_ASK_AGAIN) so turning
+        # 2FA off takes effect within hours rather than waiting the full 14-day TTL,
+        # while a transient Discourse outage keeps 'on' for a session that proved 2FA.
+        asked = second_factor_asked(current_name(fields[0]), fields[1])
+        state = 'off' if asked is False else 'on'
     else:
         state = {True: 'on', False: 'off'}.get(
             second_factor_asked(current_name(fields[0]), fields[1]), 'unknown')
@@ -208,12 +212,23 @@ def roles_suspended(user=None):
     return session_second_factor() != 'on'
 
 def origin_ok():
-    """CSRF guard for cookie-authenticated writes: the tar_session cookie is
-    SameSite=None, so any site could POST it — accept browser writes only from
-    our own origins. Requests without an Origin header (curl, scripts) pass;
-    they carry no ambient cookie authority worth forging."""
+    """CSRF guard for cookie-authenticated writes: accept browser writes only
+    from our own origins. When Origin is absent, also enforce Sec-Fetch-Site
+    and Referer if present; scripted clients send none of these headers."""
     origin = request.headers.get('Origin')
-    return origin is None or origin in SITE_ORIGINS or origin == DISCOURSE_URL
+    if origin is not None:
+        return origin in SITE_ORIGINS or origin == DISCOURSE_URL
+    sfs = (request.headers.get('Sec-Fetch-Site') or '').strip().lower()
+    if sfs and sfs not in ('same-origin', 'same-site', 'none'):
+        return False
+    ref = (request.headers.get('Referer') or '').strip()
+    if ref:
+        parsed = urllib.parse.urlparse(ref)
+        ref_origin = (f'{parsed.scheme}://{parsed.netloc}'
+                      if parsed.scheme and parsed.netloc else '')
+        if ref_origin not in SITE_ORIGINS and ref_origin != DISCOURSE_URL:
+            return False
+    return True
 
 def mask_email(addr):
     """jo***oe@e****.com

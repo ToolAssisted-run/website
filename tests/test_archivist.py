@@ -1433,7 +1433,8 @@ def main():
             ck('duplicate reproduction rejected', c == 400)
 
             # the encode check names the video's length, for Import from...
-            c, r, _ = call(U + '/api/encode/check?url=https://youtu.be/goodvid12345&key=' + KEY)
+            c, r, _ = call(U + '/api/encode/check?url=https://youtu.be/goodvid12345',
+                           headers={'X-Submit-Key': KEY})
             ck('the encode check answers the platform-stated duration',
                c == 200 and r.get('ok') and r.get('seconds') == 754, str(r)[:200])
 
@@ -3544,10 +3545,12 @@ def main():
                reserved_at_first is not None, str(reserved_at_first))
 
             # --- SSO consumer (forge the provider) ---
+            import http.cookiejar
             class NR(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self, *a, **k):
                     return None
-            op = urllib.request.build_opener(NR)
+            op = urllib.request.build_opener(
+                NR, urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
             try:
                 op.open(U + '/login')
                 ck('login redirects', False)

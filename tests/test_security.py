@@ -434,36 +434,68 @@ def main():
                 op = urllib.request.build_opener(NoRedirect)
                 try:
                     r = op.open(U + '/login', timeout=15)
-                    return r.headers.get('Location', '')
+                    return r.headers.get('Location', ''), r.headers.get('Set-Cookie', '')
                 except urllib.error.HTTPError as e:
-                    return e.headers.get('Location', '')
+                    return e.headers.get('Location', ''), e.headers.get('Set-Cookie', '')
 
             def fresh_nonce():
-                loc = sso_login()
+                loc, sc = sso_login()
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
                 sso = q.get('sso', [''])[0]
                 if not sso:
-                    return ''
-                return urllib.parse.parse_qs(base64.b64decode(sso).decode()).get('nonce', [''])[0]
-            nonce = fresh_nonce()
-            ck('login redirect carries a signed nonce', bool(nonce))
+                    return '', ''
+                nonce_val = urllib.parse.parse_qs(base64.b64decode(sso).decode()).get('nonce', [''])[0]
+                m_c = re.match(r'tar_sso_nonce=([^;]+)', sc or '')
+                return nonce_val, (f'tar_sso_nonce={m_c.group(1)}' if m_c else '')
+            nonce, nonce_cookie = fresh_nonce()
+            ck('login redirect carries a signed nonce and login-CSRF cookie',
+               bool(nonce) and bool(nonce_cookie))
 
-            def callback(payload, sig=None):
+            def callback(payload, sig=None, sso_cookie=None):
                 b64 = base64.b64encode(urllib.parse.urlencode(payload).encode()).decode()
                 s = sig or hmac.new(SSO_SECRET.encode(), b64.encode(), hashlib.sha256).hexdigest()
                 url = U + '/login/callback?' + urllib.parse.urlencode({'sso': b64, 'sig': s})
+                req = urllib.request.Request(url)
+                if sso_cookie:
+                    req.add_header('Cookie', sso_cookie)
                 try:
-                    with urllib.request.urlopen(url, timeout=15) as r:
+                    with urllib.request.urlopen(req, timeout=15) as r:
                         return r.status, dict(r.headers)
                 except urllib.error.HTTPError as e:
                     return e.code, dict(e.headers)
 
-            code, _ = callback({'nonce': fresh_nonce(), 'username': 'x'}, sig='deadbeef' * 8)
+            n1, c1 = fresh_nonce()
+            code, _ = callback({'nonce': n1, 'username': 'x'}, sig='deadbeef' * 8, sso_cookie=c1)
             ck('SSO rejects a bad signature', code == 403, str(code))
-            code, _ = callback({'nonce': 'not-a-real-nonce', 'username': 'x'})
+            code, _ = callback({'nonce': 'not-a-real-nonce', 'username': 'x'},
+                               sso_cookie='tar_sso_nonce=not-a-real-nonce')
             ck('SSO rejects an unknown nonce', code == 403, str(code))
-            code, _ = callback({'nonce': fresh_nonce()})
+            n_csrf, _ = fresh_nonce()
+            code, _ = callback({'nonce': n_csrf, 'username': 'x'})
+            ck('SSO rejects login CSRF callback without matching nonce cookie', code == 403, str(code))
+            n2, c2 = fresh_nonce()
+            code, _ = callback({'nonce': n2}, sso_cookie=c2)
             ck('SSO rejects a response without a username', code == 502, str(code))
+            # Check Cache-Control: no-store and Vary: Cookie on /api/me, plus cross-site logout refusal
+            _, _, me_h = call(U + '/api/me', method='GET', cookie=cookie)
+            me_h_l = {k.lower(): v for k, v in me_h.items()}
+            ck('/api/me sets Cache-Control: no-store and Vary: Cookie',
+               'no-store' in me_h_l.get('cache-control', '')
+               and 'cookie' in me_h_l.get('vary', '').lower(), str(me_h_l))
+            req_lo = urllib.request.Request(U + '/logout', headers={'Sec-Fetch-Site': 'cross-site'})
+            try:
+                urllib.request.urlopen(req_lo, timeout=10)
+                lo_code = 200
+            except urllib.error.HTTPError as e:
+                lo_code = e.code
+            ck('cross-site GET /logout is refused with 403', lo_code == 403, str(lo_code))
+            req_hlp = urllib.request.Request(U + '/api/encode/check?url=https://youtu.be/goodvid12345&key=' + KEY)
+            try:
+                urllib.request.urlopen(req_hlp, timeout=10)
+                hlp_code = 200
+            except urllib.error.HTTPError as e:
+                hlp_code = e.code
+            ck('submit helper refuses ?key= in URL query string', hlp_code == 403, str(hlp_code))
 
             # ---------------- path traversal ----------------
             traversal = session_cookie('../../../../etc/passwd')

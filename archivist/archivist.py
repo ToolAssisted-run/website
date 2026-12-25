@@ -91,6 +91,7 @@ from settings import (
     slugify,
 )
 from webutil import (
+    atomic_write_text,
     fail,
 )
 from identity import (
@@ -191,6 +192,13 @@ app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 128 * 1024 * 1024
 
 sso_nonces = {}   # nonce -> expiry
+_sso_lock = threading.Lock()
+_SSO_NONCES_MAX = 5000
+
+
+def _key_ok(val):
+    """Constant-time check of the shared operator SUBMIT_KEY."""
+    return bool(SUBMIT_KEY) and isinstance(val, str) and hmac.compare_digest(val, SUBMIT_KEY)
 
 @app.errorhandler(ArchiveUnreachable)
 def archive_unreachable(e):
@@ -321,7 +329,9 @@ def cors(resp):
         resp.headers['Access-Control-Allow-Origin'] = (
             asked if asked in SITE_ORIGINS else SITE_ORIGIN)
         resp.headers['Access-Control-Allow-Credentials'] = 'true'
-        resp.headers['Vary'] = 'Origin'
+        resp.headers['Vary'] = 'Origin, Cookie'
+        if 'Cache-Control' not in resp.headers:
+            resp.headers['Cache-Control'] = 'no-store, private'
     return resp
 
 @app.after_request
@@ -387,40 +397,51 @@ def stamp_serial(resp):
 def login():
     """Redirect to the forum (DiscourseConnect provider) to authenticate.
 
-    Who: anybody
-    Reads: nothing; mints a nonce that the callback must return
-    Answers: a 302 to the forum SSO provider; 501 when SSO is not configured
+    Binds the SSO nonce to an HttpOnly cookie so an attacker cannot complete
+    login CSRF by feeding their own signed callback URL to another browser.
     """
     if not SSO_SECRET:
         return fail('SSO is not configured', 501)
     nonce = secrets.token_urlsafe(16)
     now = time.time()
-    for n in [n for n, exp in sso_nonces.items() if exp < now]:
-        del sso_nonces[n]
-    sso_nonces[nonce] = now + 600
+    with _sso_lock:
+        for n in [n for n, exp in sso_nonces.items() if exp < now]:
+            del sso_nonces[n]
+        if len(sso_nonces) >= _SSO_NONCES_MAX:
+            oldest = min(sso_nonces.items(), key=lambda kv: kv[1])[0]
+            sso_nonces.pop(oldest, None)
+        sso_nonces[nonce] = now + 600
     payload = urllib.parse.urlencode({'nonce': nonce,
                                       'return_sso_url': f'{SELF_URL}/login/callback'})
     b64 = base64.b64encode(payload.encode())
-    return redirect(f'{DISCOURSE_URL}/session/sso_provider?'
-                    + urllib.parse.urlencode({'sso': b64.decode(), 'sig': sso_sign(b64)}))
+    resp = make_response(redirect(
+        f'{DISCOURSE_URL}/session/sso_provider?'
+        + urllib.parse.urlencode({'sso': b64.decode(), 'sig': sso_sign(b64)})))
+    resp.set_cookie('tar_sso_nonce', nonce, max_age=600,
+                    secure=SELF_URL.startswith('https://'),
+                    httponly=True, samesite='Lax')
+    return resp
 
 @app.get('/login/callback')
 def login_callback():
-    """The forum's SSO return leg: check the signature and the nonce, note the
-    member, and set the session cookie.
-
-    Who: anybody carrying a payload the forum signed
-    Reads: query args `sso` (base64 payload with nonce, username, external_id) and `sig`
-    Answers: a 302 to the site root with the tar_session cookie; 403 on a bad
-        signature or nonce; 502 when the payload names no user
-    """
+    """The forum's SSO return leg: check the signature, the nonce, and the
+    browser's login-CSRF nonce cookie, note the member, and set the session
+    cookie."""
     sso = request.args.get('sso', '')
     sig = request.args.get('sig', '')
     if not sso or not hmac.compare_digest(sig, sso_sign(sso.encode())):
         return fail('bad SSO signature', 403)
-    fields = urllib.parse.parse_qs(base64.b64decode(sso).decode())
+    try:
+        fields = urllib.parse.parse_qs(base64.b64decode(sso).decode())
+    except (ValueError, UnicodeDecodeError):
+        return fail('unreadable SSO payload', 400)
     nonce = (fields.get('nonce') or [''])[0]
-    if nonce not in sso_nonces or sso_nonces.pop(nonce) < time.time():
+    nonce_cookie = request.cookies.get('tar_sso_nonce', '')
+    if not nonce or not nonce_cookie or not hmac.compare_digest(nonce_cookie, nonce):
+        return fail('missing or mismatched SSO login cookie', 403)
+    with _sso_lock:
+        exp = sso_nonces.pop(nonce, None)
+    if exp is None or exp < time.time():
         return fail('unknown or expired SSO nonce', 403)
     username = (fields.get('username') or [''])[0]
     external_id = (fields.get('external_id') or [''])[0]
@@ -435,19 +456,22 @@ def login_callback():
              {True: 'on', False: 'off'}.get(second_factor, 'could not be asked'))
     resp = make_response(redirect(SITE_ORIGIN + '/'))
     resp.set_cookie('tar_session', session_token(username, external_id, second_factor),
-                    max_age=SESSION_TTL, secure=True, httponly=True, samesite='None')
+                    max_age=SESSION_TTL, secure=True, httponly=True, samesite='Lax')
+    resp.set_cookie('tar_sso_nonce', '', max_age=0,
+                    secure=SELF_URL.startswith('https://'),
+                    httponly=True, samesite='Lax')
     return resp
 
-@app.get('/logout')
+@app.route('/logout', methods=['GET', 'POST'])
 def logout():
     """End the session HERE and on the forum — otherwise 'Log in' silently
     re-authenticates against the still-live Discourse session.
 
-    Who: anybody; needs no session to succeed
-    Reads: nothing
-    Answers: a 302 to the forum logout (or the site root when SSO is off) with the
-        tar_session cookie cleared
+    Refuses cross-site subresource/CSRF triggers while allowing normal link
+    clicks or form POSTs from our own site and direct browser navigation.
     """
+    if not origin_ok():
+        return fail('cross-origin logout refused', 403)
     back = SITE_ORIGIN + '/'
     if SSO_SECRET:
         payload = urllib.parse.urlencode({'return_sso_url': back, 'logout': 'true'})
@@ -458,7 +482,7 @@ def logout():
         target = back
     resp = make_response(redirect(target))
     resp.set_cookie('tar_session', '', max_age=0, secure=True, httponly=True,
-                    samesite='None')
+                    samesite='Lax')
     return resp
 
 @app.get('/api/me')
@@ -490,7 +514,7 @@ def auth_precheck(form):
         if not origin_ok():
             return fail('cross-origin request refused', 403)
         return None
-    if form.get('key') == SUBMIT_KEY:
+    if _key_ok(form.get('key')):
         return None
     return fail('log in via the forum, or provide the submitter key', 403)
 
@@ -504,7 +528,7 @@ def request_identity(form, field='user'):
         if not USERNAME_RE.fullmatch(session_name):
             return None, fail('session username is not archive-safe', 400)
         return session_name, None
-    if form.get('key') != SUBMIT_KEY:
+    if not _key_ok(form.get('key')):
         return None, fail('log in via the forum, or provide the submitter key', 403)
     user = (form.get(field) or '').strip()
     if not USERNAME_RE.fullmatch(user):
@@ -531,7 +555,7 @@ _pace_lock = threading.Lock()
 
 def pace_gate(form, user, kind):
     """fail(429) when this member is writing faster than people do."""
-    if form.get('key') == SUBMIT_KEY:
+    if _key_ok(form.get('key')):
         return None                       # the operator path is never paced
     cap, window = WRITE_PACE[kind]
     now = time.monotonic()
@@ -582,11 +606,15 @@ def health():
     for k in ('unpushed_since', 'last_push', 'last_fetch'):
         if st.get(k):
             st[k] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(st[k]))
+    if st.get('error'):
+        st['error'] = str(st['error']).replace(str(ARCHIVE), '<archive>')[:200]
+    bld = sitebuild.get_last()
+    if bld.get('error'):
+        bld['error'] = str(bld['error']).replace(str(ARCHIVE), '<archive>')[:200]
     return jsonify({
         'ok': True,
-        'build': sitebuild._last,
+        'build': bld,
         'serial': current_serial(),
-        'archive': str(ARCHIVE),
         # writes commit here and go out to GitHub in the background
         'sync': st,
     })
@@ -595,7 +623,7 @@ def health():
 def trigger_rebuild():
     """Operator endpoint to refresh archive and trigger an immediate site rebuild."""
     key = request.headers.get('X-Submit-Key') or request.form.get('key') or (request.get_json(silent=True) or {}).get('key')
-    if not hmac.compare_digest(str(key or ''), str(SUBMIT_KEY)):
+    if not _key_ok(str(key or '')):
         return fail('forbidden', 403)
     import sitebuild
     try:
@@ -708,11 +736,17 @@ except (OSError, ValueError):
 _visit_seen = {}   # (ip, run) -> monotonic time of the counted visit
 
 def _expire_visit_addresses(now):
-    """Bound the in-memory per-address visit deduplication window."""
+    """Bound the in-memory per-address visit deduplication window strictly."""
     if len(_visit_seen) > 100_000:
         cutoff = now - 3600
         for k in [k for k, t in _visit_seen.items() if t < cutoff]:
             del _visit_seen[k]
+        # Under a distributed flood within one hour, drop the oldest half so
+        # memory never grows without bound.
+        if len(_visit_seen) > 100_000:
+            drop_n = len(_visit_seen) - 50_000
+            for k, _ in sorted(_visit_seen.items(), key=lambda kv: kv[1])[:drop_n]:
+                del _visit_seen[k]
 
 @app.post('/api/visit')
 def visit():
@@ -725,13 +759,16 @@ def visit():
     run_id = (request.form.get('run') or '').strip()
     if not re.fullmatch(r'M[0-9]+', run_id):
         return fail('run must be an id like M100001')
-    if not find_run(run_id):
-        return fail(f'unknown run {run_id}', 404)
-    # one count per address per run per hour: a reload is not a new reader,
-    # and a scripted loop must not inflate the number (the address is never
-    # stored beyond this in-memory hour)
+    # Check deduplication before hitting disk with find_run() so repeated pings
+    # cost zero filesystem globs.
     ip = request.headers.get('X-Real-IP') or request.remote_addr or '?'
     now = time.monotonic()
+    with _visits_lock:
+        seen_at = _visit_seen.get((ip, run_id))
+        if seen_at is not None and now - seen_at < 3600:
+            return jsonify({'ok': True, 'run': run_id, 'visits': _visits.get(run_id, 0)})
+    if not find_run(run_id):
+        return fail(f'unknown run {run_id}', 404)
     with _visits_lock:
         seen_at = _visit_seen.get((ip, run_id))
         if seen_at is not None and now - seen_at < 3600:
@@ -741,7 +778,7 @@ def visit():
         _visits[run_id] = _visits.get(run_id, 0) + 1
         count = _visits[run_id]
         try:
-            VISITS_FILE.write_text(json.dumps(_visits))
+            atomic_write_text(VISITS_FILE, json.dumps(_visits))
         except OSError as exc:
             LOG.warning('visits file not writable: %s', exc)
     return jsonify({'ok': True, 'run': run_id, 'visits': count})
@@ -844,7 +881,8 @@ def _category_gate(form, need_expert=True):
 
 
 
-_search_cache = {'at': 0.0, 'members': [], 'games': []}
+_search_cache = {'at': 0.0, 'members': [], 'games': [], 'runs': []}
+_search_lock = threading.Lock()
 
 def _search_members():
     """Read member usernames for the search picker, skipping unreadable records."""
@@ -899,18 +937,25 @@ def _search_index():
     """Members and games, as the pickers search them (issue #56): read from
     the checkout and kept for 20 s, so typing never hits the disk per key."""
     now = time.monotonic()
-    if now - _search_cache['at'] > 20:
-        refresh_archive()
-        members = _search_members()
-        groups = _search_groups()
-        group_of = {k: gr['key'] for gr in groups for k in gr.get('games', [])}
-        games = _search_games(group_of)
-        titles = {g['key']: g['title'] for g in games}
-        run_rows = _search_runs(titles)
-        _search_cache.update(at=now, members=sorted(members, key=str.lower),
-                             games=sorted(games, key=lambda g: g['title'].lower()),
-                             runs=sorted(run_rows, key=lambda x: x['key']))
-    return _search_cache
+    with _search_lock:
+        if now - _search_cache['at'] <= 20 and _search_cache['at'] > 0:
+            return dict(_search_cache)
+    refresh_archive()
+    members = _search_members()
+    groups = _search_groups()
+    group_of = {k: gr['key'] for gr in groups for k in gr.get('games', [])}
+    games = _search_games(group_of)
+    titles = {g['key']: g['title'] for g in games}
+    run_rows = _search_runs(titles)
+    snapshot = {
+        'at': now,
+        'members': sorted(members, key=str.lower),
+        'games': sorted(games, key=lambda g: g['title'].lower()),
+        'runs': sorted(run_rows, key=lambda x: x['key']),
+    }
+    with _search_lock:
+        _search_cache.update(snapshot)
+    return snapshot
 
 # ---- is a name free, taken, or held for somebody? ----
 _name_seen = {}          # name -> (answered at, state), a minute's memory
@@ -1212,7 +1257,11 @@ def _helper_gate():
     """The submit helpers (inspect, preview, encode check) parse files and
     fetch third-party pages: real work. The form that uses them only shows
     to a logged-in member, so anonymous calls are a script, not a person."""
-    if session_user() or request.form.get('key') == SUBMIT_KEY or request.args.get('key') == SUBMIT_KEY:
+    if session_user():
+        if not origin_ok():
+            return fail('cross-origin request refused', 403)
+        return None
+    if _key_ok(request.form.get('key')) or _key_ok(request.headers.get('X-Submit-Key')):
         return None
     return fail('log in via the forum to use this', 403)
 
@@ -1697,18 +1746,15 @@ reading_routes.register(app,
 )
 
 def _drain_and_exit(signum, frame):
-    """A stop lets the write in progress finish and its answer go out.
-
-    Every code deploy ends in a restart, and a plain SIGTERM ended the
-    process wherever it stood: a verification committed and pushed, then
-    died before its answer, so the member read "network error" over an act
-    that had landed (website issue 117). The write lock is held for exactly
-    the span of a write, so taking it waits for the one in flight; a request
-    that has not reached it yet has written nothing and fails honestly. The
-    pause lets the finished request's answer leave before the process does.
-    """
+    """A stop lets the write in progress finish and its answer go out."""
     lock.acquire(timeout=60)
     time.sleep(1.5)
+    logging.shutdown()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        pass
     os._exit(0)
 
 
@@ -1727,11 +1773,30 @@ if __name__ == '__main__':
     import sitebuild
     sitebuild.start()   # publish the site from here, fresh on every commit
     # nginx terminates TLS and proxies to us over the loopback, so the
-    # service needs neither a certificate nor a public interface. TLS_CERT and
-    # TLS_KEY still work if set, for a deployment that fronts nothing.
+    # service needs neither a certificate nor a public interface. Serve with
+    # Waitress (single-process, bounded threads) when available; fall back to
+    # Flask's built-in server only for direct TLS or bare dev environments.
+    host = os.environ.get('HOST', '127.0.0.1')
+    port = int(os.environ.get('PORT', '8100'))
     cert = os.environ.get('TLS_CERT')
     key = os.environ.get('TLS_KEY')
     ctx = (cert, key) if cert and key else None
-    app.run(host=os.environ.get('HOST', '127.0.0.1'),
-            port=int(os.environ.get('PORT', '8100')),
-            ssl_context=ctx, threaded=True)
+    try:
+        import waitress
+    except ImportError:
+        waitress = None
+    if waitress is not None and ctx is None:
+        threads = max(4, min(64, int(os.environ.get('WSGI_THREADS', '16'))))
+        LOG.info('serving archivist via waitress on %s:%d (threads=%d)', host, port, threads)
+        waitress.serve(
+            app,
+            host=host,
+            port=port,
+            threads=threads,
+            connection_limit=200,
+            channel_timeout=60,
+            max_request_body_size=134217728,
+            ident='toolAssisted.run',
+        )
+    else:
+        app.run(host=host, port=port, ssl_context=ctx, threaded=True)
