@@ -14,8 +14,8 @@
 </div>
 <h1>{{ g['title'] }}</h1>{{ group_chip(g['key'], rel) }}
 </div>
-{% set gbh = game_blurhash(g) %}
-{% set gdurl = game_data_url(g) %}
+{% set gbh = game_blurhash(g) if face else None %}
+{% set gdurl = game_data_url(g) if face else None %}
 {% if face %}<img class="gface gface-mob" {% if gdurl %}style="background-image:url('{{ gdurl }}');background-size:cover;" {% endif %}{% if gbh %}data-blurhash="{{ gbh }}" {% endif %}src="/thumbs/{{ face }}" alt="" onload="this.classList.add('blurhash-loaded')">{% endif %}
 </div>
 {{ expert_line(g['key'], rel) }}</div>

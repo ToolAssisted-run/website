@@ -1,5 +1,6 @@
 """View: member pages (renders on import; see views/__init__)."""
 import json
+import buildcache
 from config import ARCHIVE_TREE, OUT
 from model import (
     REPORT_CHIPS,
@@ -12,21 +13,36 @@ from model import (
     authors,
     board_date,
     canon,
+    cat_label,
     diff_games,
     edit_events,
+    eff_state,
     games,
     groups_by_key,
+    medals_of,
+    nlikes,
     points,
     profile_slug,
     role_events_of,
+    roles_of,
     runs,
+    runs_by_author,
     runs_by_id,
     scope_words,
     system_pages,
     systems,
     withdrawn_runs,
 )
-from render import SITE_URL, breadcrumb_ld, page, tpl
+from render import (
+    SITE_URL,
+    breadcrumb_ld,
+    page,
+    primary_metric_html,
+    primary_metric_text,
+    role_badges,
+    tpl,
+    write_page_cached,
+)
 
 # the client-side data feeds beside the pages (names for pickers, the news
 # dates for the avatar dot, per-member stats for the menu)
@@ -125,10 +141,55 @@ for other_uname, other_a in authors.items():
         attestations_by_author.setdefault(att_by, []).append(other_a)
 
 
+def _run_brief(r):
+    return [r['id'], r['_game']['key'], r['_game']['title'], r['_game']['system'],
+            r.get('category'), cat_label(r), board_date(r), r.get('submitted'),
+            primary_metric_html(r), eff_state(r), nlikes(r), r.get('withdrawn')]
+
+
+def _edit_ref_sig(edits):
+    """Titles and link targets resolved dynamically by edit_target_link and diff_games."""
+    refs = []
+    for e in edits:
+        kind = e.get('kind')
+        key = e.get('key', '')
+        if kind == 'run':
+            r_ = runs_by_id.get(key)
+            refs.append(('r', key, r_['_game']['title'] if r_ else None))
+        elif kind == 'game':
+            g_ = games.get(key)
+            refs.append(('g', key, g_['title'] if g_ else None))
+        elif kind == 'category':
+            gk = key.split(':', 1)[0]
+            g_ = games.get(gk)
+            refs.append(('c', gk, g_['title'] if g_ else None))
+        elif kind == 'group':
+            gr_ = groups_by_key.get(key)
+            refs.append(('gr', key, gr_['title'] if gr_ else None))
+            if e.get('field') == 'games':
+                d = diff_games(e.get('from', ''), e.get('to', ''), e.get('reason', ''))
+                for item in d['removed']:
+                    g_ = games.get(item['key'])
+                    tg = item.get('to_group')
+                    tgr = groups_by_key.get(tg) if tg else None
+                    refs.append(('gd-', item['key'], g_['title'] if g_ else None,
+                                 g_['system'] if g_ else None, tgr['title'] if tgr else tg))
+                for item in d['added']:
+                    g_ = games.get(item['key'])
+                    fg = item.get('from_group')
+                    fgr = groups_by_key.get(fg) if fg else None
+                    refs.append(('gd+', item['key'], g_['title'] if g_ else None,
+                                 g_['system'] if g_ else None, fgr['title'] if fgr else fg))
+        elif kind == 'system':
+            s_ = systems.get(key)
+            refs.append(('s', key, s_.get('name') if s_ else None, key in system_pages))
+    return refs
+
+
 def render_member_log(uname, a, st, role_rows):
     slug = profile_slug(uname)
-    ldir = OUT / 'authors' / slug / 'logs'
-    ldir.mkdir(parents=True, exist_ok=True)
+    rel_out = f'authors/{slug}/logs/index.html'
+    seo_path = f'authors/{slug}/logs/'
     lrel = '../../../'
 
     m_on = mods_on_author.get(uname, [])
@@ -143,82 +204,93 @@ def render_member_log(uname, a, st, role_rows):
     cas_voted = cases_voted_by.get(uname, [])
     att_by_list = attestations_by_author.get(uname, [])
 
-    totals = {
-        'roles': len(role_rows),
-        'mods_on': len(m_on),
-        'reports_on': len(rep_on),
-        'cases_on': len(cas_on),
-        'edits_by': len(edits),
-        'mods_by': len(m_by),
-        'reports_by': len(rep_by) + len(rep_res),
-        'cases_by': len(cas_op) + len(cas_voted),
-        'attestations_by': len(att_by_list),
-    }
+    log_fp = buildcache.fp_hash([
+        'member_log', a, st, role_rows, role_badges(a['username']),
+        [(e[:5], e[5]['id'], e[5]['_game']['title'], cat_label(e[5])) for e in m_on],
+        [(rep, r_['id'], r_['_game']['title'], cat_label(r_)) for rep, r_ in rep_on],
+        [(c, r_['id'], r_['_game']['title'], cat_label(r_)) for c, r_ in cas_on],
+        edits,
+        _edit_ref_sig(edits),
+        [(e[:5], e[5]['id'], e[5]['_game']['title'], cat_label(e[5])) for e in m_by],
+        [(rep, r_['id'], r_['_game']['title'], cat_label(r_)) for rep, r_ in rep_by],
+        [(rep, r_['id'], r_['_game']['title'], cat_label(r_)) for rep, r_ in rep_res],
+        [(c, r_['id'], r_['_game']['title'], cat_label(r_)) for c, r_ in cas_op],
+        [(v, c, r_['id'], r_['_game']['title'], cat_label(r_)) for v, c, r_ in cas_voted],
+        att_by_list,
+    ])
 
-    body = tpl(
-        'member_log.html',
-        a=a,
-        st=st,
-        rel=lrel,
-        role_rows=role_rows,
-        mods_on=m_on,
-        reports_on=rep_on,
-        cases_on=cas_on,
-        edits_by=edits,
-        mods_by=m_by,
-        reports_by=rep_by,
-        reports_resolved_by=rep_res,
-        cases_opened_by=cas_op,
-        cases_voted_by=cas_voted,
-        attestations_by=att_by_list,
-        totals=totals,
-        runs_by_id=runs_by_id,
-        games=games,
-        groups_by_key=groups_by_key,
-        systems=systems,
-        system_pages=system_pages,
-        diff_games=diff_games,
-        REPORT_CHIPS=REPORT_CHIPS,
-        REPORT_LABELS=REPORT_LABELS,
-    )
-    crumb = tpl('member_log_crumb.html', a=a, rel=lrel).strip()
-    title = f'Log · {a["username"]}'
-    seo_desc = f'Audit log, role history, revisions, reports, disputes, and moderation history for {a["username"]} on toolAssisted.run.'
-    ld = [
-        breadcrumb_ld([
-            ('Members', 'authors/'),
-            (a['username'], f'authors/{slug}/'),
-            ('Log', f'authors/{slug}/logs/'),
-        ])
-    ]
-    (ldir / 'index.html').write_text(
-        page(
+    def _build():
+        totals = {
+            'roles': len(role_rows),
+            'mods_on': len(m_on),
+            'reports_on': len(rep_on),
+            'cases_on': len(cas_on),
+            'edits_by': len(edits),
+            'mods_by': len(m_by),
+            'reports_by': len(rep_by) + len(rep_res),
+            'cases_by': len(cas_op) + len(cas_voted),
+            'attestations_by': len(att_by_list),
+        }
+        body = tpl(
+            'member_log.html',
+            a=a,
+            st=st,
+            rel=lrel,
+            role_rows=role_rows,
+            mods_on=m_on,
+            reports_on=rep_on,
+            cases_on=cas_on,
+            edits_by=edits,
+            mods_by=m_by,
+            reports_by=rep_by,
+            reports_resolved_by=rep_res,
+            cases_opened_by=cas_op,
+            cases_voted_by=cas_voted,
+            attestations_by=att_by_list,
+            totals=totals,
+            runs_by_id=runs_by_id,
+            games=games,
+            groups_by_key=groups_by_key,
+            systems=systems,
+            system_pages=system_pages,
+            diff_games=diff_games,
+            REPORT_CHIPS=REPORT_CHIPS,
+            REPORT_LABELS=REPORT_LABELS,
+        )
+        crumb = tpl('member_log_crumb.html', a=a, rel=lrel).strip()
+        title = f'Log · {a["username"]}'
+        seo_desc = f'Audit log, role history, revisions, reports, disputes, and moderation history for {a["username"]} on toolAssisted.run.'
+        ld = [
+            breadcrumb_ld([
+                ('Members', 'authors/'),
+                (a['username'], f'authors/{slug}/'),
+                ('Log', seo_path),
+            ])
+        ]
+        return page(
             title,
             body,
             lrel,
             crumb,
             'Members',
             seo={
-                'path': f'authors/{slug}/logs/',
+                'path': seo_path,
                 'description': seo_desc,
                 'ld': ld,
             },
-        ),
-        encoding='utf-8',
-    )
+        )
+
+    write_page_cached(rel_out, log_fp, seo_path, _build)
 
 
 # ---- author pages ----
 for uname, a in authors.items():
-    mine = sorted((r for r in runs if any(canon(x['user']) == uname for x in r['authors'])),
+    mine = sorted(runs_by_author.get(uname, ()),
                   # the date the row shows is the date the list sorts by,
                   # most recent first (#47)
                   key=lambda r: (board_date(r), r.get('submitted') or ''), reverse=True)
     ledger = points.get(uname)
     cpts = ledger['points'] if ledger else 0
-    # the itemised ledger: everything but the audience lines, which are
-    # summed into one row each (a profile says how much you took part, never
-    # which runs you looked at)
     acts = []
     audience = {}
     for e in (ledger['acts'] if ledger else []):
@@ -234,38 +306,53 @@ for uname, a in authors.items():
             else f'{tot["n"]} run{"s" if tot["n"] != 1 else ""} commented on'
         acts.append({'date': tot['date'], 'desc': what, 'pts': tot['pts'],
                      'source': 'audience', 'run': None, 'where': '', 'href': ''})
-    # sort on comparable fields only: two acts sharing a date, description
-    # and payout would otherwise compare run dicts
     acts.sort(key=lambda e: (e['date'], e['desc'], e['pts'], e['run']['id'] if e['run'] else ''),
               reverse=True)
     by = ledger['by'] if ledger else {k: 0 for k in SOURCES}
     breakdown = [(SOURCE_WORDS[k], by[k]) for k in SOURCES if by[k]]
-    # the roles this member has held, and lost, in order: the log belongs to the
-    # person it is about, at the bottom of their own page
     role_rows = []
     for ev in reversed(role_events_of(a['username'])):
         what = ROLE_LABEL.get(ev['role'], ev['role'])
         if ev['role'] == 'expert' and ev.get('scope'):
             what += f' · {scope_words(ev["scope"])}'
-        by = ev['by']
+        by_ev = ev['by']
         role_rows.append(dict(ev, what=what,
-                              by_name=authors.get(by.lower(), {}).get('username', by)))
-    body = tpl('member_pages_author.html', a=a, st=author_stats[uname], mine=mine,
-               my_news=author_news.get(uname, [])[:50], NEWS_ICON=NEWS_ICON,
-               cpts=cpts, acts=acts, breakdown=breakdown, role_rows=role_rows)
-    (OUT / 'authors' / profile_slug(uname)).mkdir(parents=True, exist_ok=True)
-    (OUT / 'authors' / profile_slug(uname) / 'index.html').write_text(
-        page(f'{a["username"]} · TAS runs and contributions', body, '../../',
-             tpl('member_pages_crumb.html', kind='author', label=a['username']), 'Members',
-             seo={'path': f'authors/{profile_slug(uname)}/',
-                  'description': (f'{a["username"]} on toolAssisted.run: '
-                                  f'{len(mine)} tool-assisted speedrun{"s" if len(mine) != 1 else ""}, '
-                                  f'{cpts:,} tAr points and role history.'),
-                  'type': 'profile',
-                  'ld': [{'@context': 'https://schema.org', '@type': 'Person',
-                          'name': a['username'],
-                          'url': f'{SITE_URL}/authors/{profile_slug(uname)}/'}]},
-             scripts=['page-member.js']), encoding='utf-8')
+                              by_name=authors.get(by_ev.lower(), {}).get('username', by_ev)))
+    slug = profile_slug(uname)
+    my_news = author_news.get(uname, [])[:50]
+    acts_sig = [[e['date'], e['desc'], e['pts'], e['source'],
+                 e['run']['id'] if e['run'] else None,
+                 e['run']['_game']['title'] if e['run'] else '',
+                 e['where'], e['href']] for e in acts]
+    mem_fp = buildcache.fp_hash([
+        'member_main', a, author_stats[uname],
+        [_run_brief(r) for r in mine],
+        my_news, cpts, acts_sig, breakdown, role_rows,
+        medals_of(a['username']), roles_of(a['username']),
+        role_badges(a['username']),
+    ])
+    rel_out = f'authors/{slug}/index.html'
+    seo_path = f'authors/{slug}/'
+
+    def _build_member(uname=uname, a=a, mine=mine, my_news=my_news, cpts=cpts,
+                      acts=acts, breakdown=breakdown, role_rows=role_rows,
+                      seo_path=seo_path):
+        body = tpl('member_pages_author.html', a=a, st=author_stats[uname], mine=mine,
+                   my_news=my_news, NEWS_ICON=NEWS_ICON,
+                   cpts=cpts, acts=acts, breakdown=breakdown, role_rows=role_rows)
+        return page(f'{a["username"]} · TAS runs and contributions', body, '../../',
+                    tpl('member_pages_crumb.html', kind='author', label=a['username']), 'Members',
+                    seo={'path': seo_path,
+                         'description': (f'{a["username"]} on toolAssisted.run: '
+                                         f'{len(mine)} tool-assisted speedrun{"s" if len(mine) != 1 else ""}, '
+                                         f'{cpts:,} tAr points and role history.'),
+                         'type': 'profile',
+                         'ld': [{'@context': 'https://schema.org', '@type': 'Person',
+                                 'name': a['username'],
+                                 'url': f'{SITE_URL}/{seo_path}'}]},
+                    scripts=['page-member.js'])
+
+    write_page_cached(rel_out, mem_fp, seo_path, _build_member)
     render_member_log(uname, a, author_stats[uname], role_rows)
 
 # withdrawn runs still get a page: an honest tombstone, not a 404

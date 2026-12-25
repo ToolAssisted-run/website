@@ -130,6 +130,9 @@ jobs:
       - name: Generator tests
         run: python3 website/tests/test_generator.py archive
 
+      - name: Incremental build golden-diff tests
+        run: python3 website/tests/test_incremental_build.py archive
+
       - name: Output invariant tests
         run: python3 website/tests/test_output.py archive
 

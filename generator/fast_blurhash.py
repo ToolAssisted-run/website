@@ -221,19 +221,27 @@ SYSTEM_CACHE_PATH = pathlib.Path("/opt/archivist/.cache/blurhash.json")
 
 _DISK_CACHE: dict[str, dict[str, str]] = {}
 _DISK_CACHE_LOADED = False
+_DISK_CACHE_LOADED_PATH: str | None = None
 _DISK_CACHE_DIRTY = False
-_STAT_CACHE: dict[tuple[str, float, int], str] = {}
+_STAT_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _active_cache_path() -> pathlib.Path:
+    env = os.environ.get("BLURHASH_CACHE_PATH", "").strip()
+    return pathlib.Path(env) if env else DEFAULT_CACHE_PATH
 
 
 def load_disk_cache():
-    global _DISK_CACHE, _DISK_CACHE_LOADED
-    if _DISK_CACHE_LOADED:
+    global _DISK_CACHE, _DISK_CACHE_LOADED, _DISK_CACHE_LOADED_PATH, CACHE_PATH
+    active = _active_cache_path()
+    CACHE_PATH = active
+    if _DISK_CACHE_LOADED and _DISK_CACHE_LOADED_PATH == str(active):
         return
     _DISK_CACHE_LOADED = True
-    _DISK_CACHE = {}
+    _DISK_CACHE_LOADED_PATH = str(active)
     import json
 
-    for p in (SYSTEM_CACHE_PATH, USER_CACHE_PATH, CACHE_PATH):
+    for p in (SYSTEM_CACHE_PATH, USER_CACHE_PATH, active):
         if p is not None and p.is_file():
             try:
                 data = json.loads(p.read_text("utf-8"))
@@ -249,8 +257,10 @@ def save_disk_cache():
         return
     import json
 
+    active = _active_cache_path()
     blob = json.dumps(_DISK_CACHE, separators=(",", ":"))
-    for p in (CACHE_PATH, USER_CACHE_PATH, SYSTEM_CACHE_PATH):
+    targets = [active] if os.environ.get("BLURHASH_CACHE_PATH", "").strip() else [active, USER_CACHE_PATH, SYSTEM_CACHE_PATH]
+    for p in targets:
         if p is None:
             continue
         tmp_path = None
@@ -261,6 +271,8 @@ def save_disk_cache():
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(blob)
             os.replace(tmp_path, p)
+            tmp_path = None
+            break
         except Exception:
             if tmp_path is not None:
                 try:
@@ -276,25 +288,62 @@ atexit.register(save_disk_cache)
 def get_file_content_hash(path: pathlib.Path | str) -> str | None:
     """Compute a fast content hash (blake2b 16 bytes) of an image file, cached by stat."""
     try:
-        p = pathlib.Path(path)
-        if not p.is_file():
-            return None
-        st = p.stat()
-        stat_key = (str(p.resolve()), st.st_mtime, st.st_size)
-        if stat_key in _STAT_CACHE:
-            return _STAT_CACHE[stat_key]
-        h = hashlib.blake2b(p.read_bytes(), digest_size=16).hexdigest()
+        pstr = str(path)
+        st = os.stat(pstr)
+        stat_key = (pstr, st.st_mtime_ns, st.st_size)
+        cached = _STAT_CACHE.get(stat_key)
+        if cached is not None:
+            return cached
+        with open(pstr, "rb") as fh:
+            h = hashlib.blake2b(fh.read(), digest_size=16).hexdigest()
         _STAT_CACHE[stat_key] = h
         return h
-    except Exception:
+    except OSError:
         return None
 
 
-def encode_blurhash_file(path, x_comp: int = 4, y_comp: int = 3) -> str | None:
+def get_blurhash_and_data_url(path, x_comp: int = 4, y_comp: int = 3,
+                              chash_hint: str | None = None) -> tuple[str | None, str | None, str | None]:
+    """Return (blurhash, data_url, chash) in one lookup, avoiding duplicate stat/hash calls."""
+    try:
+        load_disk_cache()
+        chash = chash_hint
+        if chash and chash in _DISK_CACHE:
+            entry = _DISK_CACHE[chash]
+            bh = entry.get("bh")
+            durl = entry.get("durl")
+            if bh and durl:
+                return bh, durl, chash
+        if not chash:
+            chash = get_file_content_hash(path)
+        if chash and chash in _DISK_CACHE:
+            entry = _DISK_CACHE[chash]
+            bh = entry.get("bh")
+            durl = entry.get("durl")
+            if bh and durl:
+                return bh, durl, chash
+            if bh and not durl:
+                durl = blurhash_to_data_url(bh)
+                if durl:
+                    global _DISK_CACHE_DIRTY
+                    entry["durl"] = durl
+                    _DISK_CACHE_DIRTY = True
+                return bh, durl, chash
+        bh = encode_blurhash_file(path, x_comp, y_comp, _chash=chash)
+        if not bh:
+            return None, None, chash
+        entry = _DISK_CACHE.get(chash) if chash else None
+        durl = entry.get("durl") if entry else blurhash_to_data_url(bh)
+        return bh, durl, chash
+    except Exception:
+        return None, None, None
+
+
+def encode_blurhash_file(path, x_comp: int = 4, y_comp: int = 3, _chash: str | None = None) -> str | None:
     """Encode an image file path to Blurhash, cached by the file's content hash."""
     try:
         load_disk_cache()
-        chash = get_file_content_hash(path)
+        chash = _chash or get_file_content_hash(path)
         if chash and chash in _DISK_CACHE:
             entry = _DISK_CACHE[chash]
             if "bh" in entry:

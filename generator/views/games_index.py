@@ -1,5 +1,6 @@
 """View: games index, system pages and group pages (renders on import; see
 views/__init__). Markup lives in templates/games_*.html and _game_cards.html."""
+import buildcache
 from config import OUT
 from model import (
     authors,
@@ -7,12 +8,14 @@ from model import (
     nvisits,
     cat_label,
     covering_experts,
+    diff_games,
     edits_of,
     experts_reg,
     games,
     group_games,
     group_runs,
     groups_by_game,
+    groups_by_key,
     has_page,
     is_ranked,
     live_groups,
@@ -20,6 +23,7 @@ from model import (
     systems,
     emulators,
     tool_family,
+    visits_known,
     withdrawn_by_game,
 )
 from movieparse.common import BIZ_TO_TASV
@@ -27,9 +31,14 @@ from render import (
     SITE_URL,
     SHIPPED_GAME_THUMBS,
     breadcrumb_ld,
+    game_blurhash,
+    game_data_url,
     page,
+    thumb_blurhash,
+    thumb_data_url,
     thumb_url,
     tpl,
+    write_page_cached,
 )
 
 
@@ -79,63 +88,100 @@ by_sys = {}
 for key, g in games.items():
     by_sys.setdefault(g['system'], []).append(g)
 
+def _game_card_sig(g):
+    face = SHIPPED_GAME_THUMBS.get(g['key'])
+    nt = newest_thumb(g)
+    return [
+        g['key'], g['title'], g['system'], bool(g.get('unofficial')), g.get('released'),
+        len(g['runs']), stars_of(g['runs']), views_of(g['runs']) if visits_known else None,
+        face,
+        (game_blurhash(g), game_data_url(g)) if face else None,
+        (nt['id'], thumb_url(nt), thumb_blurhash(nt), thumb_data_url(nt)) if (not face and nt) else None,
+    ]
+
+
+def _log_runs_sig(rlist):
+    return [[r_['id'], r_['_game']['key'], r_['_game']['title'], cat_label(r_),
+             r_.get('reports'), r_.get('cases'), r_.get('reproductions'),
+             r_.get('verifications'), r_.get('withdrawn')] for r_ in rlist]
+
+
+def _group_edit_refs(edits):
+    refs = []
+    for e in edits:
+        if e.get('field') == 'games':
+            d = diff_games(e.get('from', ''), e.get('to', ''), e.get('reason', ''))
+            for item in d['removed']:
+                g_ = games.get(item['key'])
+                tg = item.get('to_group')
+                tgr = groups_by_key.get(tg) if tg else None
+                refs.append(('-', item['key'], g_['title'] if g_ else None,
+                             g_['system'] if g_ else None, tgr['title'] if tgr else tg))
+            for item in d['added']:
+                g_ = games.get(item['key'])
+                fg = item.get('from_group')
+                fgr = groups_by_key.get(fg) if fg else None
+                refs.append(('+', item['key'], g_['title'] if g_ else None,
+                             g_['system'] if g_ else None, fgr['title'] if fgr else fg))
+    return refs
+
+
 def render_system_log(skey, sname, sgames, sruns, sysexperts, site_experts):
-    sdir = OUT / 'systems' / skey / 'logs'
-    sdir.mkdir(parents=True, exist_ok=True)
+    rel_out = f'systems/{skey}/logs/index.html'
+    seo_path = f'systems/{skey}/logs/'
     lrel = '../../../'
-
-    sys_edits = (edits_of.get(('system', skey.lower()), [])
-                 + [e for e in edits_of.get(('system', skey), [])
-                    if e not in edits_of.get(('system', skey.lower()), [])])
-    sys_edits = sorted(sys_edits, key=lambda e: e.get('at') or e.get('date', ''), reverse=True)
-
+    sys_edits_raw = (edits_of.get(('system', skey.lower()), [])
+                     + [e for e in edits_of.get(('system', skey), [])
+                        if e not in edits_of.get(('system', skey.lower()), [])])
     w_runs = [r for g in sgames for r in withdrawn_by_game.get(g['key'], [])]
     all_system_runs = sruns + w_runs
+    log_fp = buildcache.fp_hash([
+        'sys_log', skey, sname, len(sgames), len(sruns),
+        stars_of(sruns), views_of(sruns) if visits_known else None,
+        sysexperts, site_experts, sys_edits_raw, _log_runs_sig(all_system_runs),
+    ])
 
-    sys_reports = sorted(
-        ((rep, r_) for r_ in all_system_runs for rep in r_.get('reports', [])),
-        key=lambda x: x[0].get('at') or x[0].get('date', ''), reverse=True
-    )
-    sys_reports.sort(key=lambda x: x[0].get('status') != 'open')
+    def _build():
+        sys_edits = sorted(sys_edits_raw, key=lambda e: e.get('at') or e.get('date', ''), reverse=True)
+        sys_reports = sorted(
+            ((rep, r_) for r_ in all_system_runs for rep in r_.get('reports', [])),
+            key=lambda x: x[0].get('at') or x[0].get('date', ''), reverse=True
+        )
+        sys_reports.sort(key=lambda x: x[0].get('status') != 'open')
+        sys_cases = [(c, r_) for r_ in all_system_runs for c in r_.get('cases', [])]
+        sys_cases.sort(key=lambda x: x[0].get('date') or x[0].get('opened', ''), reverse=True)
+        sys_cases.sort(key=lambda x: x[0].get('status') != 'open')
+        sys_mods = []
+        for r_ in all_system_runs:
+            for kind, roster in [
+                ('reproduction', 'reproductions'),
+                ('verification', 'verifications'),
+            ]:
+                for a in r_.get(roster, []):
+                    inv = a.get('invalidated')
+                    if inv and inv.get('by') != 'case' and inv.get('cause') != 'edit' and inv['by'].lower() != a['user'].lower():
+                        sys_mods.append((inv.get('at') or inv.get('date', ''), inv['by'], kind, a['user'], inv.get('reason', ''), r_))
+        sys_mods.sort(key=lambda e: e[0], reverse=True)
+        totals = {
+            'edits': len(sys_edits),
+            'reports': len(sys_reports),
+            'cases': len(sys_cases),
+            'mods': len(sys_mods),
+        }
+        body = tpl('system_log.html', skey=skey, sname=sname, rel=lrel, sgames=sgames, sruns=sruns,
+                   all_system_runs=all_system_runs, sysexperts=sysexperts,
+                   site_experts=site_experts, sys_edits=sys_edits,
+                   sys_reports=sys_reports, sys_cases=sys_cases, sys_mods=sys_mods,
+                   totals=totals, stars_of=stars_of, views_of=views_of)
+        c = tpl('system_log_crumb.html', sname=sname, rel=lrel).strip()
+        title = f'Log · {sname} (System)'
+        seo_desc = f'Audit log, system revisions, reports, disputes, and moderation history for {sname} on toolAssisted.run.'
+        ld = [breadcrumb_ld([('Games', 'games/'), (sname, f'systems/{skey}/'),
+                              ('Log', seo_path)])]
+        return page(title, body, lrel, c, 'Games', wide=True,
+                    seo={'path': seo_path, 'description': seo_desc, 'ld': ld})
 
-    sys_cases = [(c, r_) for r_ in all_system_runs for c in r_.get('cases', [])]
-    sys_cases.sort(key=lambda x: x[0].get('date') or x[0].get('opened', ''), reverse=True)
-    sys_cases.sort(key=lambda x: x[0].get('status') != 'open')
-
-    sys_mods = []
-    for r_ in all_system_runs:
-        for kind, roster in [
-            ('reproduction', 'reproductions'),
-            ('verification', 'verifications'),
-        ]:
-            for a in r_.get(roster, []):
-                inv = a.get('invalidated')
-                if inv and inv.get('by') != 'case' and inv.get('cause') != 'edit' and inv['by'].lower() != a['user'].lower():
-                    sys_mods.append((inv.get('at') or inv.get('date', ''), inv['by'], kind, a['user'], inv.get('reason', ''), r_))
-    sys_mods.sort(key=lambda e: e[0], reverse=True)
-
-    totals = {
-        'edits': len(sys_edits),
-        'reports': len(sys_reports),
-        'cases': len(sys_cases),
-        'mods': len(sys_mods),
-    }
-
-    body = tpl('system_log.html', skey=skey, sname=sname, rel=lrel, sgames=sgames, sruns=sruns,
-               all_system_runs=all_system_runs, sysexperts=sysexperts,
-               site_experts=site_experts, sys_edits=sys_edits,
-               sys_reports=sys_reports, sys_cases=sys_cases, sys_mods=sys_mods,
-               totals=totals, stars_of=stars_of, views_of=views_of)
-    crumb = tpl('system_log_crumb.html', sname=sname, rel=lrel).strip()
-    title = f'Log · {sname} (System)'
-    seo_desc = f'Audit log, system revisions, reports, disputes, and moderation history for {sname} on toolAssisted.run.'
-    ld = [breadcrumb_ld([('Games', 'games/'), (sname, f'systems/{skey}/'),
-                          ('Log', f'systems/{skey}/logs/')])]
-    (sdir / 'index.html').write_text(
-        page(title, body, lrel, crumb, 'Games', wide=True,
-             seo={'path': f'systems/{skey}/logs/', 'description': seo_desc, 'ld': ld}),
-        encoding='utf-8'
-    )
+    write_page_cached(rel_out, log_fp, seo_path, _build)
 
 
 # ---- systems index: every system, and what runs it ----
@@ -190,6 +236,7 @@ system_rows.sort(key=lambda row: row['name'].lower())
          'ld': [breadcrumb_ld([('Games', 'games/'), ('Systems', 'systems/')])]}), encoding='utf-8')
 
 # ---- system pages: a system's whole library, exactly like a group page ----
+_emu_fp = buildcache.fp_hash(emulators)
 for skey in sorted(by_sys):
     sgames = sorted(by_sys[skey], key=lambda g: g['title'].lower())
     sruns = runs_of(sgames)
@@ -198,90 +245,99 @@ for skey in sorted(by_sys):
     shown_sys = {u.lower() for u in sysexperts}
     site_experts_sys = sorted({e['user'] for e in experts_reg if e['scope'] == 'site'
                                and e['user'].lower() not in shown_sys}, key=str.lower)
-    sbody = tpl('games_system.html', sname=sname, skey=skey, sgames=sgames, sruns=sruns,
-                sysexperts=sysexperts, site_experts=site_experts_sys,
-                emulatordata=emulators, **HELPERS)
-    sdir = OUT / 'systems' / skey
-    sdir.mkdir(parents=True, exist_ok=True)
     sbest = best_thumb(sruns)
-    (sdir / 'index.html').write_text(page(
-        f'{sname} TAS runs and leaderboards', sbody, '../../', crumb(sname), 'Games',
-        scripts=['page-core.js', 'page-system.js'],
-        styles=['page-system.css'],
-        seo={'path': f'systems/{skey}/',
-             'description': (f'Tool-assisted speedruns on {sname}: '
-                             f'{plural(len(sgames), "game")}, '
-                             f'{plural(len(sruns), "run")}, leaderboards, '
-                             f'encodes and movie files.'),
-             'image': (SITE_URL + thumb_url(sbest)) if sbest else None,
-             'ld': [breadcrumb_ld([('Games', 'games/'),
-                                   (sname, f'systems/{skey}/')])]} ), encoding='utf-8')
+    sys_rel = f'systems/{skey}/index.html'
+    sys_seo = f'systems/{skey}/'
+    sys_fp = buildcache.fp_hash([
+        'sys_main', skey, sname, sysexperts, site_experts_sys, _emu_fp,
+        thumb_url(sbest) if sbest else None,
+        [_game_card_sig(g) for g in sgames],
+    ])
+
+    def _build_sys(sname=sname, skey=skey, sgames=sgames, sruns=sruns,
+                   sysexperts=sysexperts, site_experts_sys=site_experts_sys,
+                   sbest=sbest, sys_seo=sys_seo):
+        sbody = tpl('games_system.html', sname=sname, skey=skey, sgames=sgames, sruns=sruns,
+                    sysexperts=sysexperts, site_experts=site_experts_sys,
+                    emulatordata=emulators, **HELPERS)
+        return page(
+            f'{sname} TAS runs and leaderboards', sbody, '../../', crumb(sname), 'Games',
+            scripts=['page-core.js', 'page-system.js'],
+            styles=['page-system.css'],
+            seo={'path': sys_seo,
+                 'description': (f'Tool-assisted speedruns on {sname}: '
+                                 f'{plural(len(sgames), "game")}, '
+                                 f'{plural(len(sruns), "run")}, leaderboards, '
+                                 f'encodes and movie files.'),
+                 'image': (SITE_URL + thumb_url(sbest)) if sbest else None,
+                 'ld': [breadcrumb_ld([('Games', 'games/'),
+                                       (sname, sys_seo)])]})
+
+    write_page_cached(sys_rel, sys_fp, sys_seo, _build_sys)
     render_system_log(skey, sname, sgames, sruns, sysexperts, site_experts_sys)
 
 
 
 def render_group_log(gr, ggames, grunts, group_experts, site_experts, synthetic):
-    gdir = OUT / 'groups' / gr['key'] / 'logs'
-    gdir.mkdir(parents=True, exist_ok=True)
+    rel_out = f'groups/{gr["key"]}/logs/index.html'
+    seo_path = f'groups/{gr["key"]}/logs/'
     lrel = '../../../'
-
-    gr_edits = (edits_of.get(('group', gr['key'].lower()), [])
-                + [e for e in edits_of.get(('group', gr['key']), [])
-                   if e not in edits_of.get(('group', gr['key'].lower()), [])])
-    gr_edits = sorted(gr_edits, key=lambda e: e.get('at') or e.get('date', ''), reverse=True)
-
+    gr_edits_raw = (edits_of.get(('group', gr['key'].lower()), [])
+                    + [e for e in edits_of.get(('group', gr['key']), [])
+                       if e not in edits_of.get(('group', gr['key'].lower()), [])])
     w_runs = [r for g in ggames for r in withdrawn_by_game.get(g['key'], [])]
     all_group_runs = grunts + w_runs
+    log_fp = buildcache.fp_hash([
+        'group_log', gr, synthetic, len(ggames), len(grunts), stars_of(grunts),
+        group_experts, site_experts, gr_edits_raw, _group_edit_refs(gr_edits_raw),
+        _log_runs_sig(all_group_runs),
+    ])
 
-    gr_reports = sorted(
-        ((rep, r_) for r_ in all_group_runs for rep in r_.get('reports', [])),
-        key=lambda x: x[0].get('at') or x[0].get('date', ''), reverse=True
-    )
-    gr_reports.sort(key=lambda x: x[0].get('status') != 'open')
+    def _build():
+        gr_edits = sorted(gr_edits_raw, key=lambda e: e.get('at') or e.get('date', ''), reverse=True)
+        gr_reports = sorted(
+            ((rep, r_) for r_ in all_group_runs for rep in r_.get('reports', [])),
+            key=lambda x: x[0].get('at') or x[0].get('date', ''), reverse=True
+        )
+        gr_reports.sort(key=lambda x: x[0].get('status') != 'open')
+        gr_cases = [(c, r_) for r_ in all_group_runs for c in r_.get('cases', [])]
+        gr_cases.sort(key=lambda x: x[0].get('date') or x[0].get('opened', ''), reverse=True)
+        gr_cases.sort(key=lambda x: x[0].get('status') != 'open')
+        gr_mods = []
+        for r_ in all_group_runs:
+            for kind, roster in [
+                ('reproduction', 'reproductions'),
+                ('verification', 'verifications'),
+            ]:
+                for a in r_.get(roster, []):
+                    inv = a.get('invalidated')
+                    if inv and inv.get('by') != 'case' and inv.get('cause') != 'edit' and inv['by'].lower() != a['user'].lower():
+                        gr_mods.append((inv.get('at') or inv.get('date', ''), inv['by'], kind, a['user'], inv.get('reason', ''), r_))
+        gr_mods.sort(key=lambda e: e[0], reverse=True)
+        gr_removals = sorted(gr.get('removalRequests', []),
+                             key=lambda x: (x.get('status') != 'open', x.get('at') or x.get('date', '')),
+                             reverse=True)
+        totals = {
+            'edits': len(gr_edits),
+            'reports': len(gr_reports),
+            'cases': len(gr_cases),
+            'mods': len(gr_mods),
+        }
+        body = tpl('group_log.html', gr=gr, rel=lrel, ggames=ggames, grunts=grunts,
+                   all_group_runs=all_group_runs, gexperts=group_experts,
+                   site_experts=site_experts, synthetic=synthetic,
+                   gr_edits=gr_edits, gr_reports=gr_reports, gr_cases=gr_cases,
+                   gr_mods=gr_mods, gr_removals=gr_removals,
+                   totals=totals, stars_of=stars_of)
+        c = tpl('group_log_crumb.html', gr=gr, rel=lrel).strip()
+        title = f'Log · {gr["title"]} (Group)'
+        seo_desc = f'Audit log, group revisions, reports, disputes, and moderation history for {gr["title"]} group on toolAssisted.run.'
+        ld = [breadcrumb_ld([('Games', 'games/'), (gr['title'], f'groups/{gr["key"]}/'),
+                              ('Log', seo_path)])]
+        return page(title, body, lrel, c, 'Games', wide=True,
+                    seo={'path': seo_path, 'description': seo_desc, 'ld': ld})
 
-    gr_cases = [(c, r_) for r_ in all_group_runs for c in r_.get('cases', [])]
-    gr_cases.sort(key=lambda x: x[0].get('date') or x[0].get('opened', ''), reverse=True)
-    gr_cases.sort(key=lambda x: x[0].get('status') != 'open')
-
-    gr_mods = []
-    for r_ in all_group_runs:
-        for kind, roster in [
-            ('reproduction', 'reproductions'),
-            ('verification', 'verifications'),
-        ]:
-            for a in r_.get(roster, []):
-                inv = a.get('invalidated')
-                if inv and inv.get('by') != 'case' and inv.get('cause') != 'edit' and inv['by'].lower() != a['user'].lower():
-                    gr_mods.append((inv.get('at') or inv.get('date', ''), inv['by'], kind, a['user'], inv.get('reason', ''), r_))
-    gr_mods.sort(key=lambda e: e[0], reverse=True)
-
-    gr_removals = sorted(gr.get('removalRequests', []),
-                         key=lambda x: (x.get('status') != 'open', x.get('at') or x.get('date', '')),
-                         reverse=True)
-
-    totals = {
-        'edits': len(gr_edits),
-        'reports': len(gr_reports),
-        'cases': len(gr_cases),
-        'mods': len(gr_mods),
-    }
-
-    body = tpl('group_log.html', gr=gr, rel=lrel, ggames=ggames, grunts=grunts,
-               all_group_runs=all_group_runs, gexperts=group_experts,
-               site_experts=site_experts, synthetic=synthetic,
-               gr_edits=gr_edits, gr_reports=gr_reports, gr_cases=gr_cases,
-               gr_mods=gr_mods, gr_removals=gr_removals,
-               totals=totals, stars_of=stars_of)
-    crumb = tpl('group_log_crumb.html', gr=gr, rel=lrel).strip()
-    title = f'Log · {gr["title"]} (Group)'
-    seo_desc = f'Audit log, group revisions, reports, disputes, and moderation history for {gr["title"]} group on toolAssisted.run.'
-    ld = [breadcrumb_ld([('Games', 'games/'), (gr['title'], f'groups/{gr["key"]}/'),
-                          ('Log', f'groups/{gr["key"]}/logs/')])]
-    (gdir / 'index.html').write_text(
-        page(title, body, lrel, crumb, 'Games', wide=True,
-             seo={'path': f'groups/{gr["key"]}/logs/', 'description': seo_desc, 'ld': ld}),
-        encoding='utf-8'
-    )
+    write_page_cached(rel_out, log_fp, seo_path, _build)
 
 
 if live_groups:
@@ -289,9 +345,6 @@ if live_groups:
     for gr in live_groups:
         ggames = group_games(gr)
         grunts = group_runs(gr)
-        # display follows the closest scope (#65): the group's own experts by
-        # name, the site-wide ones as a quiet count; child-game experts stay
-        # on their game pages. Permissions (gact_data) keep the full union.
         gexperts = sorted({u for g in ggames for u in covering_experts(g['key'])})
         group_experts = sorted({e['user'] for e in experts_reg
                                 if e['scope'] == 'group:' + gr['key']}, key=str.lower)
@@ -303,28 +356,37 @@ if live_groups:
             set(gexperts)
             | {u.lower() for u in group_experts}
             | {e.lower() for e in site_experts})
-        # The permission list must include direct group and site scopes even
-        # when this group has no games from which to derive coverage.
         gact_data = {'group': gr['key'], 'experts': group_permissions}
-        gbody = tpl('games_group.html', gr=gr, ggames=ggames, grunts=grunts,
-                    gexperts=group_experts, site_experts=site_experts,
-                    synthetic=bool(gr.get('synthetic')),
-                    gact_data=gact_data, **HELPERS)
-        gdir = OUT / 'groups' / gr['key']
-        gdir.mkdir(parents=True, exist_ok=True)
         gnsys = nsystems(ggames)
         gbest = best_thumb(grunts)
-        (gdir / 'index.html').write_text(page(
-            f'{gr["title"]} TAS runs across {plural(gnsys, "system")}',
-            gbody, '../../', crumb(gr['title']), 'Games',
-            seo={'path': f'groups/{gr["key"]}/',
-                 'description': (f'{gr["title"]} tool-assisted speedruns across '
-                                 f'{plural(gnsys, "system")}: {plural(len(ggames), "game")}, '
-                                 f'{plural(len(grunts), "run")}, leaderboards and records.'),
-                 'image': (SITE_URL + thumb_url(gbest)) if gbest else None,
-                 'ld': [breadcrumb_ld([('Games', 'games/'),
-                                       (gr['title'], f'groups/{gr["key"]}/')])]},
-             scripts=['page-library.js']), encoding='utf-8')
+        grp_rel = f'groups/{gr["key"]}/index.html'
+        grp_seo = f'groups/{gr["key"]}/'
+        grp_fp = buildcache.fp_hash([
+            'group_main', gr, bool(gr.get('synthetic')), group_experts, site_experts,
+            gact_data, gnsys, thumb_url(gbest) if gbest else None,
+            [_game_card_sig(g) for g in ggames],
+        ])
+
+        def _build_grp(gr=gr, ggames=ggames, grunts=grunts, group_experts=group_experts,
+                       site_experts=site_experts, gact_data=gact_data, gnsys=gnsys,
+                       gbest=gbest, grp_seo=grp_seo):
+            gbody = tpl('games_group.html', gr=gr, ggames=ggames, grunts=grunts,
+                        gexperts=group_experts, site_experts=site_experts,
+                        synthetic=bool(gr.get('synthetic')),
+                        gact_data=gact_data, **HELPERS)
+            return page(
+                f'{gr["title"]} TAS runs across {plural(gnsys, "system")}',
+                gbody, '../../', crumb(gr['title']), 'Games',
+                seo={'path': grp_seo,
+                     'description': (f'{gr["title"]} tool-assisted speedruns across '
+                                     f'{plural(gnsys, "system")}: {plural(len(ggames), "game")}, '
+                                     f'{plural(len(grunts), "run")}, leaderboards and records.'),
+                     'image': (SITE_URL + thumb_url(gbest)) if gbest else None,
+                     'ld': [breadcrumb_ld([('Games', 'games/'),
+                                           (gr['title'], grp_seo)])]},
+                scripts=['page-library.js'])
+
+        write_page_cached(grp_rel, grp_fp, grp_seo, _build_grp)
         render_group_log(gr, ggames, grunts, group_experts, site_experts, bool(gr.get('synthetic')))
 
 

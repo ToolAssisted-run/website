@@ -65,7 +65,10 @@ never derived state** (who verified what, when; never "this run is ranked").
   a view, no `|safe` on a string in a template).
 
 **Controller** — what happens when.
-- `generator/build.py`: scaffolding, build order, shared assets.
+- `generator/build.py`: scaffolding, build order, shared assets; backed by
+  `generator/buildcache.py` (cross-build content-addressed caches and per-page
+  hardlink reuse) and `generator/worker.py` (persistent warm worker driven by
+  `archivist/sitebuild.py`).
 - `archivist/archivist.py`: the executable Flask entrypoint, response hooks
   and startup workers. `archivist/routes/` groups JSON endpoints by feature;
   routes validate requests, drive the layers and answer JSON. Request helpers

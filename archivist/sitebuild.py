@@ -13,9 +13,13 @@ Disabled automatically when there is no website checkout to build from
 (WEBSITE_DIR), which is every test run and local session that does not
 opt in.
 """
+import itertools
+import json
 import os
 import pathlib
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -44,8 +48,9 @@ BUILD_TREE = pathlib.Path(os.environ.get('SITE_BUILD_TREE', str(SITE_DIR / '.arc
 
 _wake = threading.Event()
 _serial = {'n': 0}          # monotonic build names within one process life
-_last = {'ok': None, 'when': 0.0, 'error': None}   # observable via /api/health
+_last = {'ok': None, 'when': 0.0, 'error': None, 'serial': 0}   # observable via /api/health
 _last_lock = threading.Lock()
+_published_cond = threading.Condition(_last_lock)
 _fail_state = {'streak': 0, 'alerted': False}
 
 
@@ -53,6 +58,19 @@ def get_last():
     """Thread-safe snapshot of the last site build status."""
     with _last_lock:
         return dict(_last)
+
+
+def wait_for_serial(target_serial, timeout=25.0):
+    """Block until the published build's archive serial reaches target_serial,
+    or until timeout seconds elapse. Returns (published_serial, reached)."""
+    deadline = time.monotonic() + max(0.1, min(float(timeout), 30.0))
+    with _published_cond:
+        while _last.get('serial', 0) < target_serial:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return _last.get('serial', 0), False
+            _published_cond.wait(timeout=rem)
+        return _last.get('serial', 0), True
 
 
 def enabled():
@@ -81,7 +99,7 @@ def _incomplete(out, tree, expected_runs=None):
     built = sum(1 for p in rdir.iterdir() if p.is_dir()) if rdir.is_dir() else 0
     if runs == 0 or built != runs:
         return f'archive has {runs} runs but the build has {built} run pages'
-    if sum(1 for _ in out.rglob('index.html')) < 20:
+    if sum(1 for _ in itertools.islice(out.rglob('index.html'), 20)) < 20:
         return 'suspiciously few pages'
     return None
 
@@ -154,10 +172,9 @@ def _create_worktree(gitstore, sha):
 def _snapshot():
     """The archive as of its last commit, in BUILD_TREE, for the generator.
 
-    Synchronizes worktree creation with gitstore.lock and self-repairs a
-    corrupted BUILD_TREE once instead of permanently trapping builds in the
-    300s live-checkout fallback.
-    """
+    Returns (BUILD_TREE, sha). Uses an incremental checkout when BUILD_TREE is
+    clean so untouched files keep their mtimes and unchanged blobs need no
+    rewrites; falls back to hard reset + clean or full worktree repair."""
     import gitstore
     with gitstore.lock:
         sha = gitstore.sh('git', 'rev-parse', 'HEAD', timeout=30).stdout.strip()
@@ -170,12 +187,128 @@ def _snapshot():
         _create_worktree(gitstore, sha)
     else:
         try:
-            tree_git('checkout', '-q', '-f', '--detach', sha)
-            tree_git('clean', '-qfdx')
+            cur_sha = tree_git('rev-parse', 'HEAD').stdout.strip()
+            dirty = tree_git('status', '--porcelain').stdout.strip()
+            if cur_sha == sha and not dirty:
+                return BUILD_TREE, sha
+            if not dirty:
+                tree_git('checkout', '-q', '--detach', sha)
+            else:
+                tree_git('checkout', '-q', '-f', '--detach', sha)
+                tree_git('clean', '-qfdx')
         except (subprocess.SubprocessError, OSError) as exc:
             LOG.warning('repairing damaged build worktree (%s)', exc)
             _create_worktree(gitstore, sha)
-    return BUILD_TREE
+    return BUILD_TREE, sha
+
+
+class _WarmWorker:
+    """Single persistent secret-free generator/worker.py subprocess.
+
+    Keeps Python, compiled Jinja2 templates, Pillow, NumPy, and buildcache
+    hot in RAM across rebuilds. Automatically respawns if the process exits,
+    times out, or the website checkout HEAD changes."""
+
+    def __init__(self):
+        self._proc = None
+        self._website_sha = None
+
+    def _current_website_sha(self):
+        try:
+            return subprocess.run(
+                ['git', '-C', str(WEBSITE_DIR), 'rev-parse', '--short', 'HEAD'],
+                capture_output=True, text=True, check=True, timeout=10,
+            ).stdout.strip()
+        except Exception:
+            return None
+
+    def stop(self):
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                if os.name == 'posix':
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
+                else:
+                    proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if stream:
+                    stream.close()
+            except OSError:
+                pass
+
+    def _ensure(self):
+        worker_py = WEBSITE_DIR / 'generator' / 'worker.py'
+        if not worker_py.is_file():
+            return None, None
+        wsha = self._current_website_sha()
+        if (self._proc is not None and self._proc.poll() is None
+                and self._website_sha == wsha):
+            return self._proc, wsha
+        self.stop()
+        self._website_sha = wsha
+        kwargs = {'start_new_session': True} if os.name == 'posix' else {}
+        self._proc = subprocess.Popen(
+            [sys.executable, '-X', 'utf8', str(worker_py)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            env=safe_subproc_env(),
+            **kwargs,
+        )
+        return self._proc, wsha
+
+    def build(self, req):
+        if os.name != 'posix':
+            return None
+        proc, wsha = self._ensure()
+        if proc is None:
+            return None
+        req = dict(req, site_commit=wsha)
+        try:
+            proc.stdin.write(json.dumps(req, separators=(',', ':')) + '\n')
+            proc.stdin.flush()
+            ready, _, _ = select.select([proc.stdout], [], [], BUILD_TIMEOUT)
+            if not ready:
+                self.stop()
+                raise RuntimeError(f'warm site builder timed out after {BUILD_TIMEOUT:.0f}s')
+            line = proc.stdout.readline()
+            if not line:
+                err = ''
+                try:
+                    err = (proc.stderr.read() or '')[-600:]
+                except Exception:
+                    pass
+                self.stop()
+                LOG.warning('warm site builder exited unexpectedly: %s', err.strip())
+                return None
+            return json.loads(line)
+        except RuntimeError:
+            raise
+        except Exception as exc:                                   # noqa: BLE001
+            LOG.warning('warm site builder error (%s); falling back to one-shot build', exc)
+            self.stop()
+            return None
+
+
+_WARM = _WarmWorker()
+
+
+def _published_serial(out):
+    try:
+        return int(json.loads((out / 'assets' / 'buildstamp.json').read_text(encoding='utf-8')).get('serial') or 0)
+    except Exception:
+        return 0
 
 
 def _build_once():
@@ -183,6 +316,18 @@ def _build_once():
     import gitstore
     _serial['n'] += 1
     SITE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_dir = SITE_DIR / '.cache'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    prev_build = None
+    cur_link = SITE_DIR / 'current'
+    try:
+        if cur_link.is_symlink() or cur_link.is_dir():
+            resolved = cur_link.resolve()
+            if resolved.is_dir():
+                prev_build = resolved
+    except OSError:
+        prev_build = None
+
     out = pathlib.Path(tempfile.mkdtemp(prefix=f'build-{int(time.time())}-{_serial["n"]}-',
                                         dir=str(SITE_DIR)))
     os.chmod(out, 0o755)
@@ -190,32 +335,59 @@ def _build_once():
     published = False
     try:
         try:
-            tree = _snapshot()
+            tree, clean_sha = _snapshot()
             held = None
         except Exception as e:                                     # noqa: BLE001
             LOG.warning('site build from the live checkout (no snapshot: %s)', e)
-            tree, held = ARCHIVE, gitstore.lock
+            tree, clean_sha, held = ARCHIVE, None, gitstore.lock
         expected_runs = None
         if held:
             held.acquire()
         try:
-            r = subprocess.run([sys.executable, '-X', 'utf8', str(WEBSITE_DIR / 'generator' / 'build.py'),
-                                str(tree), str(out)],
-                               capture_output=True, text=True, timeout=BUILD_TIMEOUT,
-                               env=safe_subproc_env({'SITE_VISITS_FILE': str(VISITS_FILE)}))
+            blurhash_cache = str(cache_dir / 'blurhash.json')
+            req = {
+                'archive': str(tree),
+                'out': str(out),
+                'visits': str(VISITS_FILE),
+                'cache_dir': str(cache_dir),
+                'prev_build': str(prev_build) if prev_build else '',
+                'clean_sha': clean_sha or '',
+                'blurhash_cache': blurhash_cache,
+            }
+            wres = _WARM.build(req)
+            if wres is not None:
+                if not wres.get('ok'):
+                    raise RuntimeError(f'generator failed: {wres.get("error") or wres.get("traceback", "")[-600:]}')
+            else:
+                env = safe_subproc_env({
+                    'SITE_VISITS_FILE': str(VISITS_FILE),
+                    'SITE_CACHE_DIR': str(cache_dir),
+                    'SITE_PREV_BUILD': str(prev_build) if prev_build else '',
+                    'SITE_CLEAN_TREE_SHA': clean_sha or '',
+                    'BLURHASH_CACHE_PATH': blurhash_cache,
+                })
+                r = subprocess.run([sys.executable, '-X', 'utf8', str(WEBSITE_DIR / 'generator' / 'build.py'),
+                                    str(tree), str(out)],
+                                   capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+                                   env=env)
+                if r.returncode != 0:
+                    raise RuntimeError(f'generator exited {r.returncode}: '
+                                       f'{(r.stderr or r.stdout)[-800:]}')
             if held:
                 expected_runs = len(list(tree.glob('games/*/*/runs/*/run.json')))
         finally:
             if held:
                 held.release()
-        if r.returncode != 0:
-            raise RuntimeError(f'generator exited {r.returncode}: '
-                               f'{(r.stderr or r.stdout)[-800:]}')
         problem = _incomplete(out, tree, expected_runs=expected_runs)
         if problem:
             raise RuntimeError(f'build refused: {problem}')
         _swap(out)
         published = True
+        pub_serial = _published_serial(out)
+        with _published_cond:
+            if pub_serial > _last.get('serial', 0):
+                _last['serial'] = pub_serial
+            _published_cond.notify_all()
         _prune()
         LOG.info('site published: %s in %.2fs', out.name, time.time() - t0)
     finally:

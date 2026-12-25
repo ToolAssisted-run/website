@@ -5,8 +5,8 @@ import json
 from config import OUT
 from model import archived_at, games, is_unclassified, nlikes, nvisits, runs, visits_known
 from views.game_pages import combo_iter, combo_section
-from render import (HOME_WALL_ROWS, SITE_URL, WALL_COLS, compose_wall, page, tpl,
-                    wall_order, wall_slice)
+from render import (HOME_WALL_ROWS, SITE_URL, WALL_COLS, compose_wall, page,
+                    run_card_html, tpl, wall_order, wall_slice)
 
 
 def fresh_selection(all_runs, slots=None):
@@ -110,7 +110,7 @@ def write_pick_shards(pool):
     count = -(-len(pool) // PICKS_SHARD)
     stamp = hashlib.sha1()
     for k in range(count):
-        cards = [str(tpl('_pick_card.html', r=r)).strip() for r in pool[k::count]]
+        cards = [run_card_html(r, counts_in_thumb=True).strip() for r in pool[k::count]]
         blob = json.dumps(cards, ensure_ascii=False, separators=(',', ':'))
         (shard_dir / f'{k}.json').write_text(blob, encoding='utf-8')
         stamp.update(blob.encode())
@@ -131,7 +131,7 @@ def write_shelf_files(key, rest):
     count = -(-len(rest) // SHELF_CHUNK)
     stamp = hashlib.sha1()
     for k in range(count):
-        cards = [str(tpl('_pick_card.html', r=r)).strip()
+        cards = [run_card_html(r, counts_in_thumb=True).strip()
                  for r in rest[k * SHELF_CHUNK:(k + 1) * SHELF_CHUNK]]
         blob = json.dumps(cards, ensure_ascii=False, separators=(',', ':'))
         (shelf_dir / f'{k}.json').write_text(blob, encoding='utf-8')

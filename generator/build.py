@@ -21,15 +21,17 @@ import json
 import pathlib
 import shutil
 
+import buildcache
 from config import ARCHIVE, ARCHIVE_SERIAL, OUT, REPO_ROOT, SITE_COMMIT
 import providers  # noqa: E402  (config put archivist/ on the path)
-from render import ship_thumbnails
+from render import init_page_reuse, ship_thumbnails
 
 # ---------------- output scaffolding ----------------
 # ---------------- build ----------------
 if OUT.exists(): shutil.rmtree(OUT)
 (OUT / 'assets').mkdir(parents=True)
 ship_thumbnails()          # before any page is written: the pages point at them
+init_page_reuse()          # arm incremental hardlinking for unchanged pages
 for asset in (pathlib.Path(__file__).resolve().parent / 'assets').glob('*'):
     shutil.copy2(asset, OUT / 'assets' / asset.name)
 # Frontend modules (assets/app.js, assets/page-*.js) live with the website
@@ -117,7 +119,10 @@ if (ARCHIVE / 'emulators.json').exists():
     (OUT / 'assets' / 'emulators.json').write_text((ARCHIVE / 'emulators.json').read_text(encoding='utf-8'),
                                                    encoding='utf-8')
 
-print(f'built {sum(1 for _ in OUT.rglob("*") if _.is_file())} files -> {OUT}')
+_st = buildcache.stats()
+print(f'built -> {OUT} (pages: {_st["reused"]} reused, {_st["rendered"]} rendered; '
+      f'media: {_st["linked_media"]} linked, {_st["copied_media"]} copied; '
+      f'walls: {_st["wall_hits"]} cached, {_st["wall_misses"]} built)')
 
 # ---------------- search engines: sitemap and robots ----------------
 # Every public content page, with the day it last changed; tooling pages
@@ -144,3 +149,4 @@ print(f'sitemap: {len(_entries)} urls')
 
 from fast_blurhash import save_disk_cache
 save_disk_cache()
+buildcache.finish_build(OUT)

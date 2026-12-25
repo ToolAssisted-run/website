@@ -19,6 +19,7 @@ import sys
 import unicodedata
 import urllib.parse
 import providers
+import buildcache
 from config import (
     ARCHIVE,
     TODAY,
@@ -90,12 +91,12 @@ PT_RUN_REPRODUCED = 5       # to each author, once, when the run is first reprod
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / 'archivist'))
 
-systems = json.loads((ARCHIVE / 'systems.json').read_text(encoding='utf-8'))
+systems = buildcache.read_json(ARCHIVE / 'systems.json', 'systems.json')
 
 _archive_emu = ARCHIVE / 'emulators.json'
 _repo_emu = pathlib.Path(__file__).resolve().parent.parent / 'assets' / 'emulators.json'
 if _archive_emu.exists():
-    emulators = json.loads(_archive_emu.read_text(encoding='utf-8'))
+    emulators = buildcache.read_json(_archive_emu, 'emulators.json')
 elif _repo_emu.exists():
     emulators = json.loads(_repo_emu.read_text(encoding='utf-8'))
 else:
@@ -110,7 +111,7 @@ chimera_cores = json.loads((pathlib.Path(__file__).resolve().parent / 'cores.jso
 authors = {}
 
 for f in (ARCHIVE / 'authors').glob('*.json'):
-    a = json.loads(f.read_text())
+    a = buildcache.read_json(f, f'authors/{f.name}')
     authors[a['username'].lower()] = a
 
 author_alias = {}
@@ -127,7 +128,7 @@ def canon(name):
 role_events = []
 
 if (ARCHIVE / 'roles.json').exists():
-    role_events = json.loads((ARCHIVE / 'roles.json').read_text()).get('events', [])
+    role_events = buildcache.read_json(ARCHIVE / 'roles.json', 'roles.json').get('events', [])
 
 role_events.sort(key=lambda ev: (ev['date'], ev['user'].lower()))
 
@@ -154,16 +155,10 @@ ROLE_LABEL = {'committee': 'Steering Committee', 'moderator': 'Moderator',
 edit_events = []
 
 if (ARCHIVE / 'edits.json').exists():
-    edit_events = json.loads((ARCHIVE / 'edits.json').read_text()).get('events', [])
+    edit_events = buildcache.read_json(ARCHIVE / 'edits.json', 'edits.json').get('events', [])
 
-# A game that moved to another address names the ones it had in game.json
-# (formerKeys). What the log recorded under an old address is that game's
-# history, so its game and category events are read under the address it
-# has today; edits.json itself keeps what was true then.
+# Populated in the single games scan below, then used to normalize edit_events.
 moved_game_keys = {}
-for _gjson in ARCHIVE.glob('games/*/*/game.json'):
-    for _old in json.loads(_gjson.read_text()).get('formerKeys') or []:
-        moved_game_keys[_old] = f'{_gjson.parent.parent.name}/{_gjson.parent.name}'
 
 def current_game_key(key):
     """The address a logged game key ('sys/slug', or 'sys/slug:option' for a
@@ -171,19 +166,8 @@ def current_game_key(key):
     gk, sep, rest = key.partition(':')
     return moved_game_keys.get(gk, gk) + sep + rest
 
-for _e in edit_events:
-    if _e.get('kind') in ('game', 'category') and moved_game_keys:
-        _e['key'] = current_game_key(_e.get('key', ''))
-
 edits_of = {}
 category_edits_by_game = {}
-
-for _e in edit_events:
-    edits_of.setdefault((_e['kind'], _e['key']), []).append(_e)
-    if _e.get('kind') == 'category':
-        _k = _e.get('key', '')
-        if ':' in _k:
-            category_edits_by_game.setdefault(_k.split(':', 1)[0], []).append(_e)
 
 committee_now = sorted({ev['user'].lower() for (u, role, scope), ev in ROLES_NOW.items()
                         if role == 'committee'})
@@ -228,7 +212,7 @@ rejected_groups = []  # refused by an expert: dissolved, kept only for the log
 removed_groups = []   # a granted removal request: same, by a different route
 
 if (ARCHIVE / 'groups.json').exists():
-    all_groups = json.loads((ARCHIVE / 'groups.json').read_text()).get('groups', [])
+    all_groups = buildcache.read_json(ARCHIVE / 'groups.json', 'groups.json').get('groups', [])
     rejected_groups = [gr for gr in all_groups if gr.get('rejected')]
     removed_groups = [gr for gr in all_groups if gr.get('removed')]
     groups = [gr for gr in all_groups
@@ -305,10 +289,12 @@ runs = []
 for gjson in ARCHIVE.glob('games/*/*/game.json'):
     gdir = gjson.parent
     key = f'{gdir.parent.name}/{gdir.name}'
-    g = json.loads(gjson.read_text())
+    g = buildcache.read_json(gjson, f'games/{key}/game.json')
+    for _old in g.get('formerKeys') or []:
+        moved_game_keys[_old] = key
     g['key'] = key
     g['slugpath'] = key
-    g['categories'] = json.loads((gdir / 'categories.json').read_text())
+    g['categories'] = buildcache.read_json(gdir / 'categories.json', f'games/{key}/categories.json')
     g['runs'] = []
     if g.get('removed'):
         removed_games.append(g)
@@ -319,17 +305,34 @@ for gjson in ARCHIVE.glob('games/*/*/game.json'):
         # what is inside it.
         rejected_games.append(g)
     games[key] = g
-    for rjson in sorted((gdir / 'runs').glob('*/run.json')):
-        r = json.loads(rjson.read_text())
-        if r.get('videoOnly') and 'movie' not in r:
-            # in-memory shim so read paths hold; never written back
-            r['movie'] = {'file': None, 'format': None, 'frames': 0}
-        r['_dir'] = rjson.parent
-        r['_game'] = g
-        notes = rjson.parent / 'notes.md'
-        r['_notes'] = notes.read_text(encoding='utf-8', errors='replace') if notes.exists() else ''
-        g['runs'].append(r)
-        runs.append(r)
+    runs_dir = gdir / 'runs'
+    if runs_dir.is_dir():
+        for rjson in sorted(runs_dir.glob('*/run.json')):
+            rid = rjson.parent.name
+            r = buildcache.read_json(rjson, f'games/{key}/runs/{rid}/run.json')
+            if r.get('videoOnly') and 'movie' not in r:
+                # in-memory shim so read paths hold; never written back
+                r['movie'] = {'file': None, 'format': None, 'frames': 0}
+            r['_dir'] = rjson.parent
+            r['_game'] = g
+            notes = rjson.parent / 'notes.md'
+            r['_notes'] = (buildcache.read_text(notes, f'games/{key}/runs/{rid}/notes.md')
+                           if notes.exists() else '')
+            g['runs'].append(r)
+            runs.append(r)
+
+# A game that moved to another address names the ones it had in game.json
+# (formerKeys). What the log recorded under an old address is that game's
+# history, so its game and category events are read under the address it
+# has today; edits.json itself keeps what was true then.
+for _e in edit_events:
+    if _e.get('kind') in ('game', 'category') and moved_game_keys:
+        _e['key'] = current_game_key(_e.get('key', ''))
+    edits_of.setdefault((_e['kind'], _e['key']), []).append(_e)
+    if _e.get('kind') == 'category':
+        _k = _e.get('key', '')
+        if ':' in _k:
+            category_edits_by_game.setdefault(_k.split(':', 1)[0], []).append(_e)
 
 withdrawn_runs = [r for r in runs if r.get('withdrawn')]
 withdrawn_by_game = {}
@@ -563,26 +566,8 @@ def is_ranked(r):
 
 def arrival_times():
     """When each run actually entered the archive, read from git: the commit
-    that first added its run.json. `importedAt` is date-only, so a day's worth
-    of imports ties; the commit stamp is exact to the second and covers native
-    submissions too. Empty when the archive is not a git checkout (tests)."""
-    out = {}
-    try:
-        res = subprocess.run(
-            ['git', 'log', '--diff-filter=A', '--name-only', '--format=C %cI',
-             '--reverse', '--', 'games'],
-            cwd=ARCHIVE, capture_output=True, text=True, timeout=120)
-        if res.returncode:
-            return out
-    except Exception:
-        return out
-    stamp = None
-    for line in res.stdout.splitlines():
-        if line.startswith('C '):
-            stamp = line[2:].strip()
-        elif stamp and line.endswith('/run.json'):
-            out.setdefault(line.rsplit('/', 2)[-2], stamp)
-    return out
+    that first added its run.json. Uses incremental git log when cached."""
+    return buildcache.get_arrivals(ARCHIVE)
 
 ARRIVALS = arrival_times()
 
@@ -869,9 +854,18 @@ def board_date(r):
     return (r.get('completed') or '').strip() or (r.get('submitted') or '')[:10]
 
 # ---- author stats (menu + profiles) ----
+runs_by_author = {}
+for _r in runs:
+    _seen_u = set()
+    for _x in _r['authors']:
+        _u = canon(_x['user'])
+        if _u not in _seen_u:
+            _seen_u.add(_u)
+            runs_by_author.setdefault(_u, []).append(_r)
+
 author_stats = {}
 for uname, a in authors.items():
-    mine = [r for r in runs if any(canon(x['user']) == uname for x in r['authors'])]
+    mine = runs_by_author.get(uname, [])
     author_stats[uname] = {
         'runs': len(mine),
         'likes': sum(nlikes(r) for r in mine),    # stars on their runs

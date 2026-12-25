@@ -4,9 +4,11 @@ Escaping, the page chrome (page()), chips and badges, wiki-markup
 rendering, thumbnails (shipped to the output and registered here), and
 the datalist builders behind the pick-never-type rule. Views compose
 these; the model never calls them."""
+import concurrent.futures
 import datetime
 import hashlib
 import html
+import io
 import os
 import json
 import pathlib
@@ -15,7 +17,14 @@ import shutil
 import urllib.parse
 import jinja2
 from markupsafe import Markup
-from fast_blurhash import encode_blurhash_file, blurhash_to_data_url, get_data_url_for_file
+import buildcache
+from fast_blurhash import (
+    encode_blurhash_file,
+    blurhash_to_data_url,
+    get_blurhash_and_data_url,
+    get_data_url_for_file,
+    get_file_content_hash,
+)
 import model
 from config import (
     ARCHIVE,
@@ -26,6 +35,7 @@ from config import (
     MONTH_ABBR,
     OUT,
     SITE_COMMIT,
+    TODAY,
 )
 from model import (
     BADGED_ROLES,
@@ -50,6 +60,9 @@ from model import (
     is_ranked,
     is_unclassified,
     metric_value,
+    moved_game_keys,
+    nlikes,
+    nvisits,
     points,
     profile_slug,
     roles_of,
@@ -57,6 +70,8 @@ from model import (
     run_seconds,
     runs,
     scopes_over,
+    systems,
+    withdrawn_runs,
 )
 
 def role_badges(name):
@@ -320,10 +335,46 @@ def wiki_html(text, rel='../../'):
     cross-references resolved against the archive."""
     return wikitext.wiki_html(text, refs=lambda s: resolve_refs(s, rel))
 
+_ACTIVE_RUN_REFS = None
+_ACTIVE_USER_REFS = None
+_RUN_REF_SIG_CACHE = {}
+
+
+def run_ref_sig(rid):
+    """Exact signature of what run_ref_html renders for `rid`."""
+    sig = _RUN_REF_SIG_CACHE.get(rid)
+    if sig is not None:
+        return sig
+    r = RUN_BY_ID.get(rid)
+    if not r:
+        sig = None
+    else:
+        bh, durl = _thumb_bh_durl(r)
+        sig = buildcache.fp_hash([
+            r['_game']['title'],
+            cat_label(r),
+            primary_metric_text(r),
+            [a['user'] for a in r['authors']],
+            thumb_url(r),
+            bh,
+            durl,
+        ])
+    _RUN_REF_SIG_CACHE[rid] = sig
+    return sig
+
+
+def user_ref_sig(name):
+    key = name.strip()
+    mem = is_member(key)
+    return [mem, profile_slug(key) if mem else '']
+
+
 def run_ref_html(number, rel):
     """A run written about in text: game · category in time by authors, with a
     hover thumbnail; None when the archive has no such run."""
     rid = 'M' + str(number)
+    if _ACTIVE_RUN_REFS is not None:
+        _ACTIVE_RUN_REFS.append(rid)
     r = RUN_BY_ID.get(rid)
     if not r:
         return None
@@ -332,11 +383,10 @@ def run_ref_html(number, rel):
              + (f' in {pm}' if pm != '—' else '')
              + f" by {', '.join(a['user'] for a in r['authors'])}")
     tu = thumb_url(r)
-    bh = thumb_blurhash(r)
+    bh, durl = _thumb_bh_durl(r)
     bh_attr = f' data-blurhash="{esc(bh)}"' if bh else ''
-    durl = thumb_data_url(r) if bh else ''
     style_attr = (f' style="background-image:url(&#39;{esc(durl)}&#39;);background-size:cover;"'
-                  if durl and durl.startswith('data:image/') else '')
+                  if bh and durl and durl.startswith('data:image/') else '')
     card = (f'<span class="refcard"{style_attr}><img{bh_attr} src="{esc(tu)}" loading="lazy" alt="" onload="this.classList.add(&#39;blurhash-loaded&#39;)"></span>'
             if tu else '')
     return f'<a class="runref" href="{rel}runs/{rid}/">{html.escape(label)}{card}</a>'
@@ -344,6 +394,8 @@ def run_ref_html(number, rel):
 def user_ref_html(name, rel, label=None):
     """A member written about in text: their profile when they have one."""
     name = name.strip()
+    if _ACTIVE_USER_REFS is not None:
+        _ACTIVE_USER_REFS.append(name)
     shown = html.escape(label or name)
     if is_member(name):
         return f'<a class="au" href="{rel}authors/{profile_slug(name)}/">{shown}</a>'
@@ -379,15 +431,51 @@ def notes_html(r, rel='../../'):
     """A run's notes as published: in the language the run's flag names. The
     archive's own header (an import's disclaimer, the leading quote block) is
     not the author's text and is left out of both."""
+    global _ACTIVE_RUN_REFS, _ACTIVE_USER_REFS
     text = r.get('_notes', '')
-    if notes_upgrade.is_legacy(r):
-        return wiki_html(re.sub(r'^>.*$', '', text, flags=re.M), rel)
-    lines = text.split('\n')
-    n = 0
-    while n < len(lines) and lines[n].startswith('>'):
-        n += 1
-    return markup.render('\n'.join(lines[n:]), refs=SiteRefs(rel),
-                         attachments=run_attachments(r))
+    legacy = notes_upgrade.is_legacy(r)
+    atts = run_attachments(r)
+    notes_oid = (buildcache.blob_oid(r['_dir'] / 'notes.md')
+                 if '_dir' in r else None) or hashlib.sha1(text.encode('utf-8')).hexdigest()
+    ckey = buildcache.fp_hash([
+        buildcache.code_fp(), rel, legacy, notes_oid,
+        sorted(atts.items()) if atts else None,
+    ])
+    hit = buildcache.notes_cache_get(ckey, run_ref_sig, user_ref_sig)
+    if hit is not None:
+        html_out, rids = hit
+        if _ACTIVE_RUN_REFS is not None and rids:
+            _ACTIVE_RUN_REFS.extend(rids)
+        return html_out
+
+    prev_rr, prev_ur = _ACTIVE_RUN_REFS, _ACTIVE_USER_REFS
+    rr_list, ur_list = [], []
+    _ACTIVE_RUN_REFS, _ACTIVE_USER_REFS = rr_list, ur_list
+    try:
+        if legacy:
+            html_out = wiki_html(re.sub(r'^>.*$', '', text, flags=re.M), rel)
+        else:
+            lines = text.split('\n')
+            n = 0
+            while n < len(lines) and lines[n].startswith('>'):
+                n += 1
+            html_out = markup.render('\n'.join(lines[n:]), refs=SiteRefs(rel),
+                                     attachments=atts)
+    finally:
+        _ACTIVE_RUN_REFS, _ACTIVE_USER_REFS = prev_rr, prev_ur
+
+    uniq_rr = sorted(set(rr_list))
+    uniq_ur = sorted(set(ur_list))
+    if _ACTIVE_RUN_REFS is not None and uniq_rr:
+        _ACTIVE_RUN_REFS.extend(uniq_rr)
+    if _ACTIVE_USER_REFS is not None and uniq_ur:
+        _ACTIVE_USER_REFS.extend(uniq_ur)
+    buildcache.notes_cache_put(
+        ckey, html_out,
+        [[rid, run_ref_sig(rid)] for rid in uniq_rr],
+        [[u, user_ref_sig(u)] for u in uniq_ur],
+    )
+    return html_out
 
 def md_html(text):
     """Rules and act notes: the current language, references resolved from
@@ -448,13 +536,20 @@ SHIPPED_GAME_THUMBS = {} # game key -> the expert-set game face, if any
 
 SHIPPED_SHOTS = {}       # (run id, screenshot path) -> the file name we serve
 
-def _contained_file(base_dir, rel_path):
+def _contained_file(base_dir, rel_path, rel_arch=None):
     """Resolve rel_path inside base_dir, returning None on traversal or missing file."""
     if not rel_path or '\x00' in str(rel_path):
         return None
+    rp = str(rel_path)
+    # Fast path on clean git snapshots: git ls-tree already proved the exact
+    # archive-relative path is a tracked blob inside base_dir (still reject
+    # traversal segments or leading slashes).
+    if (rel_arch and not rp.startswith(('/', '\\')) and '..' not in pathlib.PurePosixPath(rp).parts
+            and buildcache.has_clean_blob(rel_arch)):
+        return base_dir / rp
     try:
         base = base_dir.resolve()
-        src = (base / rel_path).resolve()
+        src = (base / rp).resolve()
         if not src.is_relative_to(base) or not src.is_file():
             return None
         return src
@@ -468,40 +563,35 @@ def shot_url(r, rel_path):
     Same reason as the thumbnails: these are images a page loads, and raw
     .githubusercontent is not something to load images from.
     """
-    src = _contained_file(r['_dir'], rel_path)
     key = (r['id'], rel_path)
-    if key not in SHIPPED_SHOTS:
-        if src is None:
-            return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{urllib.parse.quote(str(rel_path), safe="/")}'
-        dest = OUT / 'shots'
-        dest.mkdir(parents=True, exist_ok=True)
-        safe = re.sub(r'[^A-Za-z0-9._-]+', '-', rel_path)
-        name = f'{r["id"]}-{safe}'
-        shutil.copy2(src, dest / name)
-        SHIPPED_SHOTS[key] = name
-    return f'/shots/{SHIPPED_SHOTS[key]}'
+    if key in SHIPPED_SHOTS:
+        return f'/shots/{SHIPPED_SHOTS[key]}'
+    src = _contained_file(r['_dir'], rel_path)
+    if src is None:
+        return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{urllib.parse.quote(str(rel_path), safe="/")}'
+    safe = re.sub(r'[^A-Za-z0-9._-]+', '-', rel_path)
+    name = f'{r["id"]}-{safe}'
+    buildcache.link_or_copy_media(src, OUT / 'shots' / name)
+    SHIPPED_SHOTS[key] = name
+    return f'/shots/{name}'
 
 def ship_thumbnails():
-    """Copy every run's thumbnail into the build.
-
-    They used to be hotlinked from raw.githubusercontent, which is not an image
-    CDN and says so: a page carrying 230 of them started answering 429 for
-    everybody, from every address, and the whole site looked broken. They are
-    32 MB in total, which the old 10 MB hosting plan could not have taken and
-    Pages does not notice. Serving them ourselves also drops a third party from
-    every page load.
-    """
+    """Ship every run thumbnail, alternate encode thumbnail, game face, and
+    reproduction screenshot into the build (hardlinked from immutable cache
+    when available, otherwise copied). Upfront shot shipping keeps shot_url()
+    pure so incremental builds can hardlink unchanged run pages cleanly."""
     dest = OUT / 'thumbs'
     dest.mkdir(parents=True, exist_ok=True)
     for r in runs:
         t = r.get('thumbnail')
         if not t:
             continue
-        src = _contained_file(r['_dir'], t)
+        rel_arch = f'games/{r["_game"]["key"]}/runs/{r["id"]}/{t}'
+        src = _contained_file(r['_dir'], t, rel_arch)
         if src is None:
             continue
         name = f"{r['id']}{pathlib.Path(t).suffix.lower()}"
-        shutil.copy2(src, dest / name)
+        buildcache.link_or_copy_media(src, dest / name, rel_arch)
         SHIPPED_THUMBS[r['id']] = name
     # the selector thumbnails of a run's alternate encodes, beside the run's own
     for r in runs:
@@ -509,23 +599,45 @@ def ship_thumbnails():
             t = enc.get('thumbnail') if isinstance(enc, dict) else None
             if not t or pathlib.PurePosixPath(t).name != t:
                 continue
-            src = _contained_file(r['_dir'], t)
+            rel_arch = f'games/{r["_game"]["key"]}/runs/{r["id"]}/{t}'
+            src = _contained_file(r['_dir'], t, rel_arch)
             if src is None:
                 continue
             name = f"{r['id']}-{t.lower()}"
-            shutil.copy2(src, dest / name)
+            buildcache.link_or_copy_media(src, dest / name, rel_arch)
             SHIPPED_ALT_THUMBS[(r['id'], t)] = name
     # a game an expert gave its own face to
     for g_ in games.values():
         t = g_.get('thumbnail')
         if not t:
             continue
-        src = _contained_file(ARCHIVE / 'games' / g_['key'], t)
+        rel_arch = f'games/{g_["key"]}/{t}'
+        src = _contained_file(ARCHIVE / 'games' / g_['key'], t, rel_arch)
         if src is None:
             continue
         name = f"g-{g_['key'].replace('/', '-')}{pathlib.Path(t).suffix.lower()}"
-        shutil.copy2(src, dest / name)
+        buildcache.link_or_copy_media(src, dest / name, rel_arch)
         SHIPPED_GAME_THUMBS[g_['key']] = name
+    # proof screenshots for non-imported runs (live and invalidated), upfront
+    shots_dest = OUT / 'shots'
+    for r in runs:
+        if r.get('status', {}).get('reproduced') == 'imported':
+            continue
+        for act in r.get('reproductions', []):
+            rel_path = act.get('screenshot')
+            if not rel_path:
+                continue
+            key = (r['id'], rel_path)
+            if key in SHIPPED_SHOTS:
+                continue
+            rel_arch = f'games/{r["_game"]["key"]}/runs/{r["id"]}/{rel_path}'
+            src = _contained_file(r['_dir'], rel_path, rel_arch)
+            if src is None:
+                continue
+            safe = re.sub(r'[^A-Za-z0-9._-]+', '-', rel_path)
+            name = f'{r["id"]}-{safe}'
+            buildcache.link_or_copy_media(src, shots_dest / name, rel_arch)
+            SHIPPED_SHOTS[key] = name
 
 def main_alternate(r):
     """The alternate encode marked main, when the page can show it: on a
@@ -611,93 +723,92 @@ def thumb_url(r):
         return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{enc["thumbnail"]}'
     return own_thumb_url(r)
 
-def thumb_blurhash(r):
-    """Return Blurhash string for the picture that stands for a run, or None."""
+_BH_FILE_CACHE = {}    # str(path) -> (bh, durl)
+_RUN_BH_CACHE = {}     # run_id -> (bh, durl)
+_GAME_BH_CACHE = {}    # game_key -> (bh, durl)
+
+
+def _img_bh_durl(src):
+    pstr = str(src)
+    cached = _BH_FILE_CACHE.get(pstr)
+    if cached is not None:
+        return cached
+    oid, chash_hint = buildcache.chash_for_path(src)
+    if chash_hint is None and not src.is_file():
+        res = (None, None)
+        _BH_FILE_CACHE[pstr] = res
+        return res
+    bh, durl, chash = get_blurhash_and_data_url(src, chash_hint=chash_hint)
+    if oid and chash:
+        buildcache.remember_chash(oid, chash)
+    res = (bh, durl)
+    _BH_FILE_CACHE[pstr] = res
+    return res
+
+
+def _thumb_bh_durl(r):
+    rid = r.get('id')
+    if rid is not None and rid in _RUN_BH_CACHE:
+        return _RUN_BH_CACHE[rid]
     t = face_file(r)
     if not t or '_dir' not in r:
-        return None
-    src = r['_dir'] / t
-    if not src.is_file():
-        return None
-    try:
-        return encode_blurhash_file(src)
-    except Exception:
-        return None
+        res = (None, None)
+    else:
+        res = _img_bh_durl(r['_dir'] / t)
+    if rid is not None:
+        _RUN_BH_CACHE[rid] = res
+    return res
+
+
+def _game_bh_durl(g):
+    gk = g.get('key')
+    if gk is not None and gk in _GAME_BH_CACHE:
+        return _GAME_BH_CACHE[gk]
+    res = (None, None)
+    t = g.get('thumbnail')
+    if t:
+        bh, durl = _img_bh_durl(ARCHIVE / 'games' / g['key'] / t)
+        if bh or durl:
+            res = (bh, durl)
+    if res == (None, None):
+        for r in g.get('runs', []):
+            if r.get('thumbnail'):
+                bh, durl = _thumb_bh_durl(r)
+                if bh or durl:
+                    res = (bh, durl)
+                    break
+    if gk is not None:
+        _GAME_BH_CACHE[gk] = res
+    return res
+
+
+def thumb_blurhash(r):
+    """Return Blurhash string for the picture that stands for a run, or None."""
+    return _thumb_bh_durl(r)[0]
 
 def game_blurhash(g):
     """Return Blurhash string for a game's thumbnail face, falling back to newest run."""
-    t = g.get('thumbnail')
-    if t:
-        src = ARCHIVE / 'games' / g['key'] / t
-        if src.is_file():
-            try:
-                bh = encode_blurhash_file(src)
-                if bh:
-                    return bh
-            except Exception:
-                pass
-    for r in g.get('runs', []):
-        if r.get('thumbnail'):
-            bh = thumb_blurhash(r)
-            if bh:
-                return bh
-    return None
+    return _game_bh_durl(g)[0]
 
 def shot_blurhash(r, rel_path):
     """Return Blurhash string for a proof screenshot, or None."""
     if '_dir' not in r:
         return None
-    src = r['_dir'] / rel_path
-    if not src.is_file():
-        return None
-    try:
-        return encode_blurhash_file(src)
-    except Exception:
-        return None
+    return _img_bh_durl(r['_dir'] / rel_path)[0]
 
 def thumb_data_url(r):
     """Return data URL (16x9 WebP LQIP) decoded from run thumbnail Blurhash, or None."""
-    t = face_file(r)
-    if not t or '_dir' not in r:
-        return None
-    src = r['_dir'] / t
-    if not src.is_file():
-        return None
-    try:
-        return get_data_url_for_file(src, bh=thumb_blurhash(r))
-    except Exception:
-        return None
+    return _thumb_bh_durl(r)[1]
 
 def game_data_url(g):
     """Return data URL (16x9 WebP LQIP) decoded from game face Blurhash, or None."""
-    t = g.get('thumbnail')
-    if t:
-        src = ARCHIVE / 'games' / g['key'] / t
-        if src.is_file():
-            try:
-                durl = get_data_url_for_file(src)
-                if durl:
-                    return durl
-            except Exception:
-                pass
-    for r in g.get('runs', []):
-        if r.get('thumbnail'):
-            durl = thumb_data_url(r)
-            if durl:
-                return durl
-    return None
+    return _game_bh_durl(g)[1]
 
 def shot_data_url(r, rel_path):
     """Return data URL decoded from screenshot Blurhash, or None."""
     if '_dir' not in r:
         return None
-    src = r['_dir'] / rel_path
-    if not src.is_file():
-        return None
-    try:
-        return get_data_url_for_file(src)
-    except Exception:
-        return None
+    return _img_bh_durl(r['_dir'] / rel_path)[1]
 
 def thumb_alt(r):
     """What the thumbnail is, for image search and screen readers."""
@@ -711,11 +822,10 @@ def thumb_html(r, dur=''):
     Sexual-content flags blur it behind the 18+ gate."""
     tu = thumb_url(r)
     nsfw = 'sexual' in r.get('contentWarnings', [])
-    bh = thumb_blurhash(r)
+    bh, durl = _thumb_bh_durl(r)
     bh_attr = f' data-blurhash="{esc(bh)}"' if bh else ''
-    durl = thumb_data_url(r) if bh else None
     style_attr = (f' style="background-image:url(&#39;{esc(durl)}&#39;);background-size:cover;"'
-                  if durl and durl.startswith('data:image/') else '')
+                  if bh and durl and durl.startswith('data:image/') else '')
     img = (f'<img class="{"nsfwblur" if nsfw else ""}"{bh_attr} src="{esc(tu)}" alt="{esc(thumb_alt(r))}" loading="lazy" onload="this.classList.add(&#39;blurhash-loaded&#39;)">'
            if tu else '')
     badge = '<span class="nsfw18">18+</span>' if nsfw else ''
@@ -870,29 +980,58 @@ def wall_slice(order, start, count):
     """count runs of the order from start, round again when it runs out."""
     return [order[(start + i) % len(order)] for i in range(count)] if order else []
 
+def _fit_wall_tile(src_path):
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(src_path) as im:
+            return ImageOps.fit(im.convert('RGB'), WALL_TILE, Image.Resampling.LANCZOS)
+    except OSError:
+        return None
+
+
 def compose_wall(wall_runs, rows, rel_path):
     """Compose the runs' thumbnails into one JPEG at rel_path under the build
-    and return its stamped URL (relative to the site root), or None."""
+    and return its stamped URL (relative to the site root), or None.
+
+    Uses content-addressed caching under SITE_CACHE_DIR/walls/ (hit < 1 ms)
+    and parallel Pillow tile resizing on cold cache misses while pasting in
+    strictly deterministic order so output is byte-identical."""
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
     except ImportError:
         return None
     if not wall_runs:
         return None
+    picked = wall_runs[:WALL_COLS * rows]
+    tile_paths = [r['_dir'] / face_file(r) for r in picked]
+    key_items = []
+    for p in tile_paths:
+        oid = buildcache.blob_oid(p)
+        key_items.append(oid or get_file_content_hash(p) or str(p))
+    wall_key = buildcache.fp_hash([WALL_COLS, WALL_TILE, WALL_GAP, rows, key_items])
+
+    out = OUT / rel_path
+    cached_v = buildcache.wall_cache_get(wall_key, out)
+    if cached_v is not None:
+        return f'{rel_path}?v={cached_v}'
+
     tw, th = WALL_TILE
     wall = Image.new('RGB', (WALL_COLS * (tw + WALL_GAP), rows * (th + WALL_GAP)), (5, 8, 15))
-    for i, r in enumerate(wall_runs[:WALL_COLS * rows]):
-        try:
-            with Image.open(r['_dir'] / face_file(r)) as im:
-                tile = ImageOps.fit(im.convert('RGB'), WALL_TILE, Image.Resampling.LANCZOS)
-        except OSError:
+    workers = min(8, os.cpu_count() or 4, len(tile_paths))
+    if workers > 1 and len(tile_paths) >= 8:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            tiles = list(pool.map(_fit_wall_tile, tile_paths))
+    else:
+        tiles = [_fit_wall_tile(p) for p in tile_paths]
+    for i, tile in enumerate(tiles):
+        if tile is None:
             continue
         x, y = i % WALL_COLS, i // WALL_COLS
         wall.paste(tile, (x * (tw + WALL_GAP) + WALL_GAP // 2, y * (th + WALL_GAP) + WALL_GAP // 2))
-    out = OUT / rel_path
-    out.parent.mkdir(parents=True, exist_ok=True)
-    wall.save(out, 'JPEG', quality=60, optimize=True, progressive=True)
-    return f'{rel_path}?v=' + hashlib.sha1(out.read_bytes()).hexdigest()[:12]
+    buf = io.BytesIO()
+    wall.save(buf, 'JPEG', quality=60, optimize=True, progressive=True)
+    v = buildcache.wall_cache_put(wall_key, out, buf.getvalue())
+    return f'{rel_path}?v={v}'
 
 _PAGE_WALLS = None
 
@@ -935,7 +1074,7 @@ TEMPLATES = pathlib.Path(__file__).resolve().parent / 'templates'
 
 _HTML_HELPERS = (
     'role_badges group_chip expert_line scope_badge card_views chip_views md_html run_date_cell '
-    'frames_html wiki_html notes_html inline author_chip member_chip thumb_html '
+    'frames_html wiki_html notes_html inline author_chip member_chip thumb_html run_card_html '
     'tick state_chip badge_chip medals dl_members dl_games '
     'primary_metric_html seo_head fmt_metric').split()
 _TEXT_HELPERS = (
@@ -954,25 +1093,71 @@ def _safe(fn):
     wrapped.__name__ = fn.__name__
     return wrapped
 
-def _env():
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(TEMPLATES)),
-                             autoescape=True, trim_blocks=True, lstrip_blocks=True,
-                             keep_trailing_newline=True, undefined=jinja2.StrictUndefined)
+_CARD_HTML_CACHE = {}
+_CARD_FP_CACHE = {}
+_CARD_MACRO = None
+
+
+def run_card_html(r, prefix='runs/', counts_in_thumb=False):
+    """Memoized run_card rendering backed by templates/_cards.html."""
+    global _CARD_MACRO
+    key = (r['id'], prefix, bool(counts_in_thumb))
+    cached = _CARD_HTML_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if _ENV is None:
+        _ensure_env()
+    if _CARD_MACRO is None:
+        _CARD_MACRO = buildcache.get_template(_ENV, '_cards.html').module.run_card
+    out = str(_CARD_MACRO(r, prefix, counts_in_thumb))
+    _CARD_HTML_CACHE[key] = out
+    return out
+
+
+def run_card_fp(r):
+    """Compact deterministic fingerprint of every fact a run_card renders."""
+    rid = r['id']
+    fp = _CARD_FP_CACHE.get(rid)
+    if fp is not None:
+        return fp
+    bh, durl = _thumb_bh_durl(r)
+    fp = buildcache.fp_hash([
+        rid,
+        r['_game']['title'],
+        r['_game']['system'],
+        cat_label(r),
+        r.get('goalDescription') if is_unclassified(r) else None,
+        primary_metric_text(r),
+        [a['user'] for a in r['authors']],
+        eff_state(r),
+        is_unclassified(r),
+        nlikes(r),
+        nvisits(r) if visits_known else None,
+        thumb_url(r),
+        bh,
+        durl,
+        'sexual' in r.get('contentWarnings', []),
+    ])
+    _CARD_FP_CACHE[rid] = fp
+    return fp
+
+
+def _env_globals():
     g = globals()
-    for name in _HTML_HELPERS: env.globals[name] = _safe(g[name])
-    for name in _TEXT_HELPERS: env.globals[name] = g[name]
-    for name in _HTML_CONSTANTS: env.globals[name] = Markup(g[name])
-    for name in _TEXT_CONSTANTS: env.globals[name] = g[name]
+    out = {}
+    for name in _HTML_HELPERS: out[name] = _safe(g[name])
+    for name in _TEXT_HELPERS: out[name] = g[name]
+    for name in _HTML_CONSTANTS: out[name] = Markup(g[name])
+    for name in _TEXT_CONSTANTS: out[name] = g[name]
     # the model's derivations are text facts, never markup; templates may ask
     # them directly (nlikes(r), eff_state(r)) instead of having every view
     # precompute a parallel structure
     for name, obj in vars(model).items():
-        if not name.startswith('_') and name not in env.globals:
-            env.globals[name] = obj
-    env.globals['json_blob'] = json_blob
-    env.globals['Markup'] = Markup
-    env.filters['tojson_blob'] = json_blob
-    return env
+        if not name.startswith('_') and name not in out:
+            out[name] = obj
+    out['json_blob'] = json_blob
+    out['Markup'] = Markup
+    return out
 
 def json_blob(data):
     """JSON for an embedded <script type="application/json"> block: '<' is
@@ -981,8 +1166,60 @@ def json_blob(data):
 
 _ENV = None
 
+def _ensure_env():
+    global _ENV
+    _ENV = buildcache.get_jinja_env(TEMPLATES, _env_globals(), {'tojson_blob': json_blob})
+    return _ENV
+
 def tpl(name, **ctx):
     """Render templates/<name> with ctx; HTML helpers are already in scope."""
-    global _ENV
-    if _ENV is None: _ENV = _env()
-    return _ENV.get_template(name).render(**ctx)
+    env = _ENV if _ENV is not None else _ensure_env()
+    return buildcache.get_template(env, name).render(**ctx)
+
+
+def init_page_reuse():
+    """Compute the global chrome fingerprint and arm incremental page hardlinking."""
+    authors_basic = sorted(
+        (u, a.get('username', ''), bool(a.get('claimed')),
+         a.get('claimedBy', ''), a.get('country', ''))
+        for u, a in authors.items()
+    )
+    global_fp = buildcache.fp_hash([
+        buildcache.code_fp(),
+        SITE_COMMIT,
+        ARCHIVE_REF,
+        TODAY.isoformat(),
+        visits_known,
+        EXPERT_NAMES_JS,
+        COMMITTEE_NAMES_JS,
+        FOUNDER_NAMES_JS,
+        page_walls(),
+        systems,
+        sorted(model.system_pages),
+        moved_game_keys,
+        authors_basic,
+    ])
+    buildcache.start_page_reuse(global_fp)
+
+
+def write_page_cached(rel_out, page_fp, seo_path, render_fn):
+    """Reuse OUT/rel_out via hardlink if its exact fingerprint + refs match,
+    otherwise render, record dependencies, and write."""
+    global _ACTIVE_RUN_REFS
+    if buildcache.try_reuse_page(rel_out, page_fp, run_sig_fn=run_ref_sig):
+        if seo_path:
+            INDEXED_PAGES.add(seo_path.lstrip('/'))
+        return True
+    prev_rr = _ACTIVE_RUN_REFS
+    rr_list = []
+    _ACTIVE_RUN_REFS = rr_list
+    try:
+        html_out = render_fn()
+    finally:
+        _ACTIVE_RUN_REFS = prev_rr
+    dst = OUT / rel_out
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(html_out, encoding='utf-8')
+    deps = [[rid, run_ref_sig(rid)] for rid in sorted(set(rr_list))] if rr_list else None
+    buildcache.record_page(rel_out, page_fp, deps=deps)
+    return False

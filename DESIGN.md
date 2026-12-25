@@ -1408,20 +1408,30 @@ archivist, module responsibilities). What matters designwise:
   git history (`fetch-depth: 0` in CI), falling back to
   `importedAt`/`submitted`.
 - **The pipeline**: the archivist is the publisher. The moment a write
-  commits, `archivist/sitebuild.py` rebuilds the whole site (about 16 s on
-  the host for the current archive), refuses any incomplete build (the same
-  guard CI applies: every run has a page, core assets exist), and swaps an
-  atomic `current` symlink that host nginx serves. It builds from a snapshot:
-  the last commit is read under the write lock (a moment) and checked out in
-  a git worktree of its own in the builder's directory (`site/.archive`,
-  sharing the objects; `SITE_BUILD_TREE`; the archive's parent is root's, so
+  commits, `archivist/sitebuild.py` rebuilds the site, refuses any incomplete
+  build (the same guard CI applies: every run has a page, core assets exist),
+  and swaps an atomic `current` symlink that host nginx serves. It builds from
+  a clean git worktree snapshot in the builder's directory (`site/.archive`,
+  sharing objects; `SITE_BUILD_TREE`; the archive's parent is root's, so
   nothing can be made beside it), which nothing writes, so **a write never
-  waits on a build**. The generator is told where `visits.json` is, since it
-  would otherwise look beside the tree it reads. Builds used to hold the write lock for the whole generator
-  run, and any write in that window waited for all of it (writes of 15 to
-  17 s in the timing log, 2026-11-21 to 26). A burst of commits coalesces
-  into one rebuild, and a failed build keeps the previous site serving
-  (builder state and errors are observable via `GET /api/health`).
+  waits on a build**. To keep rebuilds in the sub-second to few-second range,
+  `sitebuild.py` drives a persistent, secret-free warm builder worker
+  (`generator/worker.py`, spawned under `safe_subproc_env()`, auto-restarted
+  when website code changes or on timeout/error, with one-shot `build.py`
+  fallback) backed by content-addressed caches in `SITE_CACHE_DIR`
+  (`site/.cache`, outside the build output): git blob-OID keyed JSON/text
+  reading, incremental git arrival timestamps, hardlinked immutable media
+  (`/thumbs/`, `/shots/`), cached wall JPEGs (`compose_wall` runs in parallel
+  on misses), reference-tracked `notes_html` caching, compiled Jinja2
+  templates, and exact per-page input fingerprinting with hardlink reuse from
+  the previous build (`page_manifest.json`). Every build remains byte-for-byte
+  identical to a cold build (`tests/test_incremental_build.py` enforces this
+  via `golden_diff` across mutations). The generator is told where
+  `visits.json` and `BLURHASH_CACHE_PATH` (`site/.cache/blurhash.json`) live.
+  A burst of commits coalesces into one rebuild, callers can wait on a
+  specific archive serial via `sitebuild.wait_for_serial()`, and a failed
+  build keeps the previous site serving (builder state and errors are
+  observable via `GET /api/health`).
   Content arriving from elsewhere is caught by the refresh loop
   (HEAD moved → rebuild). **GitHub Pages remains the hot standby**: the
   same push still fires the website's `deploy.yml` dispatch

@@ -76,7 +76,7 @@
      category, game, group, system, then the site's best (view code: reel_for) #}
   {% if reel %}
   <section class="alsolike"><h2>You may also like…</h2>
-  <div class="hwrap"><div class="hrow">{% for rr in reel %}{{ run_card(rr, '../') }}{% endfor %}</div></div></section>
+  <div class="hwrap"><div class="hrow">{% for rr in reel %}{{ run_card_html(rr, '../') }}{% endfor %}</div></div></section>
   {% endif %}
 </div>
 <div class="cols">

@@ -32,9 +32,13 @@ FORUM = 'https://forum.toolassisted.run'
 
 ARCHIVIST = 'https://forum.toolassisted.run/archivist'
 
+import buildcache
+
 ARCHIVE = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path.home() / 'ToolAssisted-archive')
 
 OUT = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else 'stage-build')
+
+buildcache.init_build(ARCHIVE, OUT)
 
 TODAY = datetime.date.today()
 
@@ -46,6 +50,9 @@ MONTH_ABBR = [
 def site_commit():
     """Short hash of the website repo commit this build came from — shown in
     the footer, linked to GitHub, so any page identifies its exact code."""
+    env = os.environ.get('SITE_COMMIT_OVERRIDE', '').strip()
+    if env:
+        return env
     try:
         return subprocess.run(['git', 'rev-parse', '--short', 'HEAD'],
                               cwd=pathlib.Path(__file__).resolve().parent,
@@ -60,12 +67,7 @@ def archive_serial():
     increasing stamp of the state this build was made from. The archivist
     answers every write with the serial it produced; the client compares
     the two to know when a change is actually being served."""
-    try:
-        return int(subprocess.run(['git', 'rev-list', '--count', 'HEAD'],
-                                  cwd=ARCHIVE, capture_output=True, text=True,
-                                  check=True).stdout)
-    except Exception:
-        return 0
+    return buildcache.archive_serial_fast(ARCHIVE)
 
 ARCHIVE_SERIAL = archive_serial()
 
