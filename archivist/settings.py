@@ -352,6 +352,10 @@ def save_zip_check(data, save_exts, text_exts=()):
                 return f'has the unsafe name {name[:40]!r}', 0, 0
             if i.flag_bits & 0x1:
                 return f'holds {name[:40]!r}, which is encrypted', 0, 0
+            # Reject Unix symlinks and special files (fifos, devices) inside zips.
+            unix_mode = i.external_attr >> 16
+            if (unix_mode & 0o170000) != 0 and (unix_mode & 0o170000) != 0o100000:
+                return f'holds {name[:40]!r}, which is not a regular file', 0, 0
             ext = pathlib.PurePosixPath(parts[-1]).suffix.lower()
             if ext in text_exts:
                 if i.file_size > ATTACH_MAX_EACH:
@@ -474,6 +478,16 @@ def slugify(s):
     s = re.sub(r"['’]", '', fold_accents(s.lower()))
     s = re.sub(r'[^a-z0-9]+', '-', s).strip('-')
     return s[:60]
+
+MOVIE_EXT_RE = re.compile(r'[a-z0-9][a-z0-9_-]{0,19}')
+
+def movie_ext_of(filename):
+    """Extract and validate a safe movie filename extension (without dot), or None."""
+    name = pathlib.PurePosixPath((filename or '').replace('\\', '/')).name
+    if '.' not in name:
+        return None
+    ext = name.rsplit('.', 1)[-1].lower()
+    return ext if MOVIE_EXT_RE.fullmatch(ext) else None
 
 REFRESH_MAX_AGE = float(os.environ.get('ARCHIVE_REFRESH_SECONDS', '20'))
 

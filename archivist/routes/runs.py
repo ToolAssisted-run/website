@@ -10,7 +10,7 @@ from flask import jsonify, request
 import movieparse
 import notes_upgrade as notefmt
 import providers
-from settings import now_iso, ACT_NOTES_MAX, ARCHIVE, BRANCH, ENCODE_ALT_MAX, ENCODE_DESC_MAX, ENCODE_TITLE_MAX, IMAGE_MAGIC, LEGACY_SITE_URL, NOTES_MAX, SHOT_MAX_EACH, SHOT_MAX_TOTAL, SITE_URL, THUMB_MAX, movie_refusal, slugify
+from settings import now_iso, ACT_NOTES_MAX, ARCHIVE, BRANCH, ENCODE_ALT_MAX, ENCODE_DESC_MAX, ENCODE_TITLE_MAX, IMAGE_MAGIC, LEGACY_SITE_URL, NOTES_MAX, SHOT_MAX_EACH, SHOT_MAX_TOTAL, SITE_URL, THUMB_MAX, movie_ext_of, movie_refusal, slugify
 from webutil import fail
 from identity import current_name, run_authors_now, session_user
 from gitstore import checkout_branch, commit_push, duplicate_of, find_run, load_game, lock, next_id, refresh_archive
@@ -33,7 +33,9 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
     def _submission_uploaded_movie(movie_upload, submission, wants_time, goal):
         """Read and describe an uploaded movie without rejecting unknown formats."""
         duration = None
-        ext = movie_upload.filename.rsplit('.', 1)[-1].lower()
+        ext = movie_ext_of(movie_upload.filename)
+        if not ext:
+            return None, fail('movie file needs a valid extension (letters, digits, hyphens or underscores)')
         movie_bytes = movie_upload.read()
         if not movie_bytes:
             return None, fail(MOVIE_EMPTY)
@@ -826,7 +828,9 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
         new_movie_upload = request.files.get('movie')
         if not new_movie_upload or not new_movie_upload.filename:
             return fail('attach the replacement movie file')
-        movie_ext = new_movie_upload.filename.rsplit('.', 1)[-1].lower()
+        movie_ext = movie_ext_of(new_movie_upload.filename)
+        if not movie_ext:
+            return fail('movie file needs a valid extension (letters, digits, hyphens or underscores)')
         movie_bytes = new_movie_upload.read()
         if not movie_bytes:
             return fail(MOVIE_EMPTY)
@@ -1757,13 +1761,15 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, MOVIE_EM
             old_value = (f"{old_movie['file']} (sha1 {old_movie.get('sha1', '?')[:12]})"
                          if old_movie else 'none: the run was video-only')
             if not dry_run:
-                if old_movie:
-                    (run_dir / old_movie['file']).unlink(missing_ok=True)
                 value, movie_error = attach_movie(run, run_dir, movie_upload)
                 if movie_error:
                     return movie_error
+                if old_movie and old_movie['file'] != run['movie']['file']:
+                    (run_dir / old_movie['file']).unlink(missing_ok=True)
             else:
-                ext = movie_upload.filename.rsplit('.', 1)[-1].lower()
+                ext = movie_ext_of(movie_upload.filename)
+                if not ext:
+                    return fail('movie file needs a valid extension (letters, digits, hyphens or underscores)')
                 movie_bytes = movie_upload.read()
                 if not movie_bytes:
                     return fail(MOVIE_EMPTY)

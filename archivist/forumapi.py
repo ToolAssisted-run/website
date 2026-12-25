@@ -5,6 +5,7 @@ the forum only displays)."""
 import base64
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
@@ -52,7 +53,7 @@ def avatar_for(user):
     url = None
     try:
         req = urllib.request.Request(
-            f'{DISCOURSE_URL}/u/{urllib.parse.quote(user)}.json',
+            f'{DISCOURSE_URL}/u/{urllib.parse.quote(user, safe="")}.json',
             headers={'User-Agent': 'toolAssisted.run archivist (avatar)'})
         with urllib.request.urlopen(req, timeout=8) as resp:
             tmpl = json.loads(resp.read())['user']['avatar_template']
@@ -246,7 +247,7 @@ def unlock_forum_username(claimant, tv_user):
                    if e and e.lower() != tv_user.lower()
                    and e.lower() != new_name.lower()]
         _put_reserved_usernames('|'.join(entries))
-        discourse_api(f'/u/{urllib.parse.quote(claimant)}/preferences/username.json',
+        discourse_api(f'/u/{urllib.parse.quote(claimant, safe="")}/preferences/username.json',
                       'PUT', {'new_username': new_name})
         # The rename frees the name the claimant used to hold, and
         # session_user() resolves that name through claimedBy to the one they
@@ -314,7 +315,7 @@ def forum_account_exists(username):
     as "no such account".
     """
     try:
-        discourse_api(f'/u/{urllib.parse.quote(username)}.json')
+        discourse_api(f'/u/{urllib.parse.quote(username, safe="")}.json')
         return True
     except urllib.error.HTTPError as e:
         return False if e.code == 404 else None
@@ -362,7 +363,7 @@ def sync_forum_admin(username, add):
     confirming by email, so a grant is a request that lands in the
     Founder's inbox; a revocation takes effect at once. Best effort."""
     try:
-        uid = discourse_api(f'/u/{urllib.parse.quote(username)}.json')['user']['id']
+        uid = discourse_api(f'/u/{urllib.parse.quote(username, safe="")}.json')['user']['id']
         if add:
             r = discourse_api(f'/admin/users/{uid}/grant_admin', 'PUT', {})
             return ('forum admin requested (confirmation email sent to the founder)'
@@ -428,10 +429,22 @@ def committee_size():
     """
     return len({u for (u, role, scope) in held_roles() if role == 'committee'})
 
+_NEGATION_RE = re.compile(
+    r"\b(?:no|not|never|against|oppose|opposed|reject|keep|don't|do\s+not|abstain)\b"
+)
+
+def _option_matches(html_text, words):
+    """True when a poll option affirmatively matches one of `words` (never negated or substring)."""
+    plain = html.unescape(re.sub(r'<[^>]+>', ' ', html_text or '')).lower()
+    plain = re.sub(r'\s+', ' ', plain).strip(" \t\r\n.,:;!?\"'()-")
+    if not plain or _NEGATION_RE.search(plain):
+        return False
+    return any(re.search(r'\b' + re.escape(w) + r'\b', plain) for w in words)
+
 def count_votes(poll, words):
-    """Votes for any option whose text carries one of these words."""
+    """Votes for any option whose text affirmatively matches one of these words."""
     return sum(o.get('votes', 0) for o in poll.get('options', [])
-               if any(w in (o.get('html') or '').lower() for w in words))
+               if _option_matches(o.get('html') or '', words))
 
 def votes_cast(poll):
     """Every vote in the poll, whichever way: a simple majority (2.1.1) is
@@ -445,8 +458,9 @@ def votes_cast(poll):
 def read_committee_poll(post_id):
     """The Committee decides in the forum, with Discourse's own poll. We only
     read it, and we refuse anything that is not a real committee decision:
-    restricted to the group, public so the votes can be checked, and closed so
-    the count is final.
+    authored by a Committee member or the Founder, regular single-choice poll,
+    restricted exclusively to the committee group, public so the votes can be
+    checked, and closed so the count is final.
 
     Returns (poll_dict, error_message).
     """
@@ -454,15 +468,24 @@ def read_committee_poll(post_id):
         post = discourse_api(f'/posts/{int(post_id)}.json')
     except Exception as e:                                     # noqa: BLE001
         return None, f'could not read that forum post ({e})'
+    author = (post.get('username') or '').strip()
+    if not author:
+        return None, 'could not verify who authored that forum post'
+    author_l = author.lower()
+    if not any(u == author_l and role in ('committee', 'founder')
+               for (u, role, _scope) in held_roles()):
+        return None, (f'{author} is not a sitting Committee member or the Founder; '
+                      f'a governance poll must be posted by one')
     polls = post.get('polls') or []
     if not polls:
         return None, 'that post carries no poll'
     poll = polls[0]
+    if poll.get('type') not in (None, 'regular'):
+        return None, 'a governance vote must be a single-choice regular poll'
     groups = [g.strip().lower() for g in (poll.get('groups') or '').split(',') if g.strip()]
-    if COMMITTEE_GROUP not in groups:
-        return None, (f'that poll is open to {groups or "everybody"}; an annulment is '
-                      f'decided by the {COMMITTEE_GROUP}, so the poll must be restricted '
-                      f'to it')
+    if set(groups) != {COMMITTEE_GROUP}:
+        return None, (f'that poll is open to {groups or "everybody"}; a governance vote '
+                      f'must be restricted exclusively to {COMMITTEE_GROUP}')
     if not poll.get('public'):
         return None, ('that poll is anonymous; a governance vote is public or it is '
                       'not checkable')
@@ -481,7 +504,7 @@ def member_email_masked(username):
     if not DISCOURSE_KEY:
         return ''
     try:
-        got = discourse_api(f'/u/{urllib.parse.quote(username)}/emails.json')
+        got = discourse_api(f'/u/{urllib.parse.quote(username, safe="")}/emails.json')
         return mask_email(got.get('email') or '')
     except Exception:                                          # noqa: BLE001
         return ''
@@ -555,11 +578,44 @@ def topics_for_imported(archive, run_ids):
                 made += 1
     return made
 
+_public_cats = {'at': 0.0, 'ids': None}
+_public_cats_lock = threading.Lock()
+PUBLIC_CATS_TTL = 600
+
+
+def public_category_ids():
+    """Public (non-read-restricted) category IDs fetched anonymously from Discourse.
+
+    Returns a set of integer category IDs, or None when /site.json could not be
+    read. Because the request carries no API key, Discourse only returns
+    categories visible to anonymous visitors.
+    """
+    now = time.monotonic()
+    with _public_cats_lock:
+        if _public_cats['ids'] is not None and now - _public_cats['at'] < PUBLIC_CATS_TTL:
+            return _public_cats['ids']
+    try:
+        data = _forum_get('/site.json')
+    except Exception:                                          # noqa: BLE001
+        with _public_cats_lock:
+            return _public_cats['ids']
+    cats = data.get('categories') if isinstance(data, dict) else None
+    if not isinstance(cats, list):
+        with _public_cats_lock:
+            return _public_cats['ids']
+    ids = {int(c['id']) for c in cats
+           if isinstance(c, dict) and isinstance(c.get('id'), int)
+           and not c.get('read_restricted')}
+    with _public_cats_lock:
+        _public_cats.update(at=now, ids=ids)
+    return ids
+
+
 def _forum_get(path):
-    """Read a forum API path without modifying it."""
+    """Read a public forum API path anonymously without admin credentials."""
     req = urllib.request.Request(
         f'{DISCOURSE_URL}{path}',
-        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'system',
-                 'Accept': 'application/json'})
+        headers={'Accept': 'application/json',
+                 'User-Agent': 'toolAssisted.run archivist'})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read())

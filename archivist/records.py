@@ -227,21 +227,17 @@ def covers_group(user, gr):
     """May this expert speak for this group?
 
     Holding the group's own scope, or a scope over every game in it. An empty
-    group reaches nobody, so only site scope covers one: otherwise the first
-    game added would decide, after the fact, who had authority all along.
+    group reaches nobody, so only site scope or an active expert who created it
+    covers one; a suspended or former expert loses authority immediately.
     """
-    # a member whose roles are out of force holds no scope here; what they
-    # made while it is still empty stays theirs, which is no role at all
-    scopes = (set() if roles_suspended(user) else
-              {e['scope'] for e in load_experts() if e['user'].lower() == user.lower()})
+    if roles_suspended(user):
+        return False
+    scopes = {e['scope'] for e in load_experts() if e['user'].lower() == user.lower()}
     if 'site' in scopes or ('group:' + gr['key']) in scopes:
         return True
     games = gr.get('games', [])
     if not games:
-        # An empty group reaches nobody, so nothing can be derived from it.
-        # Whoever made it keeps it, or emptying a group would lock its own
-        # author out of the thing they just made.
-        return (gr.get('createdBy') or '').lower() == user.lower()
+        return bool(scopes) and (gr.get('createdBy') or '').lower() == user.lower()
     return all(expert_covers(user, g) for g in games)
 
 def log_deletion(kind, key, title, by, reason, moved_to=None):
@@ -297,8 +293,41 @@ def next_report_id():
             ids.append(rep['id'])
     return max(ids) + 1
 
+SCOPE_GAME_RE = re.compile(r'[a-z0-9-]+/[a-z0-9-]+')
+SCOPE_SYS_RE = re.compile(r'[a-z0-9-]+')
+SCOPE_GROUP_RE = re.compile(r'group:[a-z0-9-]+')
+
+
+def valid_scope(scope):
+    """Strict syntax check for expert scopes, blocking traversal or absolute paths."""
+    if not isinstance(scope, str) or not scope:
+        return False
+    if scope == 'site':
+        return True
+    if scope.startswith('group:'):
+        return bool(SCOPE_GROUP_RE.fullmatch(scope))
+    if '/' in scope:
+        return bool(SCOPE_GAME_RE.fullmatch(scope))
+    return bool(SCOPE_SYS_RE.fullmatch(scope))
+
+
+def proof_used(post_id, proof=None):
+    """True if this forum poll post has already been recorded in roles.json."""
+    pid = str(post_id).strip()
+    suffix = f'/p/{pid}'
+    for ev in load_roles():
+        existing = (ev.get('proof') or '').strip().rstrip('/')
+        if not existing:
+            continue
+        if (proof and existing == proof.rstrip('/')) or existing.endswith(suffix):
+            return True
+    return False
+
+
 def scope_exists(scope):
     """A scope has to point at something real, or it grants authority over nothing."""
+    if not valid_scope(scope):
+        return False
     if scope == 'site':
         return True
     if scope.startswith('group:'):
@@ -319,6 +348,8 @@ def scope_covers(wider, narrower):
     nobody. Equal scopes do not qualify, or an expert could clone themselves
     indefinitely without anybody wider agreeing.
     """
+    if not valid_scope(wider) or not valid_scope(narrower):
+        return False
     if wider == narrower:
         return False
     if wider == 'site':

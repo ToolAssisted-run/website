@@ -140,15 +140,31 @@ def main():
         # ---------- scratch archive + bare remote ----------
         seed = td / 'seed'
         mkarchive.make_archive(seed, [
-            mkarchive.run_spec('M900401', frames=5000, authors=['Ada']),
-            mkarchive.run_spec('M900402', game='dos/hardgame', frames=6000, authors=['Bo']),
+            mkarchive.run_spec('M900401', frames=5000, authors=['Ada'],
+                               forum={'topicId': 401, 'url': 'https://forum.example/t/401'}),
+            mkarchive.run_spec('M900402', game='dos/hardgame', frames=6000, authors=['Bo'],
+                               forum={'topicId': 402, 'url': 'https://forum.example/t/402'}),
         ], experts=[{'user': 'SiteExpert', 'scope': 'site'},
                     {'user': 'NesExpert', 'scope': 'nes'},
                     {'user': 'GroupExpert', 'scope': 'group:fam'}],
             groups=[{'key': 'fam', 'title': 'Fam', 'games': ['nes/testgame']}])
+        # Seed a Founder and a sitting Committee member so governance security
+        # gates can be tested without copying live governance.
+        roles_doc = json.loads((seed / 'roles.json').read_text())
+        roles_doc['events'].extend([
+            {'user': 'FounderOne', 'role': 'founder', 'action': 'granted',
+             'by': 'FounderOne', 'date': '2026-08-01', 'reason': 'fixture founder'},
+            {'user': 'CommA', 'role': 'committee', 'action': 'granted',
+             'by': 'FounderOne', 'date': '2026-08-01', 'reason': 'fixture committee'},
+            {'user': 'CommB', 'role': 'committee', 'action': 'granted',
+             'by': 'FounderOne', 'date': '2026-08-01', 'reason': 'fixture committee'},
+            {'user': 'CommC', 'role': 'committee', 'action': 'granted',
+             'by': 'FounderOne', 'date': '2026-08-01', 'reason': 'fixture committee'},
+        ])
+        (seed / 'roles.json').write_text(json.dumps(roles_doc, indent=1) + '\n')
         shutil.copy2(REAL_ARCHIVE / 'validate.py', seed / 'validate.py')
         shutil.copytree(REAL_ARCHIVE / 'schema', seed / 'schema', dirs_exist_ok=True)
-        for u in ('Member', 'Rep', 'SiteExpert', 'NesExpert'):
+        for u in ('Member', 'Rep', 'SiteExpert', 'NesExpert', 'FounderOne', 'CommA', 'CommB', 'CommC'):
             (seed / 'authors' / f'{u.lower()}.json').write_text(
                 json.dumps({'username': u, 'claimed': True}, indent=1))
         for cmd in (['git', 'init', '-q', '-b', 'main'],
@@ -174,7 +190,111 @@ def main():
         hport = free_port()
         global FORUM_ORIGIN
         FORUM_ORIGIN = f'http://127.0.0.1:{hport}'
+        FORUM_TOPIC_HEADERS = []
+        FORUM_PATHS_SEEN = []
+        DISCORD_SEEN = []
+
         class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def _send_json(self, obj, code=200):
+                raw = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):                   # noqa: N802
+                FORUM_PATHS_SEEN.append(self.path)
+                if self.path == '/site.json':
+                    return self._send_json({'categories': [
+                        {'id': 5, 'read_restricted': False},
+                        {'id': 99, 'read_restricted': True},
+                    ]})
+                if self.path == '/t/401.json':
+                    FORUM_TOPIC_HEADERS.append(dict(self.headers))
+                    return self._send_json({
+                        'id': 401, 'title': 'Run M900401', 'archetype': 'regular',
+                        'post_stream': {'posts': [
+                            {'id': 10, 'post_number': 1, 'post_type': 1, 'username': 'Ada',
+                             'avatar_template': '/user_avatar/ada/{size}/1.png',
+                             'cooked': '<p id="actzone" onclick="alert(1)">Hi '
+                                       '<a href="/u/ada">Ada</a>'
+                                       '<a href="javascript:alert(1)">bad</a>'
+                                       '<script>evil()</script>'
+                                       '<iframe src="https://evil.example"></iframe></p>',
+                             'created_at': '2026-08-01T00:00:00Z'},
+                            {'id': 11, 'post_number': 2, 'post_type': 4, 'username': 'CommA',
+                             'cooked': '<p>SECRET WHISPER</p>',
+                             'created_at': '2026-08-01T00:01:00Z'},
+                            {'id': 12, 'post_number': 3, 'post_type': 1, 'hidden': True,
+                             'username': 'Member', 'cooked': '<p>HIDDEN POST</p>',
+                             'created_at': '2026-08-01T00:02:00Z'},
+                        ]},
+                    })
+                if self.path == '/t/402.json':
+                    FORUM_TOPIC_HEADERS.append(dict(self.headers))
+                    return self._send_json({
+                        'id': 402, 'title': 'Private PM', 'archetype': 'private_message',
+                        'post_stream': {'posts': [
+                            {'id': 20, 'post_number': 1, 'post_type': 1, 'username': 'FounderOne',
+                             'cooked': '<p>TOP SECRET PM</p>', 'created_at': '2026-08-01T00:00:00Z'},
+                        ]},
+                    })
+                if self.path == '/posts/801.json':
+                    # Valid closed Committee poll authored by CommA
+                    return self._send_json({'id': 801, 'username': 'CommA', 'polls': [{
+                        'status': 'closed', 'public': True, 'type': 'regular',
+                        'groups': 'committee', 'voters': 3,
+                        'options': [{'html': 'Grant', 'votes': 3}, {'html': 'No', 'votes': 0}],
+                    }]})
+                if self.path == '/posts/802.json':
+                    # Poll-group bypass attempt: committee + trust_level_0
+                    return self._send_json({'id': 802, 'username': 'CommA', 'polls': [{
+                        'status': 'closed', 'public': True, 'type': 'regular',
+                        'groups': 'committee,trust_level_0', 'voters': 3,
+                        'options': [{'html': 'Grant', 'votes': 3}],
+                    }]})
+                if self.path == '/posts/803.json':
+                    # Multi-choice poll
+                    return self._send_json({'id': 803, 'username': 'CommA', 'polls': [{
+                        'status': 'closed', 'public': True, 'type': 'multiple',
+                        'groups': 'committee', 'voters': 3,
+                        'options': [{'html': 'Grant', 'votes': 3}],
+                    }]})
+                if self.path == '/posts/804.json':
+                    # Poll authored by non-Committee Member
+                    return self._send_json({'id': 804, 'username': 'Member', 'polls': [{
+                        'status': 'closed', 'public': True, 'type': 'regular',
+                        'groups': 'committee', 'voters': 3,
+                        'options': [{'html': 'Grant', 'votes': 3}],
+                    }]})
+                if self.path == '/posts/805.json':
+                    # Negated / substring trap options ("Before", "Do not revoke")
+                    return self._send_json({'id': 805, 'username': 'CommA', 'polls': [{
+                        'status': 'closed', 'public': True, 'type': 'regular',
+                        'groups': 'committee', 'voters': 3,
+                        'options': [{'html': 'Do not revoke', 'votes': 3},
+                                    {'html': 'Before', 'votes': 0}],
+                    }]})
+                if self.path == '/admin/site_settings.json':
+                    return self._send_json({'site_settings': [
+                        {'setting': 'reserved_usernames', 'value': 'HeldUser'}]})
+                if self.path.startswith('/u/') and self.path.endswith('.json'):
+                    return self._send_json({'user': {'id': 77, 'username': self.path[3:-5]}})
+                if self.path == '/groups.json':
+                    return self._send_json({'groups': []})
+                return super().do_GET()
+
+            def do_POST(self):                  # noqa: N802
+                n = int(self.headers.get('Content-Length') or 0)
+                body = self.rfile.read(n).decode(errors='replace')
+                if self.path == '/discord-hook':
+                    DISCORD_SEEN.append(body)
+                    return self._send_json({'ok': True})
+                if self.path == '/posts.json':
+                    return self._send_json({'topic_id': 401, 'post_number': 2, 'id': 99})
+                return self._send_json({})
+
             def log_message(self, *a):          # keep CI output readable
                 pass
 
@@ -187,7 +307,9 @@ def main():
         port = free_port()
         env = dict(os.environ)
         env.update(dict(SUBMIT_KEY=KEY, ARCHIVE_DIR=str(work), ARCHIVIST_BRANCH='main',
-                        GIT_SSH_COMMAND='ssh', PORT=str(port), DISCOURSE_KEY='',
+                        GIT_SSH_COMMAND='ssh', PORT=str(port), DISCOURSE_KEY='seckey',
+                        DISCOURSE_HOOK_SECRET='sechook',
+                        DISCORD_WEBHOOK_URL=f'{FORUM_ORIGIN}/discord-hook',
                         # sessions here are minted by hand and no forum stands behind
                         # them, so the second-factor rule has nobody to ask
                         ROLE_2FA_FROM='never',
@@ -548,6 +670,154 @@ def main():
                               files={'movie': ('m.bk2', bomb.getvalue())})
             ck('a movie that unpacks past 50 MB is refused, saying so',
                code == 400 and 'unpacks to more than 50 MB' in str(r), f'{code} {str(r)[:160]}')
+
+            # ---------------- C1: /api/discussion IDOR, whispers, HTML sanitization ----------------
+            code, r, _ = call(U + '/api/discussion?topic=999999', method='GET')
+            ck('discussion refuses unarchived topic ids with 404', code == 404, f'{code} {r}')
+            code, r, _ = call(U + '/api/discussion?topic=402', method='GET')
+            ck('discussion refuses non-regular archetype (PM)', code == 404, f'{code} {r}')
+            code, r, _ = call(U + '/api/discussion?topic=401', method='GET')
+            ck('discussion fetches archived public topic anonymously without Api-Key',
+               code == 200 and FORUM_TOPIC_HEADERS
+               and all('Api-Key' not in h and 'Api-Username' not in h for h in FORUM_TOPIC_HEADERS),
+               f'{code} {FORUM_TOPIC_HEADERS}')
+            posts_401 = r.get('posts') or []
+            html_401 = posts_401[0]['html'] if posts_401 else ''
+            ck('discussion filters out whispers and hidden posts',
+               len(posts_401) == 1 and 'SECRET WHISPER' not in str(posts_401)
+               and 'HIDDEN POST' not in str(posts_401), str(posts_401))
+            ck('discussion sanitizes cooked HTML (strips script, iframe, id, onclick, javascript:)',
+               '<script' not in html_401 and '<iframe' not in html_401
+               and 'id=' not in html_401 and 'onclick' not in html_401
+               and 'javascript:' not in html_401
+               and f'{FORUM_ORIGIN}/u/ada' in html_401, html_401)
+
+            # ---------------- C2: governance poll security ----------------
+            code, r, _ = call(U + '/api/role/decide',
+                              {'target': 'Member', 'role': 'committee', 'action': 'granted',
+                               'post': '801'}, cookie=cookie)
+            ck('ordinary member cannot invoke /api/role/decide', code == 403, f'{code} {r}')
+            code, r, _ = call(U + '/api/expert/annul',
+                              {'target': 'NesExpert', 'scope': 'nes', 'post': '801'},
+                              cookie=cookie)
+            ck('ordinary member cannot invoke /api/expert/annul', code == 403, f'{code} {r}')
+            comm_cookie = session_cookie('CommA')
+            code, r, _ = call(U + '/api/role/decide',
+                              {'target': 'Member', 'role': 'moderator', 'action': 'granted',
+                               'post': '802'}, cookie=comm_cookie)
+            ck('poll open to extra groups (committee,trust_level_0) is refused',
+               code == 409 and 'exclusively' in str(r), f'{code} {r}')
+            code, r, _ = call(U + '/api/role/decide',
+                              {'target': 'Member', 'role': 'moderator', 'action': 'granted',
+                               'post': '803'}, cookie=comm_cookie)
+            ck('multi-choice poll is refused for governance decisions',
+               code == 409 and 'single-choice' in str(r), f'{code} {r}')
+            code, r, _ = call(U + '/api/role/decide',
+                              {'target': 'Member', 'role': 'moderator', 'action': 'granted',
+                               'post': '804'}, cookie=comm_cookie)
+            ck('poll authored by non-Committee member is refused',
+               code == 409 and 'not a sitting Committee' in str(r), f'{code} {r}')
+            code, r, _ = call(U + '/api/expert/annul',
+                              {'target': 'NesExpert', 'scope': 'nes', 'post': '805'},
+                              cookie=comm_cookie)
+            ck('negated poll option ("Do not revoke") is not counted as annul',
+               code == 409 and '0 of the 3 votes cast' in str(r), f'{code} {r}')
+            code, r, _ = call(U + '/api/role/decide',
+                              {'target': 'Member', 'role': 'moderator', 'action': 'granted',
+                               'post': '801'}, cookie=comm_cookie)
+            ck('Committee member records valid closed poll 801', code == 200, f'{code} {r}')
+            code, r, _ = call(U + '/api/role/decide',
+                              {'target': 'Rep', 'role': 'moderator', 'action': 'granted',
+                               'post': '801'}, cookie=comm_cookie)
+            ck('replaying already-recorded poll 801 against another target is refused',
+               code == 409 and 'already been recorded' in str(r), f'{code} {r}')
+
+            # ---------------- H5: /api/name/status traversal ----------------
+            paths_before = len(FORUM_PATHS_SEEN)
+            code, r, _ = call(U + '/api/name/status?name=../admin/users/list/active', method='GET')
+            ck('name/status refuses path traversal without contacting Discourse',
+               code == 400 and len(FORUM_PATHS_SEEN) == paths_before,
+               f'{code} {r} {FORUM_PATHS_SEEN[paths_before:]}')
+
+            # ---------------- H6: /api/member/delete slug collision ----------------
+            code, r, _ = call(U + '/api/member/delete',
+                              {'target': 'FounderOne.', 'reason': 'collision bypass test'},
+                              cookie=comm_cookie)
+            ck('member/delete refuses punctuated slug collision against Founder',
+               code == 404, f'{code} {r}')
+            code, r, _ = call(U + '/api/member/delete',
+                              {'target': 'CommA.', 'reason': 'self-delete collision test'},
+                              cookie=comm_cookie)
+            ck('member/delete refuses punctuated self-delete collision',
+               code == 404, f'{code} {r}')
+
+            # ---------------- H7: Discourse webhook whispers, private categories & dedup ----------------
+            def send_hook(post_obj, event='post_created', event_id=''):
+                raw = json.dumps({'post': post_obj}).encode()
+                sig = 'sha256=' + hmac.new(b'sechook', raw, hashlib.sha256).hexdigest()
+                hdrs = {'Content-Type': 'application/json',
+                        'X-Discourse-Event': event,
+                        'X-Discourse-Event-Signature': sig}
+                if event_id:
+                    hdrs['X-Discourse-Event-Id'] = event_id
+                req = urllib.request.Request(U + '/api/hooks/discourse', data=raw,
+                                             method='POST', headers=hdrs)
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return resp.status, json.loads(resp.read())
+
+            disc_before = len(DISCORD_SEEN)
+            c, r = send_hook({'id': 501, 'username': 'CommA', 'topic_archetype': 'regular',
+                              'post_type': 4, 'category_id': 5, 'topic_title': 'Whisper',
+                              'topic_id': 401, 'post_number': 2, 'cooked': '<p>mod note</p>'})
+            ck('discourse hook ignores moderator whispers (post_type=4)',
+               c == 200 and r.get('ignored') and len(DISCORD_SEEN) == disc_before, str(r))
+            c, r = send_hook({'id': 502, 'username': 'CommA', 'topic_archetype': 'regular',
+                              'post_type': 1, 'category_id': 99, 'topic_title': 'Committee Private',
+                              'topic_id': 888, 'post_number': 1, 'cooked': '<p>private cat</p>'})
+            ck('discourse hook refuses private category posts',
+               c == 200 and r.get('ignored') == 'not a public category'
+               and len(DISCORD_SEEN) == disc_before, str(r))
+            c, r = send_hook({'id': 503, 'username': 'Member', 'topic_archetype': 'regular',
+                              'post_type': 1, 'category_id': 5, 'topic_title': 'Public Post',
+                              'topic_id': 777, 'post_number': 1, 'cooked': '<p>hello world</p>'},
+                             event_id='evt-503')
+            time.sleep(0.3)
+            after_first = len(DISCORD_SEEN)
+            c2, r2 = send_hook({'id': 503, 'username': 'Member', 'topic_archetype': 'regular',
+                                'post_type': 1, 'category_id': 5, 'topic_title': 'Public Post',
+                                'topic_id': 777, 'post_number': 1, 'cooked': '<p>hello world</p>'},
+                               event_id='evt-503')
+            time.sleep(0.2)
+            ck('discourse hook relays public category once and deduplicates retries',
+               c == 200 and after_first == disc_before + 1
+               and r2.get('ignored') == 'duplicate delivery'
+               and len(DISCORD_SEEN) == after_first, f'{r} / {r2}')
+
+            # ---------------- H8: scope traversal & M6: movie ext + zip symlinks ----------------
+            code, r, _ = call(U + '/api/expert/appoint',
+                              {'key': KEY, 'expert': 'NesExpert', 'user': 'Member',
+                               'scope': 'nes/../dos/hardgame',
+                               'reason': 'scope traversal probe', 'dry_run': '1'})
+            ck('expert/appoint refuses path-traversal scope', code == 400, f'{code} {r}')
+            code, r, _ = call(U + '/api/group/edit',
+                              {'key': KEY, 'expert': 'SiteExpert', 'key': KEY,
+                               'group': 'fam', 'add': 'nes/../dos/hardgame',
+                               'reason': 'group traversal probe', 'dry_run': '1'})
+            ck('group/edit refuses path-traversal game key', code == 400, f'{code} {r}')
+            code, r, _ = call(U + '/api/submit', dict(sub, game='nes/testgame', goal='fastest'),
+                              files={'movie': ('bad:ext.a:b', bk2())})
+            ck('submit refuses invalid movie extension characters', code == 400, f'{code} {r}')
+            sym_zip = io.BytesIO()
+            with zipfile.ZipFile(sym_zip, 'w') as zf:
+                zi = zipfile.ZipInfo('link.lua')
+                zi.create_system = 3
+                zi.external_attr = (0o120777 << 16)
+                zf.writestr(zi, '/etc/passwd')
+            code, r, _ = call(U + '/api/submit', dict(sub, game='nes/testgame', goal='fastest'),
+                              files={'movie': ('m.bk2', bk2()),
+                                     'attachments': ('sym.zip', sym_zip.getvalue())})
+            ck('zip attachment containing a Unix symlink is refused',
+               code == 400 and 'not a regular file' in str(r), f'{code} {r}')
 
             # ---------------- the archive is still sane ----------------
             # writes go out to origin in the background: the check reads origin

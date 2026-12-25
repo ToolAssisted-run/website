@@ -16,14 +16,18 @@ both.
 Network access is funnelled through fetch_bytes/fetch_text so tests can point
 every lookup at a local mock (PROVIDER_MOCK_BASE) instead of the real internet.
 """
+import ipaddress
 import json
 import os
 import re
+import socket
 import urllib.parse
 import urllib.request
 
 UA = 'toolAssisted.run archivist (encode thumbnail)'
 TIMEOUT = 15
+FETCH_TEXT_MAX_BYTES = 4 * 1024 * 1024
+MAX_REDIRECTS = 5
 
 # Tests set this to a local server; every outbound provider request is then
 # rewritten to MOCK_BASE + the original URL, percent-encoded.
@@ -107,8 +111,14 @@ def names():
 
 
 def host_of(url):
-    """Extract the normalized hostname from a video URL."""
-    host = urllib.parse.urlparse(url).netloc.lower().split(':')[0]
+    """Extract the normalized hostname from a video URL, rejecting userinfo."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return ''
+    if parsed.username is not None or parsed.password is not None:
+        return ''
+    host = (parsed.hostname or '').lower()
     return host[4:] if host.startswith('www.') else host
 
 
@@ -141,26 +151,80 @@ def embed_url(kind, vid):
     return p['embed'].format(id=vid) if p else None
 
 
-def _fetch(url, timeout=TIMEOUT):
-    """Fetch provider bytes with the configured user agent."""
+def _is_public_ip(addr):
+    """True only for globally routable public IP addresses (never loopback/private/link-local)."""
+    ip = ipaddress.ip_address(addr)
+    if getattr(ip, 'ipv4_mapped', None) is not None:
+        ip = ip.ipv4_mapped
+    return (ip.is_global and not ip.is_private and not ip.is_loopback
+            and not ip.is_link_local and not ip.is_multicast
+            and not ip.is_reserved and not ip.is_unspecified)
+
+
+def _check_outbound_url(url):
+    """Validate an outbound fetch URL against SSRF (scheme, userinfo, public DNS)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError('outbound URL may not carry userinfo')
     if MOCK_BASE:
-        url = MOCK_BASE + urllib.parse.quote(url, safe='')
-    req = urllib.request.Request(url, headers={'User-Agent': UA})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+        if parsed.scheme not in ('http', 'https'):
+            raise ValueError('outbound URL must be http(s)')
+        return
+    # Allow explicit local test override for YouTube thumbnails only.
+    if YT_THUMB_BASE != 'https://img.youtube.com/vi/' and url.startswith(YT_THUMB_BASE):
+        if parsed.scheme not in ('http', 'https'):
+            raise ValueError('outbound URL must be http(s)')
+        return
+    if parsed.scheme != 'https' or not parsed.hostname:
+        raise ValueError('outbound URL must use https with a host')
+    infos = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    if not infos:
+        raise ValueError('outbound host did not resolve')
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        if not _is_public_ip(sockaddr[0]):
+            raise ValueError(f'refusing non-public outbound address for {parsed.hostname}')
 
 
-def fetch_bytes(url, timeout=TIMEOUT):
-    """Fetch provider bytes, returning None on network failure."""
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect target against SSRF and cap redirect hops."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        hops = getattr(req, '_tar_redirects', 0) + 1
+        if hops > MAX_REDIRECTS:
+            raise ValueError('too many redirects')
+        _check_outbound_url(newurl)
+        nxt = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if nxt is not None:
+            nxt._tar_redirects = hops
+        return nxt
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _fetch(url, timeout=TIMEOUT, max_bytes=FETCH_TEXT_MAX_BYTES):
+    """Fetch provider bytes with SSRF guards and a strict response byte cap."""
+    _check_outbound_url(url)
+    target = MOCK_BASE + urllib.parse.quote(url, safe='') if MOCK_BASE else url
+    req = urllib.request.Request(target, headers={'User-Agent': UA})
+    with _OPENER.open(req, timeout=timeout) as resp:
+        raw = resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f'provider response exceeded {max_bytes} bytes')
+    return raw
+
+
+def fetch_bytes(url, timeout=TIMEOUT, max_bytes=FETCH_TEXT_MAX_BYTES):
+    """Fetch provider bytes, returning None on network or safety failure."""
     try:
-        return _fetch(url, timeout)
+        return _fetch(url, timeout=timeout, max_bytes=max_bytes)
     except Exception:                                      # noqa: BLE001
         return None
 
 
-def fetch_text(url, timeout=TIMEOUT):
+def fetch_text(url, timeout=TIMEOUT, max_bytes=FETCH_TEXT_MAX_BYTES):
     """Decode provider response bytes as UTF-8 text."""
-    data = fetch_bytes(url, timeout)
+    data = fetch_bytes(url, timeout=timeout, max_bytes=max_bytes)
     return data.decode('utf-8', 'replace') if data else None
 
 
@@ -323,7 +387,7 @@ def thumbnail(kind, vid, max_bytes=256 * 1024):
             if found:
                 candidates.append(found)
     for url in candidates:
-        data = fetch_bytes(url)
+        data = fetch_bytes(url, max_bytes=max_bytes)
         if not data or len(data) > max_bytes:
             continue
         for magic, ext in IMAGE_MAGIC:

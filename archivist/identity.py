@@ -142,7 +142,7 @@ def second_factor_lookup(username, external_id):
     if str(external_id).isdigit():
         paths.append(f'/admin/users/{external_id}.json')
     if username:
-        paths.append(f'/u/{urllib.parse.quote(username)}.json')
+        paths.append(f'/u/{urllib.parse.quote(username, safe="")}.json')
     for path in paths:
         try:
             req = urllib.request.Request(

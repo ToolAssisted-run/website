@@ -1210,6 +1210,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
 
     def _group_game_check(expert, game_key, group):
         """Require an existing game, authority over it and no duplicate membership."""
+        if not re.fullmatch(r'[a-z0-9-]+/[a-z0-9-]+', game_key or ''):
+            return fail(f'invalid game key: {game_key!r}', 400)
         if not (ARCHIVE / 'games' / game_key / 'game.json').is_file():
             return fail(f'no such game: {game_key!r}', 404)
         if not expert_covers(expert, game_key):

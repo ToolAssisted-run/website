@@ -10,7 +10,7 @@ from webutil import fail
 from identity import roles_suspended
 from gitstore import checkout_branch, commit_push, find_run, lock, refresh_archive
 from notify import member_md, notify_discord
-from records import already_covers, append_role_event, case_derived_status, ensure_member, expert_covers, held_roles, is_committee, is_founder, is_site_expert, load_claims, load_experts, log_deletion, may_decide_claims, next_report_id, save_claims, scope_covers, scope_exists, sync_status
+from records import already_covers, append_role_event, case_derived_status, ensure_member, expert_covers, held_roles, is_committee, is_founder, is_site_expert, load_claims, load_experts, log_deletion, may_decide_claims, next_report_id, proof_used, save_claims, scope_covers, scope_exists, sync_status, valid_scope
 from forumapi import close_announce_topic, committee_size, count_votes, votes_cast, forum_account_exists, member_email_masked, publish_group, publish_roles, read_committee_poll, send_pm, sync_expert_group, topics_for_imported, unlock_forum_username
 
 
@@ -103,6 +103,14 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         author_file = ARCHIVE / 'authors' / f'{selfimport.slugify(target)}.json'
         if not author_file.exists():
             return fail(f'no member record for {target}', 404)
+        try:
+            author_rec = json.loads(author_file.read_text())
+        except (OSError, ValueError):
+            return fail(f'unreadable member record for {target}', 500)
+        canonical_target = (author_rec.get('username') or '').strip()
+        if not canonical_target or canonical_target.lower() != target.lower():
+            return fail(f'no member record for {target}', 404)
+        target = canonical_target
         if target.lower() == actor.lower():
             return fail('deleting yourself is not a decision to make alone; ask '
                         'another Committee member')
@@ -508,7 +516,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         reason = (appointment_form.get('reason') or '').strip()
         if not re.fullmatch(r'[A-Za-z0-9. _-]{2,40}', user):
             return fail('user must be the forum account being appointed')
-        if not scope_exists(scope):
+        if not valid_scope(scope) or not scope_exists(scope):
             return fail(f'no such scope: {scope!r} names no game, system or group here')
         if len(reason) < 8:
             return fail('say why, publicly: an appointment is authority over other '
@@ -694,13 +702,15 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail('reason must be under 400 characters')
         return None
 
-    def _locked_role_decide(action, caller, cast, dry_run, label, proof, reason, role, size, target, votes):
+    def _locked_role_decide(action, caller, cast, dry_run, label, post_id, proof, reason, role, size, target, votes):
         """Process the role decide request under the archive write lock."""
         if not dry_run:
             checkout_branch()
         seat_error = _role_seat_gate(target, role, action)
         if seat_error:
             return seat_error
+        if proof_used(post_id, proof):
+            return fail('that Committee poll has already been recorded in roles.json', 409)
         reason_suffix = f' {reason}' if reason else ''
         entry = {'user': target, 'role': role, 'action': action, 'by': 'committee',
                  'date': time.strftime('%Y-%m-%d', time.gmtime()), 'at': now_iso(), 'proof': proof,
@@ -721,15 +731,20 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
     def role_decide():
         """Record a finished, checkable Committee poll as an archive role event.
 
-        Any member may record it; forum group membership does not decide roles.
+        Who: a sitting Steering Committee member or the Founder (with 2FA active);
+            forum group membership does not decide roles.
         Reads target, role, action, post (proof), reason, dry_run.
         Answers {ok, user, role, action, votes, committee, proof, forum};
-        returns 409 when the poll falls short.
+        returns 409 when the poll falls short or was already recorded.
         """
         decision_form = request.form
         caller, error = request_identity(decision_form, 'user')
         if error:
             return error
+        refresh_archive()
+        if not (is_committee(caller) or is_founder(caller)):
+            return fail('only a sitting Steering Committee member or the Founder may '
+                        'record a Committee poll decision', 403)
         target = (decision_form.get('target') or '').strip()
         role = (decision_form.get('role') or '').strip()
         action = (decision_form.get('action') or '').strip()
@@ -754,7 +769,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
 
         refresh_archive()
         with lock:
-            locked_result = _locked_role_decide(action, caller, cast, dry_run, label, proof, reason, role, size, target, votes)
+            locked_result = _locked_role_decide(action, caller, cast, dry_run, label, post_id, proof, reason, role, size, target, votes)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
@@ -763,7 +778,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
                         'votes': votes, 'cast': cast, 'committee': size, 'proof': proof, 'forum': forum_note})
 
 
-    def _locked_expert_annul(caller, cast, dry_run, for_annul, proof, scope, size, target):
+    def _locked_expert_annul(caller, cast, dry_run, for_annul, post_id, proof, scope, size, target):
         """Process the expert annul request under the archive write lock."""
         if not dry_run:
             checkout_branch()
@@ -773,6 +788,8 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         dropped = len(matching_scopes)
         if not dropped:
             return fail(f'{target} holds no such scope', 404)
+        if proof_used(post_id, proof):
+            return fail('that Committee poll has already been recorded in roles.json', 409)
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'would_drop': dropped,
                             'votes': for_annul, 'cast': cast, 'committee': size, 'proof': proof})
@@ -796,7 +813,8 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         behind it, and then edits the roster. Everything a member needs to check the
         call themselves is in the post it names.
 
-        Who: any member applies it; the Committee poll named by `post` decides
+        Who: a sitting Steering Committee member or the Founder (with 2FA active);
+            the Committee poll named by `post` decides
         Reads: form fields target, scope (optional: every scope), post, dry_run
         Answers: {ok, target, dropped, votes, committee, proof, forum}
         """
@@ -804,11 +822,17 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         caller, error = request_identity(annulment_form, 'user')
         if error:
             return error
+        refresh_archive()
+        if not (is_committee(caller) or is_founder(caller)):
+            return fail('only a sitting Steering Committee member or the Founder may '
+                        'apply an expert annulment poll', 403)
         target = (annulment_form.get('target') or '').strip()
         scope = (annulment_form.get('scope') or '').strip()
         post_id = (annulment_form.get('post') or '').strip()
         if not target:
             return fail('target must be the expert whose appointment is annulled')
+        if scope and not valid_scope(scope):
+            return fail(f'invalid scope: {scope!r}')
         if not post_id.isdigit():
             return fail('post must be the id of the forum post carrying the Committee poll')
         poll, poll_error = read_committee_poll(post_id)
@@ -828,7 +852,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         proof = f'{DISCOURSE_URL}/p/{post_id}'
         refresh_archive()
         with lock:
-            locked_result = _locked_expert_annul(caller, cast, dry_run, for_annul, proof, scope, size, target)
+            locked_result = _locked_expert_annul(caller, cast, dry_run, for_annul, post_id, proof, scope, size, target)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result

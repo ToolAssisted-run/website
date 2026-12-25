@@ -15,6 +15,7 @@ drive are their own modules (see each one's docstring):
 Every route answers JSON; the site (a static build) is the only frontend,
 and it talks to this service through these endpoints alone.
 """
+from collections import deque
 import base64
 import datetime
 import errno
@@ -77,6 +78,7 @@ from settings import (
     SESSION_TTL,
     SHOT_MAX_EACH,
     USERNAME_RE,
+    movie_ext_of,
     movie_refusal,
     SHOT_MAX_TOTAL,
     SITE_ORIGIN,
@@ -167,6 +169,7 @@ from forumapi import (
     forum_account_exists,
     member_email_masked,
     move_game_tags,
+    public_category_ids,
     publish_group,
     publish_roles,
     reserved_usernames,
@@ -671,6 +674,8 @@ def read_attachments(existing=None, run_dir=None):
             return None, fail(f'the attachment name {name[:40]}\u2026 is {len(name)} characters '
                               f'long and a name may be {ATTACH_NAME_MAX} at most; give the file '
                               f'a shorter name and attach it again')
+        if len(attachments) + len(existing) >= ATTACH_MAX_COUNT:
+            return None, fail('too many attachments (max 8)')
         suffix = pathlib.Path(name).suffix.lower()
         data = upload.read()
         kind, error, text_weight, save_weight = _attachment_content(
@@ -679,17 +684,15 @@ def read_attachments(existing=None, run_dir=None):
             return None, error
         if kind == 'movie':
             movie_atts += 1
+            if movie_atts > 4:
+                return None, fail('too many movie attachments (max 4)')
         total += text_weight
+        if total > ATTACH_MAX_TOTAL:
+            return None, fail('text attachments exceed 512 KB total')
         saves += save_weight
+        if saves > SAVE_MAX_TOTAL:
+            return None, fail(f'save files exceed {SAVE_MAX_TOTAL >> 20} MiB in total for one run')
         attachments.append((name, data))
-    if len(attachments) + len(existing) > ATTACH_MAX_COUNT:
-        return None, fail('too many attachments (max 8)')
-    if movie_atts > 4:
-        return None, fail('too many movie attachments (max 4)')
-    if total > ATTACH_MAX_TOTAL:
-        return None, fail('text attachments exceed 512 KB total')
-    if saves > SAVE_MAX_TOTAL:
-        return None, fail(f'save files exceed {SAVE_MAX_TOTAL >> 20} MiB in total for one run')
     return attachments, None
 
 
@@ -1163,7 +1166,9 @@ def attach_movie(run, run_dir, upload):
 
     Returns (description, error): the error is a Flask response.
     """
-    ext = upload.filename.rsplit('.', 1)[-1].lower()
+    ext = movie_ext_of(upload.filename)
+    if not ext:
+        return None, fail('movie file needs a valid extension (letters, digits, hyphens or underscores)')
     movie_bytes = upload.read()
     if not movie_bytes:
         return None, fail(MOVIE_EMPTY)
@@ -1447,19 +1452,39 @@ def record_comment(post, event):
     return None
 
 
+_hook_seen = deque(maxlen=2000)
+_hook_seen_set = set()
+_hook_seen_lock = threading.Lock()
+
+
+def _hook_already_seen(key):
+    """Deduplicate Discourse webhook retries in bounded memory."""
+    if not key:
+        return False
+    with _hook_seen_lock:
+        if key in _hook_seen_set:
+            return True
+        if len(_hook_seen) == _hook_seen.maxlen:
+            _hook_seen_set.discard(_hook_seen[0])
+        _hook_seen.append(key)
+        _hook_seen_set.add(key)
+        return False
+
+
 @app.post('/api/hooks/discourse')
 def discourse_hook():
     """Discourse tells us a post happened; we record who spoke on a run,
     and relay the post to Discord.
 
     Signature first: the body is only trusted if Discourse's HMAC matches our
-    shared secret. Private messages are never relayed or recorded, whatever
-    they are, and neither are the archivist bot's own posts, which announce
-    things the other notifications already said. A post in a run's topic by
-    a member who is not one of its authors becomes the run's `comments[]`
-    pointer (their first one there); the forum deleting that post takes it
-    back. Recording comes first and is idempotent, so a delivery the forum
-    retries never reaches Discord twice.
+    shared secret. Private messages, private categories, whispers and hidden
+    posts are never relayed or recorded, whatever they are, and neither are
+    the archivist bot's own posts, which announce things the other
+    notifications already said. A post in a run's topic by a member who is
+    not one of its authors becomes the run's `comments[]` pointer (their first
+    one there); the forum deleting that post takes it back. Recording comes
+    first and deliveries are deduplicated, so a retry never reaches Discord
+    twice.
 
     Who: Discourse, proven by the HMAC in X-Discourse-Event-Signature
     Reads: the raw JSON body (post) and the X-Discourse-Event header
@@ -1483,6 +1508,9 @@ def discourse_hook():
     if post.get('topic_archetype') != 'regular':
         # a private message is private; it does not go to Discord, ever
         return jsonify({'ok': True, 'ignored': 'not a public topic'})
+    if post.get('post_type') not in (None, 1) or post.get('hidden'):
+        # whispers (post_type 4), moderator/small actions and hidden posts stay private
+        return jsonify({'ok': True, 'ignored': 'not a regular public post'})
     poster = post.get('username') or 'somebody'
     if poster == BOT_USER:
         return jsonify({'ok': True, 'ignored': 'our own bot'})
@@ -1490,6 +1518,22 @@ def discourse_hook():
     comment = why_not or ('removed' if event == 'post_destroyed' else 'recorded')
     if event != 'post_created':
         return jsonify({'ok': True, 'comment': comment})
+    # Verify category visibility before relaying to public Discord: staff and
+    # Committee categories have topic_archetype='regular' too.
+    cat_id = post.get('category_id')
+    if cat_id is not None:
+        public_cats = public_category_ids()
+        try:
+            cat_int = int(cat_id)
+        except (TypeError, ValueError):
+            return jsonify({'ok': True, 'ignored': 'not a public category', 'comment': comment})
+        if public_cats is None or cat_int not in public_cats:
+            return jsonify({'ok': True, 'ignored': 'not a public category', 'comment': comment})
+    event_id = (request.headers.get('X-Discourse-Event-Id') or '').strip()
+    dedup_key = (f'ev:{event_id}' if event_id
+                 else (f'post:{post["id"]}' if post.get('id') is not None else ''))
+    if _hook_already_seen(dedup_key):
+        return jsonify({'ok': True, 'ignored': 'duplicate delivery', 'comment': comment})
     title = post.get('topic_title') or 'a topic'
     excerpt = re.sub(r'<[^>]+>', '', post.get('cooked') or '').strip()
     excerpt = (excerpt[:140] + '\u2026') if len(excerpt) > 140 else excerpt

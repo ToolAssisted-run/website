@@ -89,6 +89,10 @@ REFUSALS = [
     ('https://youtube.com.evil.example/watch?v=JLVLBFjWiG8',
      'a lookalike host with the platform as a prefix'),
     ('https://notyoutube.com/watch?v=JLVLBFjWiG8', 'a host that ends with the platform'),
+    ('https://youtube.com:x@evil.example/watch?v=JLVLBFjWiG8',
+     'a userinfo host-bypass url with colon'),
+    ('https://youtube.com@evil.example/watch?v=JLVLBFjWiG8',
+     'a userinfo host-bypass url'),
     ('https://www.youtube.com/', 'a platform url with no video in it'),
     ('https://vimeo.com/12', 'an id too short to be real'),
     ('https://twitch.tv/videos/123456', 'a platform we do not accept'),
@@ -249,6 +253,19 @@ def main():
        len(providers.names()) == len(providers.PROVIDERS))
     ck('the host list covers every provider',
        all(h in providers.ALL_HOSTS for p in providers.PROVIDERS for h in p['hosts']))
+
+    # ---- SSRF & bounded read guards ----
+    ck('loopback and private IPs are never public',
+       not providers._is_public_ip('127.0.0.1')
+       and not providers._is_public_ip('10.0.0.1')
+       and not providers._is_public_ip('169.254.169.254')
+       and not providers._is_public_ip('::1')
+       and not providers._is_public_ip('::ffff:127.0.0.1')
+       and providers._is_public_ip('8.8.8.8'))
+    ROUTES['https://img.youtube.com/vi/HUGE1234567/maxresdefault.jpg'] = JPEG + b'\0' * 10000
+    ck('fetch_bytes enforces max_bytes without returning oversized payloads',
+       providers.fetch_bytes('https://img.youtube.com/vi/HUGE1234567/maxresdefault.jpg',
+                             max_bytes=1024) is None)
 
     srv.shutdown()
     print('---', len(failures), 'failures')

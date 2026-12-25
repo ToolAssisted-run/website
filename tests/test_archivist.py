@@ -399,15 +399,22 @@ def main():
                     self.end_headers()
                     self.wfile.write(body)
 
-                # a run's topic: /t/777.json answers on the second ask only
-                # (the first is the forum's per-minute 429), /t/778.json always
-                if re.fullmatch(r'/t/77[78]\.json', path):
+                if path == '/site.json':
+                    return _json({'categories': [
+                        {'id': 5, 'read_restricted': False},
+                        {'id': 99, 'read_restricted': True},
+                    ]})
+                # a run's topic: /t/900.json answers on the second ask only
+                # (the first is the forum's per-minute 429)
+                if path == '/t/900.json':
                     HITS[path] = HITS.get(path, 0) + 1
-                    if path == '/t/777.json' and HITS[path] == 1:
+                    if HITS[path] == 1:
                         return _json({'errors': ['rate limited']}, 429)
-                    return _json({'id': int(path[3:6]), 'title': 'Topic ' + path[3:6], 'slug': 'topic',
+                    return _json({'id': 900, 'title': 'Topic 900', 'slug': 'topic',
+                                  'archetype': 'regular',
                                   'posts_count': 1, 'post_stream': {'posts': [
-                                      {'id': 1, 'username': 'Ada', 'cooked': '<p>hi</p>',
+                                      {'id': 1, 'username': 'Ada', 'post_type': 1,
+                                       'cooked': '<p>hi</p>',
                                        'created_at': '2026-08-01T00:00:00Z', 'post_number': 1}]}})
                 if path == '/groups.json':
                     return _json({'groups': [{'id': 41, 'name': 'experts'},
@@ -462,7 +469,7 @@ def main():
                         '906': [],
                     }
                     if pid in polls:
-                        return _json({'id': int(pid), 'polls': polls[pid]})
+                        return _json({'id': int(pid), 'username': 'eien86', 'polls': polls[pid]})
                     self.send_response(404); self.end_headers(); return
                 # the reserved list: held names, plus one of Discourse's own
                 # wildcard patterns, which is a policy block and not a name
@@ -1431,11 +1438,12 @@ def main():
                c == 200 and r.get('ok') and r.get('seconds') == 754, str(r)[:200])
 
             # --- the run page's discussion survives the forum's rate limit ---
-            c, r, _ = call(U + '/api/discussion?topic=777')
+            c, r, _ = call(U + '/api/discussion?topic=900')
             ck('a 429 from the forum is waited out, not shown as an empty box',
                c == 200 and r.get('ok') and r.get('replyCount') is not None, str(r)[:200])
-            c, r, _ = call(U + '/api/discussion?topic=778')
-            ck('a topic is fetched and rendered', c == 200 and r.get('ok'), str(r)[:200])
+            c, r, _ = call(U + '/api/discussion?topic=777')
+            ck('an unarchived forum topic id is refused with 404',
+               c == 404, str(r)[:200])
 
             # a withdrawn run never blocks resubmitting the same movie
             wsub = dict(sub, dry_run='0', encode='https://youtu.be/goodvid12345')

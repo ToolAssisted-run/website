@@ -1,6 +1,9 @@
 """Reading HTTP endpoints; registered by the executable archivist entrypoint."""
+from html.parser import HTMLParser
+import html as _html
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -8,10 +11,172 @@ import urllib.request
 from flask import jsonify, request
 import movieparse
 import providers
-from settings import ARCHIVE, allowed_movie_exts, DISCOURSE_KEY, DISCOURSE_URL, LOG, SITE_ORIGIN, THUMB_MAX, USERNAME_RE, movie_refusal
+from settings import ARCHIVE, allowed_movie_exts, DISCOURSE_KEY, DISCOURSE_URL, LOG, SITE_ORIGIN, THUMB_MAX, USERNAME_RE, movie_ext_of, movie_refusal
 from webutil import fail
 from identity import origin_ok, session_user
+from gitstore import current_serial
 from forumapi import _forum_get, forum_account_exists, reserved_usernames
+
+_NAME_STATUS_RE = re.compile(r'[A-Za-z0-9._-]{1,60}')
+_DISCUSSION_CACHE_MAX = 500
+_ENCODE_CACHE_MAX = 1000
+_cache_lock = threading.Lock()
+_topic_cache = {'serial': None, 'at': 0.0, 'ids': set()}
+_topic_lock = threading.Lock()
+
+_SKIP_TAGS = frozenset({
+    'script', 'style', 'iframe', 'object', 'embed', 'applet', 'svg', 'math',
+    'form', 'input', 'textarea', 'select', 'button', 'meta', 'link', 'base',
+    'title', 'noscript', 'template',
+})
+_ALLOW_TAGS = frozenset({
+    'p', 'br', 'hr', 'a', 'b', 'strong', 'i', 'em', 'u', 's', 'del', 'ins',
+    'mark', 'small', 'sub', 'sup', 'code', 'pre', 'blockquote', 'ul', 'ol',
+    'li', 'dl', 'dt', 'dd', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table',
+    'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'details', 'summary',
+    'aside', 'span', 'div', 'img', 'figure', 'figcaption',
+})
+_VOID_TAGS = frozenset({'br', 'hr', 'img'})
+
+
+def _safe_forum_url(raw, base_url):
+    """Allow only https?:// URLs, absolutizing root-relative forum paths."""
+    val = (raw or '').strip()
+    if not val:
+        return ''
+    if val.startswith('/') and not val.startswith('//'):
+        val = base_url.rstrip('/') + val
+    parsed = urllib.parse.urlparse(val)
+    if parsed.scheme in ('http', 'https') and parsed.netloc:
+        return val
+    return ''
+
+
+class _CookedSanitizer(HTMLParser):
+    """Strict allowlist sanitizer for Discourse cooked HTML rendered same-origin."""
+
+    def __init__(self, base_url):
+        super().__init__(convert_charrefs=True)
+        self._base = base_url
+        self._out = []
+        self._stack = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if self._skip_depth:
+            if tag not in _VOID_TAGS:
+                self._skip_depth += 1
+            return
+        if tag in _SKIP_TAGS:
+            if tag not in _VOID_TAGS:
+                self._skip_depth = 1
+            return
+        if tag not in _ALLOW_TAGS:
+            return
+        amap = {k.lower(): (v or '') for k, v in attrs if k}
+        clean = []
+        if tag == 'a':
+            href = _safe_forum_url(amap.get('href', ''), self._base)
+            if href:
+                clean.append(('href', href))
+                clean.append(('rel', 'noopener noreferrer nofollow'))
+            if amap.get('title'):
+                clean.append(('title', amap['title'][:200]))
+        elif tag == 'img':
+            src = _safe_forum_url(amap.get('src', ''), self._base)
+            if not src:
+                return
+            clean.append(('src', src))
+            clean.append(('alt', amap.get('alt', '')[:200]))
+            clean.append(('loading', 'lazy'))
+            if amap.get('title'):
+                clean.append(('title', amap['title'][:200]))
+            for dim in ('width', 'height'):
+                if amap.get(dim, '').isdigit():
+                    clean.append((dim, amap[dim][:5]))
+            classes = set(amap.get('class', '').split())
+            if 'emoji' in classes:
+                clean.append(('class', 'emoji'))
+        elif tag == 'aside':
+            classes = set(amap.get('class', '').split())
+            if 'quote' in classes:
+                clean.append(('class', 'quote'))
+        elif tag in ('td', 'th'):
+            for span in ('colspan', 'rowspan'):
+                if amap.get(span, '').isdigit():
+                    clean.append((span, amap[span][:3]))
+        attr_s = ''.join(f' {k}="{_html.escape(v, quote=True)}"' for k, v in clean)
+        self._out.append(f'<{tag}{attr_s}>')
+        if tag not in _VOID_TAGS:
+            self._stack.append(tag)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if self._skip_depth:
+            if tag not in _VOID_TAGS:
+                self._skip_depth -= 1
+            return
+        if tag in _VOID_TAGS or tag not in self._stack:
+            return
+        while self._stack:
+            top = self._stack.pop()
+            self._out.append(f'</{top}>')
+            if top == tag:
+                break
+
+    def handle_data(self, data):
+        if not self._skip_depth and data:
+            self._out.append(_html.escape(data, quote=False))
+
+    def finish(self):
+        while self._stack:
+            self._out.append(f'</{self._stack.pop()}>')
+        return ''.join(self._out)
+
+
+def _sanitize_cooked(raw_html, base_url):
+    parser = _CookedSanitizer(base_url)
+    parser.feed(raw_html or '')
+    parser.close()
+    return parser.finish()
+
+
+def _known_archive_topic(topic_id):
+    """True when topic_id belongs to an archived run or game."""
+    serial = current_serial()
+    now = time.monotonic()
+    with _topic_lock:
+        if (_topic_cache['serial'] == serial and _topic_cache['at'] > 0
+                and (topic_id in _topic_cache['ids'] or now - _topic_cache['at'] < 60)):
+            return topic_id in _topic_cache['ids']
+    ids = set()
+    for p in ARCHIVE.glob('games/*/*/runs/*/run.json'):
+        try:
+            tid = (json.loads(p.read_text()).get('forum') or {}).get('topicId')
+            if isinstance(tid, int) and tid > 0:
+                ids.add(tid)
+        except (OSError, ValueError):
+            continue
+    for p in ARCHIVE.glob('games/*/*/game.json'):
+        try:
+            tid = (json.loads(p.read_text()).get('forum') or {}).get('topicId')
+            if isinstance(tid, int) and tid > 0:
+                ids.add(tid)
+        except (OSError, ValueError):
+            continue
+    with _topic_lock:
+        _topic_cache.update(serial=serial, at=now, ids=ids)
+    return topic_id in ids
+
+
+def _cache_put(cache, key, value, max_entries):
+    with _cache_lock:
+        if len(cache) >= max_entries and key not in cache:
+            # Drop the oldest entry to keep cache memory strictly bounded.
+            oldest = min(cache.items(), key=lambda kv: kv[1][0])[0]
+            cache.pop(oldest, None)
+        cache[key] = value
 
 
 def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _search_index):
@@ -33,8 +198,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
             {claim} naming the page that starts a claim when the name is held
         """
         name = (request.args.get('name') or '').strip()
-        if not 1 <= len(name) <= 60:
-            return fail('a username is between 1 and 60 characters')
+        if not _NAME_STATUS_RE.fullmatch(name) or '..' in name:
+            return fail('a username is 1 to 60 letters, digits, dots, hyphens or underscores')
         now = time.monotonic()
         cached = _name_seen.get(name.lower())
         if cached and now - cached[0] < 60:
@@ -114,7 +279,9 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
         movie_upload = request.files.get('movie')
         if not movie_upload or not movie_upload.filename:
             return fail('attach the movie file')
-        ext = movie_upload.filename.rsplit('.', 1)[-1].lower()
+        ext = movie_ext_of(movie_upload.filename)
+        if not ext:
+            return fail('movie file needs a valid extension (letters, digits, hyphens or underscores)')
         movie_bytes = movie_upload.read()
         if not movie_bytes:
             return fail('movie file is empty')
@@ -204,7 +371,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
         if not encode_provider:
             return jsonify({'ok': False,
                             'error': 'not a link from ' + ', '.join(providers.names())})
-        cached = ENCODE_CACHE.get(url)
+        with _cache_lock:
+            cached = ENCODE_CACHE.get(url)
         if cached and time.time() - cached[0] < (300 if cached[1].get('ok') else 10):
             return jsonify(cached[1])
         thumb = providers.thumbnail_url(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
@@ -217,7 +385,7 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
                     'seconds': providers.duration_seconds(encode_provider['kind'], encode_provider['id'])} if thumb else
                    {'ok': False, 'kind': encode_provider['kind'], 'name': encode_provider['name'],
                     'error': f'that {encode_provider["name"]} video does not exist, is private, or is still processing'})
-        ENCODE_CACHE[url] = (time.time(), payload)
+        _cache_put(ENCODE_CACHE, url, (time.time(), payload), _ENCODE_CACHE_MAX)
         return jsonify(payload)
 
 
@@ -265,28 +433,36 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
             return fail('topic is required')
         if not DISCOURSE_KEY:
             return fail('the forum is not configured on this server', 503)
-        cached = DISCUSSION_CACHE.get(topic_id)
+        if not _known_archive_topic(topic_id):
+            return fail('unknown discussion topic', 404)
+        with _cache_lock:
+            cached = DISCUSSION_CACHE.get(topic_id)
         if cached and time.time() - cached[0] < 60:
             return jsonify(cached[1])
         topic_json, error = _discussion_topic(topic_id, cached)
         if error is not None:
             return error
+        if topic_json.get('archetype', 'regular') != 'regular':
+            return fail('discussion topic is not public', 404)
         posts = []
         for post in topic_json.get('post_stream', {}).get('posts', []):
+            # Skip whispers (post_type 4), moderator/small actions, hidden, and deleted posts.
+            if post.get('post_type', 1) != 1 or post.get('hidden') or post.get('deleted_at'):
+                continue
+            raw_avatar = (post.get('avatar_template') or '').replace('{size}', '48')
+            avatar = _safe_forum_url(raw_avatar, DISCOURSE_URL)
             posts.append({
                 'id': post.get('id'), 'number': post.get('post_number'),
                 'user': post.get('username'), 'name': post.get('display_username'),
-                'avatar': (DISCOURSE_URL + post['avatar_template'].replace('{size}', '48')
-                           if (post.get('avatar_template') or '').startswith('/')
-                           else (post.get('avatar_template') or '').replace('{size}', '48')),
-                'html': post.get('cooked') or '',
+                'avatar': avatar,
+                'html': _sanitize_cooked(post.get('cooked') or '', DISCOURSE_URL),
                 'date': (post.get('created_at') or '')[:19],
                 'staff': bool(post.get('staff')),
             })
         payload = {'ok': True, 'topic': topic_id, 'title': topic_json.get('title'),
                    'url': f'{DISCOURSE_URL}/t/{topic_id}',
                    'posts': posts, 'replyCount': max(0, len(posts) - 1)}
-        DISCUSSION_CACHE[topic_id] = (time.time(), payload)
+        _cache_put(DISCUSSION_CACHE, topic_id, (time.time(), payload), _DISCUSSION_CACHE_MAX)
         return jsonify(payload)
 
 
@@ -345,6 +521,7 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, _helper_gate, _name_seen, _
         except Exception as exc:                                    # noqa: BLE001
             LOG.warning('could not reach the forum for a reply: %s', exc)
             return fail(f'could not reach the forum: {exc}', 503)
-        DISCUSSION_CACHE.pop(topic_id, None)
+        with _cache_lock:
+            DISCUSSION_CACHE.pop(topic_id, None)
         return jsonify({'ok': True, 'topic': topic_id, 'post': posted.get('post_number'),
                         'user': user})
