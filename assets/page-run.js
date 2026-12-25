@@ -391,20 +391,25 @@ if (discussion && api) {
   var replyForm = document.getElementById('disc-reply');
   var loginNote = document.getElementById('disc-login');
   var topicId = discussion.dataset.topic;
-  var renderPosts = function (d) {
-    if (!d.posts || !d.posts.length) {
+  const safeHttpUrl = (u) =>
+    typeof u === 'string' && /^https?:\/\//i.test(u) ? u : '';
+  const renderPosts = (d) => {
+    if (!d.posts?.length) {
       postsBox.innerHTML =
         '<p class="emptynote">No posts yet. Be the first to say ' +
         'something about this run.</p>';
       return;
     }
+    const topicUrl = safeHttpUrl(d.url);
     postsBox.innerHTML = d.posts
-      .map(function (p) {
+      .map((p) => {
+        const avatarUrl = safeHttpUrl(p.avatar);
+        const postNum = Number(p.number) || 1;
         return (
           '<article class="dpost"><div class="dhead">' +
-          (p.avatar
+          (avatarUrl
             ? '<img class="davatar" src="' +
-              escapeHtml(p.avatar) +
+              escapeHtml(avatarUrl) +
               '" alt="" loading="lazy">'
             : '') +
           '<b>' +
@@ -413,13 +418,16 @@ if (discussion && api) {
           '<span class="actmeta">' +
           escapeHtml((p.date || '').replace('T', ' ')) +
           '</span>' +
-          '<a class="actmeta" href="' +
-          escapeHtml(d.url) +
-          '/' +
-          (p.number || 1) +
-          '">#' +
-          (p.number || 1) +
-          '</a></div>' +
+          (topicUrl
+            ? '<a class="actmeta" href="' +
+              escapeHtml(topicUrl) +
+              '/' +
+              postNum +
+              '">#' +
+              postNum +
+              '</a>'
+            : '<span class="actmeta">#' + postNum + '</span>') +
+          '</div>' +
           '<div class="dbody">' +
           (p.html || '') +
           '</div></article>'
@@ -427,23 +435,23 @@ if (discussion && api) {
       })
       .join('');
   };
-  var loadDiscussion = function () {
+  const loadDiscussion = () => {
     return fetch(api + '/api/discussion?topic=' + encodeURIComponent(topicId), {
       credentials: 'include',
     })
-      .then(function (r) {
-        return r.json();
-      })
-      .then(function (d) {
+      .then((r) => r.json())
+      .then((d) => {
         if (!d.ok) throw new Error(d.error || 'failed');
         renderPosts(d);
       })
-      .catch(function () {
-        postsBox.innerHTML =
-          '<p class="emptynote">The discussion could not be loaded. ' +
-          'Read it on <a href="' +
-          escapeHtml(discussion.dataset.url) +
-          '">the forum</a>.</p>';
+      .catch(() => {
+        const fallbackUrl = safeHttpUrl(discussion.dataset.url);
+        postsBox.innerHTML = fallbackUrl
+          ? '<p class="emptynote">The discussion could not be loaded. ' +
+            'Read it on <a href="' +
+            escapeHtml(fallbackUrl) +
+            '">the forum</a>.</p>'
+          : '<p class="emptynote">The discussion could not be loaded.</p>';
       });
   };
   loadDiscussion();

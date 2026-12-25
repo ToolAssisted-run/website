@@ -35,11 +35,13 @@ for p in tools_catalog:
             names = [sys_catalog.get(s, {}).get('name', s.upper()) for s in mapped]
             sys_disp = ', '.join(names) if names else '—'
 
+    raw_url = str(p.get('url') or '').strip()
+    safe_url = raw_url if raw_url.lower().startswith(('http://', 'https://')) else ''
     if kind == 'emulator':
         emulators.append(dict(
             id=pid,
             name=p['name'],
-            url=p.get('url', ''),
+            url=safe_url,
             systems=sys_disp,
             formats=p.get('formats') or p.get('format', ''),
             parsed=p.get('parsed', True),
@@ -48,7 +50,7 @@ for p in tools_catalog:
         historical.append(dict(
             id=pid,
             name=p['name'],
-            url=p.get('url', ''),
+            url=safe_url,
             systems=sys_disp,
             formats=p.get('formats') or p.get('format', ''),
             parsed=p.get('parsed', True),
@@ -57,7 +59,7 @@ for p in tools_catalog:
         game_tools.append(dict(
             id=pid,
             name=p['name'],
-            url=p.get('url', ''),
+            url=safe_url,
             game=p.get('game', ''),
             format=p.get('formats') or p.get('format', ''),
             formats=p.get('formats') or p.get('format', ''),

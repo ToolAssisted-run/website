@@ -163,10 +163,12 @@ if (createCatForm) {
           fd.append('kind', 'rules');
           post('/api/preview', fd, ccPvBtn)
             .then(function (res) {
-              ccPvContent.innerHTML =
-                res.ok && res.j.ok
-                  ? res.j.html
-                  : (res.j && res.j.error) || 'preview failed';
+              if (res.ok && res.j.ok) {
+                ccPvContent.innerHTML = res.j.html;
+              } else {
+                ccPvContent.textContent =
+                  (res.j && res.j.error) || 'preview failed';
+              }
             })
             .catch(function () {
               ccPvContent.textContent =

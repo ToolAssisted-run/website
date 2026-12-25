@@ -148,6 +148,18 @@ def main():
        '<a href="http://sscodes.com">sscodes.com</a>' in R('sscodes.com and sscodes.ua')
        and '<a href="http://sscodes.ua">sscodes.ua</a>' in R('sscodes.com and sscodes.ua'))
 
+    # ---- security & crash resilience ----
+    ck('valueless :::embed{type} does not crash with AttributeError',
+       R(':::embed{type}\n:::') == '')
+    ck('unicode digits and >4300-digit frame counts do not crash',
+       '<span class="frames">' not in R('[²]{.frames fps=60}')
+       and '<span class="frames">' not in R('[' + '9' * 5000 + ']{.frames fps=60}'))
+    ck('non-finite fps in frames span does not crash',
+       'title=' not in R('[100]{.frames fps=inf}')
+       and 'title=' not in R('[100]{.frames fps=nan}'))
+    ck('protocol-relative // links are rejected',
+       '<a' not in R('[click](//evil.example/phish)'))
+
     # ---- inline ----
     ck('inline rendering has no paragraph', markup.render_inline('**x** [M7]', refs=Refs()).startswith('<strong>x</strong>'))
 

@@ -1008,6 +1008,12 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                 return fail(f'invalid catalog format: {ex}')
             if not isinstance(cat_data, list):
                 return fail('catalog must be a JSON array of tool objects')
+            for item in cat_data:
+                if not isinstance(item, dict):
+                    return fail('each catalog entry must be an object')
+                u = str(item.get('url') or '').strip()
+                if u and not u.lower().startswith(('http://', 'https://')):
+                    return fail(f'invalid tool URL {u!r}: must start with http:// or https://')
             doc['catalog'] = cat_data
             changed.append('catalog')
         return None

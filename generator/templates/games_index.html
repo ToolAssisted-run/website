@@ -227,7 +227,10 @@ Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
   apply();
   // in the list a sort is a column: one click on it puts the biggest first
   if (view === 'list' && askedSort) {
-    var col = document.querySelector('#v-list th[data-key="' + askedSort + '"]');
+    var col = Array.prototype.find.call(
+      document.querySelectorAll('#v-list th[data-key]'),
+      function(th){ return th.dataset.key === askedSort; }
+    );
     if (col) col.click();
   }
 })();

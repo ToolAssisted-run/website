@@ -144,6 +144,11 @@ def main():
     md, _ = up('<script>alert(1)</script> [x](javascript:alert(1)) <img src=x onerror=alert(1)>')
     h = markup.render(md, refs=Plain())
     ck('upgraded hostile text renders inert', '<script' not in h and '<img' not in h and 'href="javascript' not in h, h)
+    md_nul, _ = up('hello \x00999\x00 [http://example.com] \x000\x00')
+    ck('null-byte placeholder tokens do not crash or amplify',
+       '\x00' not in md_nul and 'hello' in md_nul, repr(md_nul))
+    md_deep, _ = up('[quote]\n' * 80 + 'hi\n' + '[/quote]\n' * 80)
+    ck('deeply nested directives cap stack depth without RecursionError', 'hi' in md_deep)
 
     print()
     print(f'{len(failures)} failure(s)' if failures else 'all passed')

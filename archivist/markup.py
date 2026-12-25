@@ -23,6 +23,7 @@ object with run(id, label) and user(name, label) that answer HTML, or None to
 leave the reference as plain text."""
 import html
 import json
+import math
 import re
 
 from markdown_it import MarkdownIt
@@ -35,7 +36,7 @@ from mdit_py_plugins.footnote import footnote_plugin
 import attach_exts
 import movieparse
 
-SAFE_HREF = re.compile(r'^(https?://|mailto:|/|#|\./|\.\./|run:|user:)', re.I)
+SAFE_HREF = re.compile(r'^(https?://|mailto:|/(?!/)|#|\./|\.\./|run:|user:)', re.I)
 HTTP = re.compile(r'^https?://', re.I)
 
 # Every filename extension that may be attached to a run, collected from the
@@ -386,14 +387,16 @@ def _frames(children):
             while j < len(children) and children[j].type != 'span_close':
                 j += 1
             raw = _text_of(children[i + 1:j]).strip().replace(',', '')
-            if raw.isdigit():
+            if re.fullmatch(r'[0-9]{1,12}', raw):
                 n, fps = int(raw), t.meta.get('fps')
                 title = ''
                 try:
-                    if fps and float(fps) > 0:
-                        secs = n / float(fps)
-                        title = f' title="{int(secs // 60)}:{secs % 60:05.2f} at {esc(fps)} fps"'
-                except ValueError:
+                    if fps is not None and not isinstance(fps, bool):
+                        fps_f = float(fps)
+                        if math.isfinite(fps_f) and 0 < fps_f <= 1e7:
+                            secs = n / fps_f
+                            title = f' title="{int(secs // 60)}:{secs % 60:05.2f} at {esc(fps)} fps"'
+                except (ValueError, TypeError, OverflowError):
                     pass
                 out.append(_html(f'<span class="frames"{title}>{n:,} frames</span>'))
             else:
@@ -501,11 +504,13 @@ def _render_toc(self, tokens, idx, options, env):
 def _render_embed(self, tokens, idx, options, env):
     attrs = _directive_attrs(tokens[idx])
     kv = (attrs or {}).get('kv', {})
-    vid = str(kv.get('v', ''))
-    if kv.get('type', '').lower() != 'youtube' or not YOUTUBE_ID.fullmatch(vid):
+    raw_type = kv.get('type', '')
+    raw_vid = kv.get('v', '')
+    vid = raw_vid if isinstance(raw_vid, str) else ''
+    if not isinstance(raw_type, str) or raw_type.lower() != 'youtube' or not YOUTUBE_ID.fullmatch(vid):
         return ''
     return (f'<div class="notes-embed"><iframe src="https://www.youtube-nocookie.com/embed/{esc(vid)}" '
-            f'allowfullscreen loading="lazy"></iframe></div>\n')
+            f'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe></div>\n')
 
 
 def _render_quote_open(self, tokens, idx, options, env):
@@ -553,7 +558,7 @@ def engine():
     global _ENGINE
     if _ENGINE is not None:
         return _ENGINE
-    md = MarkdownIt('commonmark', {'html': True, 'linkify': True, 'typographer': False})
+    md = MarkdownIt('commonmark', {'html': True, 'linkify': True, 'typographer': False, 'maxNesting': 20})
     md.enable(['table', 'strikethrough', 'linkify'])
     md.validateLink = _validate_link
     footnote_plugin(md)

@@ -173,7 +173,7 @@ its own. Never verified; ranked purely by ★ likes.</p>
     document.querySelectorAll('.dimdd').forEach(function(dd){ dd.value = sel[dd.dataset.dim]; });
     document.querySelectorAll('.subdd').forEach(function(dd){ if (subSel[dd.dataset.for]) dd.value = subSel[dd.dataset.for]; });
   }
-  var def = '{{ default_combo }}'.split('|');
+  var def = {{ json_blob(default_combo) }}.split('|');
   rows.forEach(function(row, i){
     var piece = (def[i] || '').split('/');
     var dim = (row.querySelector('.dimopt') || row.querySelector('.dimdd')).dataset.dim;

@@ -16,9 +16,13 @@ import io
 import math
 import os
 import pathlib
+import tempfile
+
+MAX_IMAGE_PIXELS = 25_000_000
 
 try:
     from PIL import Image
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
@@ -203,14 +207,16 @@ def _encode_pure_python(img, w: int, h: int, x_comp: int, y_comp: int) -> str:
 DEFAULT_CACHE_PATH = pathlib.Path(__file__).resolve().parent.parent / ".cache" / "blurhash.json"
 CACHE_PATH = pathlib.Path(os.environ.get("BLURHASH_CACHE_PATH", str(DEFAULT_CACHE_PATH)))
 
-def _safe_home() -> pathlib.Path:
+def _safe_home() -> pathlib.Path | None:
     try:
-        return pathlib.Path.home()
+        home = pathlib.Path.home()
+        return home if home.is_dir() else None
     except Exception:
-        return pathlib.Path("/tmp")
+        return None
 
 
-USER_CACHE_PATH = _safe_home() / ".cache" / "toolassisted" / "blurhash.json"
+_HOME = _safe_home()
+USER_CACHE_PATH = (_HOME / ".cache" / "toolassisted" / "blurhash.json") if _HOME else None
 SYSTEM_CACHE_PATH = pathlib.Path("/opt/archivist/.cache/blurhash.json")
 
 _DISK_CACHE: dict[str, dict[str, str]] = {}
@@ -228,7 +234,7 @@ def load_disk_cache():
     import json
 
     for p in (SYSTEM_CACHE_PATH, USER_CACHE_PATH, CACHE_PATH):
-        if p.is_file():
+        if p is not None and p.is_file():
             try:
                 data = json.loads(p.read_text("utf-8"))
                 if isinstance(data, dict):
@@ -245,13 +251,22 @@ def save_disk_cache():
 
     blob = json.dumps(_DISK_CACHE, separators=(",", ":"))
     for p in (CACHE_PATH, USER_CACHE_PATH, SYSTEM_CACHE_PATH):
+        if p is None:
+            continue
+        tmp_path = None
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(blob, encoding="utf-8")
-            tmp.replace(p)
+            fd, tmp_name = tempfile.mkstemp(prefix=".blurhash-", suffix=".tmp", dir=str(p.parent))
+            tmp_path = pathlib.Path(tmp_name)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(blob)
+            os.replace(tmp_path, p)
         except Exception:
-            pass
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
     _DISK_CACHE_DIRTY = False
 
 
@@ -293,6 +308,8 @@ def encode_blurhash_file(path, x_comp: int = 4, y_comp: int = 3) -> str | None:
             return None
 
         with Image.open(p) as img:
+            if img.width * img.height > MAX_IMAGE_PIXELS:
+                return None
             bh = encode_blurhash_from_image(img, x_comp, y_comp)
 
         if bh and chash:

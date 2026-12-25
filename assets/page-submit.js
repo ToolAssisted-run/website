@@ -2826,7 +2826,7 @@ if (submitForm) {
             byIdS('s-gamelockname').textContent = j.game.title;
             gameLocked.innerHTML =
               'Game: <b>' +
-              j.game.title +
+              escapeHtml(j.game.title) +
               '</b> ' +
               '(an expert covering both games moves a run to another one)';
             if (systemSelect) systemSelect.disabled = true;

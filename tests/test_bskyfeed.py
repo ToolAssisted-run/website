@@ -50,6 +50,15 @@ PAYLOAD = {'feed': [
         'likeCount': 1, 'repostCount': 0,
         'record': {'text': 'A plain post with no embed.',
                    'createdAt': '2026-08-14T10:00:00.000Z'}}},
+    {'post': {
+        'uri': 'at://did:plc:abc/app.bsky.feed.post/jsuri',
+        'likeCount': 'bad', 'repostCount': None,
+        'record': {'text': 'Reposted card with bad URI.',
+                   'createdAt': 'not-a-date'},
+        'embed': {'$type': 'app.bsky.embed.external#view',
+                  'external': {'uri': 'javascript:alert(1)',
+                               'title': 'Click me',
+                               'thumb': 'javascript:alert(2)'}}}},
 ]}
 
 failures = []
@@ -117,8 +126,8 @@ console.log(JSON.stringify(payload.feed.map(
             print('---', len(failures), 'failures')
             sys.exit(1)
         posts = json.loads(res.stdout)
-        ck('every post renders', len(posts) == 3, str(len(posts)))
-        first, hostile, plain = posts
+        ck('every post renders', len(posts) == 4, str(len(posts)))
+        first, hostile, plain, jsuri = posts
 
         ck('post text is shown', 'Beta launch today at' in first)
         ck('links in a post become clickable',
@@ -140,6 +149,8 @@ console.log(JSON.stringify(payload.feed.map(
 
         ck('a post without an embed still renders',
            'A plain post with no embed.' in plain and 'bcard' not in plain)
+        ck('javascript: external embed uri and thumb are dropped',
+           'javascript:' not in jsuri and 'bcard' not in jsuri and '♥ 0' in jsuri, jsuri[:200])
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)

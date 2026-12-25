@@ -200,21 +200,34 @@ class Upgrader:
             for p in params[1:]:
                 if p.lower().startswith('amount='):
                     digits = p[7:].strip().replace(',', '')
-                    return f'[{digits}]{{.frames}}' if digits.isdigit() else self.escape(digits)
+                    return f'[{digits}]{{.frames}}' if re.fullmatch(r'[0-9]{1,12}', digits) else self.escape(digits)
         return ''
 
     def autolink(self, m):
         url = m.group(1)
-        tail = ''
-        while url and url[-1] in '.,;:!?\'"' or (url.endswith(')') and url.count('(') < url.count(')')):
-            tail = url[-1] + tail
+        tail_chars = []
+        opens = url.count('(')
+        closes = url.count(')')
+        while url and (url[-1] in '.,;:!?\'"' or (url[-1] == ')' and opens < closes)):
+            if url[-1] == ')':
+                closes -= 1
+            tail_chars.append(url[-1])
             url = url[:-1]
+        tail = ''.join(reversed(tail_chars))
         if re.fullmatch(wikitext._IMG, url, re.I):
             return self.hold(self.image(url, [])) + tail
         return self.hold(url) + tail
 
+    def _expand_held(self, m, lstrip_bs=False):
+        idx = int(m.group(1))
+        if idx >= len(self.held):
+            return ''
+        val = self.held[idx]
+        return val.lstrip('\\') if lstrip_bs else val
+
     def inline(self, s, cell=False, single=False):
         """One run of legacy text as the current language."""
+        s = re.sub(r'[\x00' + MARKERS + ']', '', s)
         if '[if:0]' in s.lower():
             s = re.sub(r'\[if:0\](.*?)\[endif\]',
                        lambda m: self.hold('<!-- ' + m.group(1).replace('--', '- -').strip() + ' -->'),
@@ -252,7 +265,7 @@ class Upgrader:
             s = rx.sub(lambda m, l=left, r=right: self.delimit(m.group(1), l, r), s)
         s = re.sub('[' + EMPHASIS_MARKERS + ']', '', s)
         for _ in range(4):
-            s, n = re.subn(r'\x00(\d+)\x00', lambda m: self.held[int(m.group(1))], s)
+            s, n = re.subn(r'\x00(\d+)\x00', self._expand_held, s)
             if not n:
                 break
         return s
@@ -285,7 +298,7 @@ class Upgrader:
     def code(self, text):
         text = re.sub('[' + MARKERS + ']', '', text)
         # a literal bracket held for escaping is just the bracket in code
-        text = re.sub(r'\x00(\d+)\x00', lambda m: self.held[int(m.group(1))].lstrip('\\'), text)
+        text = re.sub(r'\x00(\d+)\x00', lambda m: self._expand_held(m, lstrip_bs=True), text)
         ticks = '`' * (max((len(r) for r in re.findall(r'`+', text)), default=0) + 1)
         pad = ' ' if text.startswith('`') or text.endswith('`') else ''
         return f'{ticks}{pad}{text}{pad}{ticks}'
@@ -338,7 +351,7 @@ def _fence(lines, lang=''):
 def upgrade(text, external_base='', local_run=None):
     """(markdown, warnings) for legacy notes text."""
     up = Upgrader(external_base, local_run)
-    text = normalize_newlines(text)
+    text = re.sub(r'[\x00' + MARKERS + ']', '', normalize_newlines(text))
     lines = text.split('\n')
     # footnote definitions are only definitions when something refers to them
     referenced = set(re.findall(r'\[#(\d+)\]', text))
@@ -418,6 +431,8 @@ def upgrade(text, external_base='', local_run=None):
         flush_dl()
 
     def push(kind, attrs=''):
+        if len(stack) >= 32:
+            return
         frame = Frame(kind, attrs)
         stack[-1].blocks.append(frame)
         stack.append(frame)

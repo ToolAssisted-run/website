@@ -18,7 +18,7 @@ from model import (
     tool_family,
     visits_known,
 )
-from render import page, primary_metric_html, tpl
+from render import page, primary_metric_text, tpl
 
 # ---- browse page (client-side search / facets / sort) ----
 # each run's place in arrival order, newest first: the order of the home
@@ -41,14 +41,22 @@ for r in sorted(runs, key=lambda r: (board_date(r), r.get('submitted') or ''), r
     tool_key = tool_key or 'none'
     tool_names.setdefault(tool_key, tool_name or 'Not stated')
     tool_counts[tool_key] = tool_counts.get(tool_key, 0) + 1
+    mdef = run_metric_defs(r)[0]
+    mtxt = primary_metric_text(r)
+    munit = mdef.get('unit') or ''
+    if munit and mtxt.endswith(' ' + munit):
+        mval = mtxt[:-(len(munit) + 1)]
+    else:
+        mval, munit = mtxt, ''
     index.append({
         'id': r['id'], 'title': g['title'], 'sys': g['system'],
         'sysname': systems[g['system']]['name'], 'cat': cat_label(r),
         'groups': grps,
         'tool': tool_key,
         'authors': [a['user'] for a in r['authors']],
-        'metric': run_metric_defs(r)[0]['label'],
-        'result': primary_metric_html(r),
+        'metric': mdef['label'],
+        'result': mval,
+        'resultUnit': munit,
         'stars': nlikes(r),
         'ra': arrival_rank[r['id']],
         **({'views': nvisits(r)} if visits_known else {}),

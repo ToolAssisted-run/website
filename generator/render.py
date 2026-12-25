@@ -335,7 +335,8 @@ def run_ref_html(number, rel):
     bh = thumb_blurhash(r)
     bh_attr = f' data-blurhash="{esc(bh)}"' if bh else ''
     durl = thumb_data_url(r) if bh else ''
-    style_attr = f' style="background-image:url(&#39;{durl}&#39;);background-size:cover;"' if durl else ''
+    style_attr = (f' style="background-image:url(&#39;{esc(durl)}&#39;);background-size:cover;"'
+                  if durl and durl.startswith('data:image/') else '')
     card = (f'<span class="refcard"{style_attr}><img{bh_attr} src="{esc(tu)}" loading="lazy" alt="" onload="this.classList.add(&#39;blurhash-loaded&#39;)"></span>'
             if tu else '')
     return f'<a class="runref" href="{rel}runs/{rid}/">{html.escape(label)}{card}</a>'
@@ -447,17 +448,31 @@ SHIPPED_GAME_THUMBS = {} # game key -> the expert-set game face, if any
 
 SHIPPED_SHOTS = {}       # (run id, screenshot path) -> the file name we serve
 
+def _contained_file(base_dir, rel_path):
+    """Resolve rel_path inside base_dir, returning None on traversal or missing file."""
+    if not rel_path or '\x00' in str(rel_path):
+        return None
+    try:
+        base = base_dir.resolve()
+        src = (base / rel_path).resolve()
+        if not src.is_relative_to(base) or not src.is_file():
+            return None
+        return src
+    except (OSError, ValueError):
+        return None
+
+
 def shot_url(r, rel_path):
     """A reproduction proof, served by us.
 
     Same reason as the thumbnails: these are images a page loads, and raw
     .githubusercontent is not something to load images from.
     """
-    src = r['_dir'] / rel_path
+    src = _contained_file(r['_dir'], rel_path)
     key = (r['id'], rel_path)
     if key not in SHIPPED_SHOTS:
-        if not src.is_file():
-            return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{rel_path}'
+        if src is None:
+            return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{urllib.parse.quote(str(rel_path), safe="/")}'
         dest = OUT / 'shots'
         dest.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r'[^A-Za-z0-9._-]+', '-', rel_path)
@@ -482,8 +497,8 @@ def ship_thumbnails():
         t = r.get('thumbnail')
         if not t:
             continue
-        src = r['_dir'] / t
-        if not src.is_file():
+        src = _contained_file(r['_dir'], t)
+        if src is None:
             continue
         name = f"{r['id']}{pathlib.Path(t).suffix.lower()}"
         shutil.copy2(src, dest / name)
@@ -494,8 +509,8 @@ def ship_thumbnails():
             t = enc.get('thumbnail') if isinstance(enc, dict) else None
             if not t or pathlib.PurePosixPath(t).name != t:
                 continue
-            src = r['_dir'] / t
-            if not src.is_file():
+            src = _contained_file(r['_dir'], t)
+            if src is None:
                 continue
             name = f"{r['id']}-{t.lower()}"
             shutil.copy2(src, dest / name)
@@ -505,8 +520,8 @@ def ship_thumbnails():
         t = g_.get('thumbnail')
         if not t:
             continue
-        src = ARCHIVE / 'games' / g_['key'] / t
-        if not src.is_file():
+        src = _contained_file(ARCHIVE / 'games' / g_['key'], t)
+        if src is None:
             continue
         name = f"g-{g_['key'].replace('/', '-')}{pathlib.Path(t).suffix.lower()}"
         shutil.copy2(src, dest / name)
@@ -699,7 +714,8 @@ def thumb_html(r, dur=''):
     bh = thumb_blurhash(r)
     bh_attr = f' data-blurhash="{esc(bh)}"' if bh else ''
     durl = thumb_data_url(r) if bh else None
-    style_attr = f' style="background-image:url(&#39;{durl}&#39;);background-size:cover;"' if durl else ''
+    style_attr = (f' style="background-image:url(&#39;{esc(durl)}&#39;);background-size:cover;"'
+                  if durl and durl.startswith('data:image/') else '')
     img = (f'<img class="{"nsfwblur" if nsfw else ""}"{bh_attr} src="{esc(tu)}" alt="{esc(thumb_alt(r))}" loading="lazy" onload="this.classList.add(&#39;blurhash-loaded&#39;)">'
            if tu else '')
     badge = '<span class="nsfw18">18+</span>' if nsfw else ''
@@ -738,15 +754,15 @@ def badge_chip(pts):
     say nothing."""
     return ''
 
-EXPERT_NAMES_JS = json.dumps(sorted({e['user'].lower() for e in experts_reg}))
+EXPERT_NAMES_JS = json.dumps(sorted({e['user'].lower() for e in experts_reg})).replace('<', '\\u003c')
 
 COMMITTEE_NAMES_JS = json.dumps(sorted({ev['user'].lower()
                                         for (u, role, sc), ev in ROLES_NOW.items()
-                                        if role == 'committee'}))
+                                        if role == 'committee'})).replace('<', '\\u003c')
 
 FOUNDER_NAMES_JS = json.dumps(sorted({ev['user'].lower()
                                       for (u, role, sc), ev in ROLES_NOW.items()
-                                      if role == 'founder'}))
+                                      if role == 'founder'})).replace('<', '\\u003c')
 
 NAV_LINKS = [('browse/', 'Runs'), ('games/', 'Games'), ('authors/', 'Members'),
              ('contribute/', 'Contribute'), ('tools/', 'Tools'), ('submit/', 'Submit'),

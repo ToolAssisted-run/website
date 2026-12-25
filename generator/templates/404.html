@@ -31,7 +31,11 @@ a page that moved, or a typo.</p>
 // exist in forum posts, so send them to the same page at the root
 (function(){
   var p = location.pathname;
-  if (p.indexOf('/stage/') === 0) location.replace(p.slice(6) + location.search + location.hash);
+  if (p.indexOf('/stage/') === 0) {
+    var rest = p.slice(6);
+    if (/^\/(?!\/)/.test(rest)) location.replace(rest + location.search + location.hash);
+    else location.replace('/');
+  }
   else if (p === '/stage') location.replace('/');
 })();
 </script>

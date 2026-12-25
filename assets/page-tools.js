@@ -332,6 +332,13 @@ function initCatalogCurator() {
         }
         return;
       }
+      if (turl && !/^https?:\/\//i.test(turl)) {
+        if (toolErr) {
+          toolErr.textContent = 'Tool URL must start with http:// or https://.';
+          toolErr.hidden = false;
+        }
+        return;
+      }
       if (tkind === 'game_tool' && !tgame) {
         if (toolErr) {
           toolErr.textContent =
@@ -699,23 +706,23 @@ function initCatalogCurator() {
           return clone;
         });
 
-      var payload = {
-        system: 'default',
-        catalog: JSON.stringify(cleanCatalog),
-        reason: reason,
-      };
+      const fd = new FormData();
+      fd.append('system', 'default');
+      fd.append('catalog', JSON.stringify(cleanCatalog));
+      fd.append('reason', reason);
 
-      post('/api/emulators/edit', payload)
-        .then(function (res) {
+      post('/api/emulators/edit', fd, saveBtn)
+        .then((res) => {
           saveBtn.disabled = false;
-          if (!res || !res.ok) {
+          const body = res?.j || {};
+          if (!res?.ok || !body.ok) {
             setMark(
               mark,
               'err',
-              (res && res.error) || 'Could not save catalog changes.'
+              body.error || 'Could not save catalog changes.'
             );
             if (msg) {
-              msg.textContent = (res && res.error) || 'Error saving changes.';
+              msg.textContent = body.error || 'Error saving changes.';
               msg.hidden = false;
             }
             return;
@@ -723,7 +730,7 @@ function initCatalogCurator() {
           dirty = false;
           setMark(mark, 'ok', 'Saved ✓ Rebuilding site…');
           if (reasonInp) reasonInp.value = '';
-          waitBuilt(res.serial || 'latest', function () {
+          waitBuilt(body.serial || 'latest', () => {
             location.reload();
           });
         })

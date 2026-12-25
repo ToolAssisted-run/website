@@ -1245,7 +1245,9 @@ if (gameEditEl) {
           },
           done: function () {
             thumb.value = '';
-            resetCrop();
+            closeCrop();
+            thumbSource = null;
+            preparedThumb = null;
             thumbPreview.hidden = true;
           },
         });

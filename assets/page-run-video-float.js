@@ -128,15 +128,25 @@ function initRunVideoFloat() {
   }
 
   function pause() {
+    let targetOrigin = '';
+    try {
+      targetOrigin = new URL(frame.src).origin;
+    } catch (_e) {
+      return;
+    }
+    if (!targetOrigin || targetOrigin === 'null') return;
     if (provider === 'youtube') {
       frame.contentWindow.postMessage(
         JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
-        '*'
+        targetOrigin
       );
     } else if (provider === 'vimeo') {
-      frame.contentWindow.postMessage({ method: 'pause' }, '*');
+      frame.contentWindow.postMessage({ method: 'pause' }, targetOrigin);
     } else if (provider === 'dailymotion') {
-      frame.contentWindow.postMessage(JSON.stringify({ method: 'pause' }), '*');
+      frame.contentWindow.postMessage(
+        JSON.stringify({ method: 'pause' }),
+        targetOrigin
+      );
     }
   }
 

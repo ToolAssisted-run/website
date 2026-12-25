@@ -20,7 +20,7 @@ def _youtube_id(params):
 def _youtube_embed(vid):
     """Render a privacy-friendly YouTube iframe."""
     return (f'<div class="notes-embed"><iframe src="https://www.youtube-nocookie.com/embed/{vid}" '
-            f'allowfullscreen loading="lazy"></iframe></div>')
+            f'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe></div>')
 
 def _module(params):
     """[module:name|...]: YouTube as a link (the block form embeds), the
@@ -33,10 +33,10 @@ def _module(params):
     if name == 'frames':
         for p in params[1:]:
             if p.lower().startswith('amount='):
-                try:
-                    return f'{int(p[7:]):,} frames'
-                except ValueError:
-                    return p[7:]
+                digits = p[7:].strip().replace(',', '')
+                if re.fullmatch(r'[0-9]{1,12}', digits):
+                    return f'{int(digits):,} frames'
+                return p[7:]
     return ''
 
 def _image(src, opts, link=None):
@@ -117,11 +117,16 @@ def _autolink(m):
     """Render a bare URL without absorbing trailing punctuation."""
     url = m.group(1)
     # trailing punctuation belongs to the sentence; a closing paren only
-    # when the URL opened none
-    tail = ''
-    while url and url[-1] in '.,;:!?\'"' or (url.endswith(')') and url.count('(') < url.count(')')):
-        tail = url[-1] + tail
+    # when the URL opened none (computed in O(N))
+    tail_chars = []
+    opens = url.count('(')
+    closes = url.count(')')
+    while url and (url[-1] in '.,;:!?\'"' or (url[-1] == ')' and opens < closes)):
+        if url[-1] == ')':
+            closes -= 1
+        tail_chars.append(url[-1])
         url = url[:-1]
+    tail = ''.join(reversed(tail_chars))
     if re.fullmatch(_IMG, url, re.I):
         return _image(url, []) + tail
     return f'<a href="{url}">{url}</a>' + tail
@@ -145,7 +150,7 @@ def inline(s, refs=lambda s: s):
     """Inline markup over one run of text. Links, images and modules are cut
     out first, into placeholders, so emphasis never reaches inside a URL and
     a link is never linked twice; the emphasis pass runs on what is left."""
-    s = esc(s)
+    s = esc(str(s or '').replace('\x00', ''))
     tokens = []
 
     def hold(h):
@@ -173,17 +178,19 @@ def inline(s, refs=lambda s: s):
         s = _RE_SUPPRESSED_URL.sub(lambda m: hold(m.group(1)), s)
     if 'http' in s or 'www' in s:
         s = _RE_BARE_URL.sub(lambda m: hold(_autolink(m)), s)
-    s = refs(s)
     if '%%%' in s:
         s = s.replace('%%%', '<br>')
     # '''' is the breaker: emphasis never spans it, so a run of underscores
-    # in ASCII art can be cut in two and stay underscores
+    # in ASCII art can be cut in two and stay underscores. Run emphasis BEFORE
+    # refs() so underscores in member usernames never mutate HTML attributes.
     if "''''" in s:
         s = ''.join(_emphasis(seg) for seg in s.split("''''"))
     else:
         s = _emphasis(s)
+    s = refs(s)
     if tokens:
-        s = _RE_PLACEHOLDER.sub(lambda m: tokens[int(m.group(1))], s)
+        s = _RE_PLACEHOLDER.sub(
+            lambda m: tokens[int(m.group(1))] if int(m.group(1)) < len(tokens) else '', s)
     return s
 
 def _emphasis(s):

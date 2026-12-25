@@ -236,56 +236,66 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
 
 // one Bluesky post, rendered in our own markup
 function bskyPostHtml(item, profileUrl, linkify, since) {
-  var postView = item.post || {},
-    record = postView.record || {};
-  var rkey = String(postView.uri || '')
+  const safeHttpUrl = (u) =>
+    typeof u === 'string' && /^https?:\/\//i.test(u) ? u : '';
+  const postView = item.post || {};
+  const record = postView.record || {};
+  const rkey = String(postView.uri || '')
     .split('/')
     .pop();
-  var url = profileUrl + '/post/' + rkey;
-  var card = '';
-  var embed = postView.embed || {};
-  if (embed.external && embed.external.uri) {
+  const url = safeHttpUrl(profileUrl + '/post/' + encodeURIComponent(rkey));
+  let card = '';
+  const embed = postView.embed || {};
+  const extUri = safeHttpUrl(embed.external?.uri);
+  const extThumb = safeHttpUrl(embed.external?.thumb);
+  if (extUri) {
     card =
       '<a class="bcard" href="' +
-      escapeHtml(embed.external.uri) +
-      '" rel="noopener">' +
-      (embed.external.thumb
-        ? '<img src="' +
-          escapeHtml(embed.external.thumb) +
-          '" alt="" loading="lazy">'
+      escapeHtml(extUri) +
+      '" rel="noopener noreferrer">' +
+      (extThumb
+        ? '<img src="' + escapeHtml(extThumb) + '" alt="" loading="lazy">'
         : '') +
       '<span><b>' +
-      escapeHtml(embed.external.title || embed.external.uri) +
+      escapeHtml(embed.external.title || extUri) +
       '</b>' +
       escapeHtml((embed.external.description || '').slice(0, 90)) +
       '</span></a>';
-  } else if (embed.images && embed.images.length) {
-    card =
-      '<a class="bcard" href="' +
-      escapeHtml(url) +
-      '" rel="noopener">' +
-      '<img src="' +
-      escapeHtml(embed.images[0].thumb) +
-      '" alt="' +
-      escapeHtml(embed.images[0].alt || '') +
-      '" loading="lazy">' +
-      '<span><b>Image</b>view on Bluesky</span></a>';
+  } else if (embed.images?.length) {
+    const imgThumb = safeHttpUrl(embed.images[0].thumb);
+    if (imgThumb && url) {
+      card =
+        '<a class="bcard" href="' +
+        escapeHtml(url) +
+        '" rel="noopener noreferrer">' +
+        '<img src="' +
+        escapeHtml(imgThumb) +
+        '" alt="' +
+        escapeHtml(embed.images[0].alt || '') +
+        '" loading="lazy">' +
+        '<span><b>Image</b>view on Bluesky</span></a>';
+    }
   }
   return (
     '<article class="bpost"><div class="btext">' +
     linkify(record.text || '') +
     '</div>' +
     card +
-    '<div class="bmeta"><a href="' +
-    escapeHtml(url) +
-    '" rel="noopener">' +
-    since(record.createdAt || postView.indexedAt) +
-    '</a>' +
+    '<div class="bmeta">' +
+    (url
+      ? '<a href="' +
+        escapeHtml(url) +
+        '" rel="noopener noreferrer">' +
+        escapeHtml(since(record.createdAt || postView.indexedAt)) +
+        '</a>'
+      : '<span>' +
+        escapeHtml(since(record.createdAt || postView.indexedAt)) +
+        '</span>') +
     '<span>♥ ' +
-    (postView.likeCount || 0) +
+    (Number(postView.likeCount) || 0) +
     '</span>' +
     '<span>↻ ' +
-    (postView.repostCount || 0) +
+    (Number(postView.repostCount) || 0) +
     '</span></div></article>'
   );
 }
@@ -299,24 +309,27 @@ function bskyPostHtml(item, profileUrl, linkify, since) {
 var feedBox = document.getElementById('bskyfeed');
 if (feedBox) {
   var handle = feedBox.dataset.handle || '';
-  var profileUrl = 'https://bsky.app/profile/' + handle;
+  var profileUrl = 'https://bsky.app/profile/' + encodeURIComponent(handle);
   var since = function (iso) {
-    var s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+    var d = new Date(iso);
+    var t = d.getTime();
+    if (!Number.isFinite(t)) return '';
+    var s = Math.max(0, (Date.now() - t) / 1000);
     if (s < 3600) return Math.floor(s / 60) + 'm ago';
     if (s < 86400) return Math.floor(s / 3600) + 'h ago';
     if (s < 2592000) return Math.floor(s / 86400) + 'd ago';
-    return new Date(iso).toISOString().slice(0, 10);
+    return d.toISOString().slice(0, 10);
   };
   var linkify = function (text) {
     return escapeHtml(text).replace(/(https?:\/\/[^\s<]+)/g, function (u) {
-      return '<a href="' + u + '" rel="noopener">' + u + '</a>';
+      return '<a href="' + u + '" rel="noopener noreferrer">' + u + '</a>';
     });
   };
   var showFeedError = function () {
     feedBox.innerHTML =
       '<p class="emptynote">Could not reach Bluesky just now. ' +
       'Read the latest at <a href="' +
-      profileUrl +
+      escapeHtml(profileUrl) +
       '">@' +
       escapeHtml(handle) +
       '</a>.</p>';
@@ -335,7 +348,7 @@ if (feedBox) {
         feedBox.innerHTML =
           '<p class="emptynote">No posts yet. Follow ' +
           '<a href="' +
-          profileUrl +
+          escapeHtml(profileUrl) +
           '">@' +
           escapeHtml(handle) +
           '</a> for announcements.</p>';
