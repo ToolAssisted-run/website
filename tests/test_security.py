@@ -816,7 +816,9 @@ def main():
                               'post_type': 1, 'category_id': 5, 'topic_title': 'Public Post',
                               'topic_id': 777, 'post_number': 1, 'cooked': '<p>hello world</p>'},
                              event_id='evt-503')
-            time.sleep(0.3)
+            deadline = time.time() + 5
+            while time.time() < deadline and len(DISCORD_SEEN) == disc_before:
+                time.sleep(0.05)
             after_first = len(DISCORD_SEEN)
             c2, r2 = send_hook({'id': 503, 'username': 'Member', 'topic_archetype': 'regular',
                                 'post_type': 1, 'category_id': 5, 'topic_title': 'Public Post',
