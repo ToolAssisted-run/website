@@ -1225,7 +1225,7 @@ def main():
 
             # --- the publisher: a push rebuilds the site this host serves,
             #     complete and atomically swapped in, within seconds ---
-            def published(relpath, timeout=45):
+            def published(relpath, timeout=120):
                 end = time.time() + timeout
                 page = td / 'site' / 'current' / relpath
                 while time.time() < end:

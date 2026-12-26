@@ -96,6 +96,7 @@ from webutil import (
 )
 from identity import (
     current_name,
+    forum_name,
     origin_ok,
     role_2fa_enforced,
     roles_suspended,
