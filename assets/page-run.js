@@ -55,6 +55,9 @@ if (actDataEl && runData) {
     var isExpert =
       myName !== null &&
       viewAsCoverage(runData.experts, myName).indexOf(myName) >= 0;
+    const isCommittee =
+      myName !== null &&
+      (window.TAR?.committee || []).some((n) => n.toLowerCase() === myName);
     var anything = false;
     function upgradePendingChip() {
       const pend = document.querySelector('.ghead .chips .pendchip');
@@ -187,7 +190,7 @@ if (actDataEl && runData) {
         paintMove();
       });
     }
-    if (isAuthor || isExpert) {
+    if (isAuthor || isExpert || isCommittee) {
       // editing lives on the submit page, in edit mode: reveal the link
       var editWrap = document.getElementById('f-edit-wrap');
       if (editWrap) editWrap.hidden = false; // sits under the notes, not in the zone

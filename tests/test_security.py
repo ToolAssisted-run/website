@@ -942,6 +942,56 @@ def main():
                 ck(f'submit refuses non-finite metric {bad_metric!r}',
                    code == 400 and 'finite' in str(rm).lower(), f'{code} {rm}')
 
+            # Author-list edit permissions: authors, Steering Committee, and site-wide
+            # experts may revise authors (non-authors need a public reason); scoped
+            # experts cannot edit authors; Committee without expert scope edits authors only.
+            for who_lbl, ck_cookie, exp_auth in (
+                ('NesExpert', session_cookie('NesExpert'), False),
+                ('GroupExpert', session_cookie('GroupExpert'), False),
+                ('CommA', session_cookie('CommA'), True),
+                ('SiteExpert', session_cookie('SiteExpert'), True),
+            ):
+                c_rec, r_rec, _ = call(U + '/api/run/record?run=M900401',
+                                       cookie=ck_cookie, method='GET')
+                ck(f'/api/run/record reports may.authors={exp_auth} for {who_lbl}',
+                   c_rec == 200 and r_rec.get('may', {}).get('authors') is exp_auth,
+                   f'{c_rec} {r_rec.get("may")}')
+            for scoped_user in ('NesExpert', 'GroupExpert'):
+                code, r_sc, _ = call(U + '/api/edit', {
+                    'key': KEY, 'user': scoped_user, 'run': 'M900401',
+                    'authors': 'Ada, CoAuthor', 'reason': 'Scoped expert trying author edit.',
+                    'dry_run': '1',
+                })
+                ck(f'{scoped_user} (scoped expert) is refused author-list edit with 403',
+                   code == 403, f'{code} {r_sc}')
+            code, r_ce, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'CommA', 'run': 'M900401',
+                'emulator': 'Mesen 2.0', 'reason': 'Committee without expert scope trying emulator edit.',
+                'dry_run': '1',
+            })
+            ck('Steering Committee without expert scope is refused non-author run edit with 403',
+               code == 403, f'{code} {r_ce}')
+            code, r_cnr, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'CommA', 'run': 'M900401',
+                'authors': 'Ada, CoAuthor', 'dry_run': '1',
+            })
+            ck('Steering Committee author-list edit without public reason is refused with 400',
+               code == 400 and 'reason' in str(r_cnr), f'{code} {r_cnr}')
+            code, r_ca, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'CommA', 'run': 'M900401',
+                'authors': 'Ada, CoAuthor', 'reason': 'Committee adding credited co-author.',
+                'dry_run': '1',
+            })
+            ck('Steering Committee can edit run author list with public reason',
+               code == 200 and r_ca.get('would_change') == ['authors'], f'{code} {r_ca}')
+            code, r_sa, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'SiteExpert', 'run': 'M900401',
+                'authors': 'Ada, CoAuthor', 'reason': 'Site-wide expert fixing run attribution.',
+                'dry_run': '1',
+            })
+            ck('Site-wide expert can edit run author list with public reason',
+               code == 200 and r_sa.get('would_change') == ['authors'], f'{code} {r_sa}')
+
             # Non-mutating POSTs (/api/visit, /api/preview) carry no spurious serial
             code, rv, _ = call(U + '/api/visit', {'run': 'M900401'})
             ck('visit POST carries no spurious archive serial',

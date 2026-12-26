@@ -38,8 +38,9 @@ dated entries; never attribute practices to people.
    Absolutely forbidden: edits by an agent or our tooling on our own
    initiative, bulk sweeps over member content (style passes, renames,
    typo fixes, terminology updates), any unlogged alteration, and any
-   change to an author list (honest attribution; who made a thing is
-   moderation's question, never an edit). Forum posts are never touched by
+   change to an author list outside the logged `/api/edit` path reserved for
+   the run's authors, the Steering Committee, and site-wide experts (scoped
+   experts never touch author lists). Forum posts are never touched by
    anybody through us. A sweep over text must exclude member-written text;
    text our tooling generated (site chrome, bot posts, templated framing)
    may change, never the member words embedded in it. When member content

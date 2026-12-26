@@ -30,7 +30,7 @@ from gitstore import (
     reserve_next_id,
 )
 from notify import movie_md, member_md, notify_discord
-from records import append_role_event, covers_group, ensure_member, expert_covers, held_roles, is_uncl_run, load_groups, log_edit, log_edits, save_groups, sync_status
+from records import append_role_event, covers_group, ensure_member, expert_covers, held_roles, is_committee, is_site_expert, is_uncl_run, load_groups, log_edit, log_edits, save_groups, sync_status
 from forumapi import create_game_topic, create_run_topic, move_game_tags, note_in_topic
 from routes import reading as reading_routes
 
@@ -2167,19 +2167,21 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return None, fail('a run needs at least one author')
         return new_authors, None
 
-    def _edit_authors(edit_form, run, run_dir, run_id, user, is_author, dry_run, changed, befores):
+    def _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores):
         """Validate and apply the run's authors revision, if supplied."""
         if 'authors' in edit_form:
-            if not is_author:
-                return fail("an author list is never an expert's edit: who made "
-                            "a thing is moderation's question", 403)
+            if not can_edit_authors:
+                return fail("only the run's authors, the Steering Committee, "
+                            "or a site-wide expert may edit the author list", 403)
             new_authors, author_error = _new_author_list(edit_form)
             if author_error:
                 return author_error
             conflict = _author_credit_conflict(run, new_authors)
             if conflict:
                 return conflict
-            if [a['user'] for a in run['authors']] != new_authors:
+            old_authors = [a['user'] for a in run['authors']]
+            if old_authors != new_authors:
+                befores['authors'] = ', '.join(old_authors)[:300]
                 run['authors'] = [{'user': a} for a in new_authors]
                 changed.append('authors')
                 if not dry_run:
@@ -2584,10 +2586,11 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         mv = run.get('movie') or {}
         movie_desc = (f"{mv.get('file', '')} ({mv.get('frames', 0)} frames)"
                       if mv.get('file') else '(video-only)')
-        return ('(see the run)' if field in ('notes', 'authors') else
+        return ('(see the run)' if field == 'notes' else
                       str((run.get('metrics') or {}).get(field.split(':', 1)[1], '')
                           if field.startswith('metric:') else
-                          {'emulator': run.get('contract', {}).get('emulator', ''),
+                          {'authors': ', '.join(a['user'] for a in run.get('authors', [])),
+                           'emulator': run.get('contract', {}).get('emulator', ''),
                            'completed': run.get('completed', ''),
                            'goalDescription': run.get('goalDescription', ''),
                            'encode': (run.get('encodes') or [{}])[0].get('url', ''),
@@ -2601,7 +2604,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                            'attachments': ', '.join(pathlib.Path(a['file']).name for a in (run.get('attachments') or [])) or '(none)',
                            }.get(field, ''))[:300])
 
-    def _log_run_revision(run, run_dir, run_id, changed, befores, user, is_author, reason, voided):
+    def _log_run_revision(run, run_dir, run_id, changed, befores, user, is_author, reason, voided, role_label='expert'):
         """Log every changed field in one edits.json write and commit the revision."""
         # every revision joins the same history the expert edits live in: the
         # author owes nobody a justification for editing their own work, but
@@ -2615,13 +2618,13 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             for field in changed
         ])
         commit_push(f'Edit {run_id}: {", ".join(changed)} by '
-                    f'{"author" if is_author else "expert"} {user}\n\nVia: archivist',
+                    f'{"author" if is_author else role_label} {user}\n\nVia: archivist',
                     paths=[run_dir, 'edits.json', 'authors'])
 
     def _apply_edit_fields(edit_form, run, run_dir, run_id, user, is_author,
-                           dry_run, changed, befores):
+                           can_edit_authors, dry_run, changed, befores):
         """Apply requested run fields in order, stopping at the first invalid edit."""
-        error = _edit_authors(edit_form, run, run_dir, run_id, user, is_author, dry_run, changed, befores)
+        error = _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores)
         if error is not None:
             return None, None, error
         # Only what actually differs is a change (issue #38): the form sends
@@ -2701,25 +2704,40 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return fail(f'unknown run {run_id}', 404)
         run = json.loads((run_dir / 'run.json').read_text())
         is_author = current_name(user).lower() in run_authors_now(run)
-        if not is_author and not expert_covers(user, run['game']):
-            return fail("only the run's authors or a covering expert may edit it", 403)
+        is_expert = expert_covers(user, run['game'])
+        is_comm = is_committee(user)
+        can_edit_authors = is_author or is_comm or is_site_expert(user)
+        if not (is_author or is_expert or can_edit_authors):
+            return fail("only the run's authors, a covering expert, or the Steering Committee may edit it", 403)
         reason = (edit_form.get('reason') or '').strip()
         if not is_author and not (8 <= len(reason) <= 500):
-            return fail('an expert edit states its public reason (8 to 500 '
+            return fail('a non-author edit states its public reason (8 to 500 '
                         'characters), published in the edit log')
         changed = []
         befores = {'emulator': run.get('contract', {}).get('emulator', '')}
-        notes, option, error = _apply_edit_fields(
-            edit_form, run, run_dir, run_id, user, is_author, dry_run, changed, befores)
-        if error is not None:
-            return error
-        deleted_files_to_remove, new_attachments, error = _edit_attachments(
-            run, run_dir, is_author, changed, befores)
-        if error is not None:
-            return error
+        if not is_author and not is_expert:
+            # Steering Committee without a covering expert scope may revise the author list only.
+            allowed_keys = {'run', 'authors', 'reason', 'dry_run', 'key', 'user', 'expert', 'submitter'}
+            extra_keys = [k for k in edit_form if k not in allowed_keys]
+            if extra_keys or any(f.filename for f in request.files.values()):
+                return fail('without a covering expert scope, Steering Committee members may edit only the author list', 403)
+            error = _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores)
+            if error is not None:
+                return error
+            notes = None
+            deleted_files_to_remove, new_attachments = [], []
+        else:
+            notes, option, error = _apply_edit_fields(
+                edit_form, run, run_dir, run_id, user, is_author, can_edit_authors, dry_run, changed, befores)
+            if error is not None:
+                return error
+            deleted_files_to_remove, new_attachments, error = _edit_attachments(
+                run, run_dir, is_author, changed, befores)
+            if error is not None:
+                return error
         if not changed:
             return fail('nothing to change: every value sent already matches the '
-                        'record (send notes, emulator, completed, goalDescription, '
+                        'record (send authors, notes, emulator, completed, goalDescription, '
                         'encode, alternate encodes, attachments, or time)')
         # what this revision would void (the form asks before sending)
         preview = _preview_run_edit(run, changed, dry_run)
@@ -2727,7 +2745,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return preview
         voided = _persist_run_revision(run, run_dir, changed, user, notes,
                                        deleted_files_to_remove, new_attachments)
-        _log_run_revision(run, run_dir, run_id, changed, befores, user, is_author, reason, voided)
+        role_label = 'committee' if (is_comm and not is_expert) else 'expert'
+        _log_run_revision(run, run_dir, run_id, changed, befores, user, is_author, reason, voided, role_label=role_label)
         return True, (changed, run_id, voided, run, user, is_author, reason)
 
     def _prewarm_edit_thumbnails(edit_form):
@@ -2858,8 +2877,15 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         # system's fps when the movie file carries none
         seconds, seconds_source = _record_duration(run, game_key)
         who = session_user()
-        may = {'author': bool(who) and current_name(who).lower() in run_authors_now(run),
-               'expert': bool(who) and expert_covers(who, game_key)}
+        is_author = bool(who) and current_name(who).lower() in run_authors_now(run)
+        is_expert = bool(who) and expert_covers(who, game_key)
+        is_comm = bool(who) and is_committee(who)
+        may = {
+            'author': is_author,
+            'expert': is_expert,
+            'committee': is_comm,
+            'authors': is_author or is_comm or (bool(who) and is_site_expert(who)),
+        }
         resp = jsonify({'ok': True, 'run': {k: v for k, v in run.items() if not k.startswith('_')},
                         'notes': notes, 'notesFormat': notefmt.CURRENT_FORMAT,
                         'notesUpgraded': notefmt.is_legacy(run), 'notesWarnings': notes_warnings,

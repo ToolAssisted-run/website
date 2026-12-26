@@ -2432,10 +2432,36 @@ def main():
                                              'reason': 'The stated core was wrong.'})
             ck('a covering expert edits through the same panel',
                c == 200 and r['changed'] == ['emulator'], str(r))
-            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'eien86',
-                                             'run': 'M900010', 'authors': 'eien86',
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'pinexpert',
+                                             'run': 'M900010', 'authors': 'pinexpert',
                                              'reason': 'Trying to take the credit.'})
-            ck("an author list is never an expert's edit", c == 403, str(r))
+            ck('a scoped expert cannot edit a run author list', c == 403, str(r))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'CommitteeB',
+                                             'run': 'M900010', 'emulator': 'Mesen 2.0',
+                                             'reason': 'Committee without expert scope trying emulator edit.'})
+            ck('a Steering Committee member without expert scope cannot edit non-author fields',
+               c == 403, str(r))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'CommitteeB',
+                                             'run': 'M900010', 'authors': 'TestAuthor, NewFriend, CoAuthorC'})
+            ck('a Steering Committee author-list edit requires a public reason',
+               c == 400 and 'reason' in r.get('error', ''), str(r))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'CommitteeB',
+                                             'run': 'M900010', 'authors': 'TestAuthor, NewFriend, CoAuthorC',
+                                             'reason': 'Crediting co-author per committee review.'})
+            ck('a Steering Committee member can edit a run author list with a public reason',
+               c == 200 and r['changed'] == ['authors'], str(r))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'SiteOnly',
+                                             'run': 'M900010', 'authors': 'TestAuthor, NewFriend',
+                                             'reason': 'Restoring author list after co-author opted out.'})
+            ck('a site-wide expert can edit a run author list with a public reason',
+               c == 200 and r['changed'] == ['authors'], str(r))
+            ed_events = json.loads((work / 'edits.json').read_text()).get('events', [])
+            comm_ev = [e for e in ed_events if e.get('by') == 'CommitteeB' and e.get('field') == 'authors']
+            ck('committee author-list edit logs before and after authors in edits.json',
+               len(comm_ev) == 1
+               and comm_ev[0].get('from') == 'TestAuthor, NewFriend'
+               and comm_ev[0].get('to') == 'TestAuthor, NewFriend, CoAuthorC',
+               str(comm_ev))
             # supplementary files: the authors' own uploads, after the fact
             c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'TestAuthor',
                                              'run': 'M900010'},

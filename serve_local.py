@@ -227,7 +227,7 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
             author_names = {a['user'].lower() for a in run.get('authors', []) if 'user' in a}
             current_user = (DevHandler.mock_user or '').lower()
             is_author = current_user in author_names or DevHandler.mock_user == 'GMP' or not DevHandler.mock_user
-            may = {'author': is_author, 'expert': True, 'editor': True}
+            may = {'author': is_author, 'expert': True, 'committee': True, 'authors': True}
 
             seconds = None
             seconds_source = None

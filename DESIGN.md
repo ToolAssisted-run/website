@@ -771,15 +771,21 @@ therefore silent even when the stored duration is finer than a
 millisecond, and a correction of one millisecond is still a correction.
 This is what keeps replacing a video link from touching the scoring.
 
-- **One "Edit run" panel serves authors and covering experts** (`/api/edit`):
+- **One "Edit run" panel serves authors, covering experts, and the Steering
+  Committee** (`/api/edit`):
   notes, emulator, completion date, goal description, encode, stated time
-  (whenever the category ranks by it), metric values, and the movie file. Authors
-  alone may also revise the author list (refused if it would credit somebody
+  (whenever the category ranks by it), metric values, and the movie file.
+  Authors may also revise the author list (refused if it would credit somebody
   who already acted on the run) and manage **supplementary files** (add new,
   replace, or delete existing attachments; same validation and caps as
   submission's attachments, counted together; stored under `attachments/` with
   role `supplementary`).
-  An expert using the panel must state a public reason (8–500 chars) and can
+  **Steering Committee members and site-wide experts** may also revise a run's
+  author list through `/api/edit`, with a mandatory public reason (8–500 chars)
+  logged with the before/after author names in `edits.json` (and still subject
+  to the same non-author self-act conflict check); a Committee member without a
+  covering expert scope edits the author list alone. Scoped (game, group, or
+  system) experts using the panel must state a public reason (8–500 chars) and
   never touch the author list or the uploads; their changes log exactly like
   `/api/expert/edit` ones. Replacing a movie invalidates the live reproductions
   that synced the old file, but keeps those historical acts in the roster
@@ -803,8 +809,8 @@ This is what keeps replacing a video link from touching the scoring.
   the folder's commit history, and each run has its own audit log at
   `/runs/<id>/logs/` detailing its full history of edits, reports, cases,
   and moderation actions. **What may never be edited by anyone through
-  us**: the author list beyond the author's own logged self-edit path (who
-  made a thing is moderation's question), and forum posts. Bulk sweeps over
+  us**: the author list beyond the logged `/api/edit` path for the run's
+  authors, the Steering Committee, and site-wide experts, and forum posts. Bulk sweeps over
   member content are forbidden absolutely; problems with member content go
   through reports/cases/invalidation.
 
@@ -1705,9 +1711,11 @@ archivist, module responsibilities). What matters designwise:
   second copy to drift. The record comes from the archivist's checkout
   (`/api/run/record`, with who may do what); every panel is open and
   prefilled; the game is fixed; category and subcategory are changeable by
-  a covering expert only (their logged move edit); authors
-  alone change the author list and manage supplementary files (add, replace, delete); the movie file
-  stays, a covering expert may replace it; experts state their public
+  a covering expert only (their logged move edit); authors, the Steering
+  Committee, and site-wide experts may change the author list (non-authors
+  with a logged public reason; Committee members without a covering expert
+  scope edit the author list alone); authors alone manage supplementary files
+  (add, replace, delete); the movie file stays, a covering expert may replace it; non-authors state their public
   reason. "Save
   changes" asks the archivist first (dry run) and warns before an edit that
   voids the run's acts. No draft is kept in edit mode; "Discard changes"

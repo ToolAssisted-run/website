@@ -2846,17 +2846,23 @@ if (submitForm) {
           editRecord = j;
           editMay = j.may;
           var run = j.run;
-          var mayEdit = editMay.author || editMay.expert;
-          if (!mayEdit) {
+          const canEditRun = Boolean(editMay.author || editMay.expert);
+          const canEditAuthors = Boolean(editMay.authors || editMay.author);
+          if (!(canEditRun || canEditAuthors)) {
             byIdS('s-subtitle').textContent =
               'Only the authors of ' +
               editRunId +
               ', the experts covering ' +
               j.game.title +
-              ' may edit it.';
+              ', or the Steering Committee may edit it.';
             submitForm.hidden = true;
             return;
           }
+          const modeLabel = editMay.author
+            ? ''
+            : editMay.expert
+              ? ' · expert mode'
+              : ' · committee mode (author list only)';
           byIdS('s-subtitle').textContent =
             editRunId +
             ' · ' +
@@ -2867,7 +2873,7 @@ if (submitForm) {
                 return a.user;
               })
               .join(', ') +
-            (editMay.author ? '' : ' · expert mode');
+            modeLabel;
           // panel 1: the game is fixed; category and subcategory only for experts
           var expertish = editMay.expert;
           gameTitles[j.game.key] = gameTitles[j.game.key] || j.game.title;
@@ -2931,7 +2937,7 @@ if (submitForm) {
                 return a.user;
               })
             );
-          if (!editMay.author && !editMay.expert) {
+          if (!canEditAuthors) {
             pick.querySelector('.authsearch').disabled = true;
             pick.querySelectorAll('.authx').forEach(function (x) {
               x.disabled = true;
@@ -3073,6 +3079,22 @@ if (submitForm) {
             }
           }
           paintKind();
+          if (!canEditRun && canEditAuthors) {
+            // Steering Committee without a covering expert scope edits only the author list.
+            for (const ctrl of submitForm.querySelectorAll(
+              'input, select, textarea, button'
+            )) {
+              if (
+                ctrl.closest('.authpick') ||
+                ctrl.name === 'reason' ||
+                ctrl.id === 's-submit' ||
+                ctrl.id === 's-clear'
+              )
+                continue;
+              ctrl.disabled = true;
+            }
+            movieWrap.hidden = true;
+          }
           paintPanels();
         })
         .catch(function () {
@@ -3104,7 +3126,20 @@ if (submitForm) {
     var previewed = false;
     // why a step is not done, in a few words (the first broken step is
     // named beside Submit once later panels are open)
+    function isAuthorsOnlyEdit() {
+      return Boolean(
+        editRunId &&
+          editMay &&
+          !(editMay.author || editMay.expert) &&
+          editMay.authors
+      );
+    }
     function panelWhy(step) {
+      if (isAuthorsOnlyEdit()) {
+        if (step === 2) return 'name at least one author';
+        if (step === 6) return 'say why, publicly (at least 8 characters)';
+        return '';
+      }
       if (step === 1) {
         if (!gameSelect.value) return 'pick the game';
         if (!goalSelect.value) return 'pick the category';
@@ -3142,6 +3177,15 @@ if (submitForm) {
       6: 'Agreement',
     };
     function panelDone(step) {
+      if (isAuthorsOnlyEdit()) {
+        if (step === 2)
+          return Boolean(submitForm.querySelector('[name=authors]').value);
+        if (step === 6)
+          return (
+            submitForm.querySelector('[name=reason]').value.trim().length >= 8
+          );
+        return true;
+      }
       if (step === 1) {
         if (!gameSelect.value || !goalSelect.value) return false;
         if (!subWrap.hidden && !subSelect.value) return false;
@@ -3198,6 +3242,7 @@ if (submitForm) {
     // Whether a step is waiting on an in-flight check (encode verification or
     // movie inspection): waiting pauses Submit without flagging the step red.
     const panelWaiting = (step) => {
+      if (isAuthorsOnlyEdit()) return false;
       if (step === 2) {
         const encEl = document.getElementById('enc-status');
         if (encEl?.className === 'enc-wait') return true;
@@ -4002,10 +4047,20 @@ if (submitForm) {
       var submitBtn = document.getElementById('s-submit');
       var run = editRecord.run,
         expertish = editMay.expert;
+      const canEditRun = Boolean(editMay.author || editMay.expert);
+      const canEditAuthors = Boolean(editMay.authors || editMay.author);
       function revision(dry) {
         var fd = new FormData();
         fd.append('run', editRunId);
         if (dry) fd.append('dry_run', '1');
+        if (canEditAuthors)
+          fd.append(
+            'authors',
+            submitForm.querySelector('[name=authors]').value
+          );
+        const why = submitForm.querySelector('[name=reason]').value.trim();
+        if (why) fd.append('reason', why);
+        if (!canEditRun) return fd;
         [
           'encode',
           'emulator',
@@ -4023,11 +4078,6 @@ if (submitForm) {
         // the notes were shown in the current formatting, and come back so
         if (editRecord.notesFormat)
           fd.append('notesFormat', editRecord.notesFormat);
-        if (editMay.author)
-          fd.append(
-            'authors',
-            submitForm.querySelector('[name=authors]').value
-          );
         // the alternates, as a whole and in the order of the rows
         fd.append('alts', '1');
         altRows().forEach(function (row) {
@@ -4081,8 +4131,6 @@ if (submitForm) {
             fd.append('attachments_delete', name);
           });
         }
-        var why = submitForm.querySelector('[name=reason]').value.trim();
-        if (why) fd.append('reason', why);
         return fd;
       }
       const pickedMovie = movieInput.files?.[0];
@@ -4116,7 +4164,7 @@ if (submitForm) {
       const liveReproductions = (run.reproductions || []).filter(
         (r) => !r.invalidated
       ).length;
-      const mayRevise = editMay.author || editMay.expert;
+      const mayRevise = canEditRun || canEditAuthors;
       function sendRevision() {
         const fd = revision(false);
         if (hasFileChanges) {
