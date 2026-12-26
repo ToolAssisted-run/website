@@ -2,7 +2,9 @@
 import errno
 import os
 import pathlib
+import select
 import tempfile
+import time
 
 from flask import jsonify
 
@@ -62,6 +64,10 @@ def atomic_write_text(path, text, encoding='utf-8', stage_dir=None):
         with os.fdopen(fd, 'w', encoding=encoding) as fh:
             fh.write(text)
             fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
         os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, target)
         tmp_path = None
@@ -71,3 +77,32 @@ def atomic_write_text(path, text, encoding='utf-8', stage_dir=None):
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def read_line_deadline(stream, timeout):
+    """Read one newline-terminated UTF-8 line from a pipe stream without
+    blocking past `timeout` seconds even on partial lines.
+
+    Returns the decoded line (str), '' on EOF, or raises TimeoutError if the
+    deadline expires before a newline arrives. Uses unbuffered os.read() on
+    the underlying fd on POSIX (so callers should open the pipe with bufsize=0
+    or never mix buffered reads on the same stream)."""
+    if os.name != 'posix':
+        return stream.readline()
+    fd = stream.fileno()
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    chunks = bytearray()
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f'timed out reading line after {timeout:.1f}s')
+        ready, _, _ = select.select([fd], [], [], rem)
+        if not ready:
+            raise TimeoutError(f'timed out reading line after {timeout:.1f}s')
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return chunks.decode('utf-8', errors='replace')
+        chunks.extend(chunk)
+        nl = chunks.find(b'\n')
+        if nl != -1:
+            return chunks[:nl + 1].decode('utf-8', errors='replace')

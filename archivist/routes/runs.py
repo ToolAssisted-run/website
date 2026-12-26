@@ -32,6 +32,7 @@ from gitstore import (
 from notify import movie_md, member_md, notify_discord
 from records import append_role_event, covers_group, ensure_member, expert_covers, held_roles, is_uncl_run, load_groups, log_edit, log_edits, save_groups, sync_status
 from forumapi import create_game_topic, create_run_topic, ensure_game_topic, ensure_topic, move_game_tags, note_in_topic
+from routes import reading as reading_routes
 
 
 def latest_today():
@@ -91,7 +92,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return None, fail('you attached a movie file and called the run video-only; '
                         'pick one')
         if not has_movie and inspect_token:
-            hit = INSPECT_CACHE.get(inspect_token)
+            with reading_routes._cache_lock:
+                hit = INSPECT_CACHE.get(inspect_token)
             if not hit or time.monotonic() - hit[0] >= 300.0 or hit[1] != _inspect_owner_key():
                 return None, fail('the inspected movie cache expired; please re-attach the movie file and submit again')
             _ts, _owner, _fname, ext, movie_bytes, raw_parsed = hit
@@ -587,7 +589,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
 
         inspect_token = (submission.get('inspect_token') or '').strip()
         if inspect_token:
-            INSPECT_CACHE.pop(inspect_token, None)
+            with reading_routes._cache_lock:
+                INSPECT_CACHE.pop(inspect_token, None)
         notify_discord(f'\U0001f3ac New run archived: '
                        + movie_md(run, game['title']) + f' ({goal})',
                        wait_for=f'{SITE_URL}/runs/{run_id}/',
@@ -1476,6 +1479,13 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         edit_form = request.form
         dry_run = edit_form.get('dry_run') in ('1', 'true', 'yes')
         refresh_archive()
+        # Pre-fetch replacement verification encode thumbnail OUTSIDE gitstore.lock
+        # so a slow or hanging video host never stalls concurrent site writes.
+        if ((edit_form.get('kind') or '').strip() == 'run'
+                and (edit_form.get('field') or '').strip() == 'encode'):
+            pv = providers.resolve((edit_form.get('value') or '').strip())
+            if pv:
+                providers.thumbnail(pv['kind'], pv['id'], THUMB_MAX)
         with lock:
             locked_result = _locked_expert_edit(dry_run, edit_form)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
@@ -2599,7 +2609,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         ])
         commit_push(f'Edit {run_id}: {", ".join(changed)} by '
                     f'{"author" if is_author else "expert"} {user}\n\nVia: archivist',
-                    paths=[run_dir, 'edits.json'])
+                    paths=[run_dir, 'edits.json', 'authors'])
 
     def _apply_edit_fields(edit_form, run, run_dir, run_id, user, is_author,
                            dry_run, changed, befores):
@@ -2760,8 +2770,9 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         """
         edit_form = request.form
         dry_run = edit_form.get('dry_run') in ('1', 'true', 'yes')
-        if not dry_run:
-            _prewarm_edit_thumbnails(edit_form)
+        # Pre-warm changed encode thumbnails for BOTH dry runs and real saves
+        # so _locked_edit_run never performs outbound video-host I/O under lock.
+        _prewarm_edit_thumbnails(edit_form)
         with lock:
             locked_result = _locked_edit_run(dry_run, edit_form)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2

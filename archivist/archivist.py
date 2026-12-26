@@ -129,6 +129,7 @@ from notify import (
     replay_spool,
 )
 from records import (
+    _archive_write_json,
     already_covers,
     append_role_event,
     case_derived_status,
@@ -160,7 +161,9 @@ from records import (
     sync_status,
 )
 from forumapi import (
+    backfill_missing_topics,
     close_announce_topic,
+    discourse_circuit_status,
     _forum_get,
     avatar_for,
     committee_size,
@@ -563,6 +566,15 @@ def pace_gate(form, user, kind):
     cap, window = WRITE_PACE[kind]
     now = time.monotonic()
     with _pace_lock:
+        if len(_pace) > 4000:
+            # Prune expired pacing buckets so memory stays bounded over years.
+            for pk in list(_pace):
+                _, pwin = WRITE_PACE.get(pk[1], (1, 3600))
+                kept = [t for t in _pace[pk] if now - t < pwin]
+                if kept:
+                    _pace[pk] = kept
+                else:
+                    _pace.pop(pk, None)
         stamps = _pace.setdefault((user.lower(), kind), [])
         stamps[:] = [t for t in stamps if now - t < window]
         if len(stamps) >= cap:
@@ -600,12 +612,16 @@ def act_common(form):
         return fail(f'notes exceed {ACT_NOTES_MAX} characters'), None, None, None
     return None, run_dir, run, user
 
+_reconcile_state = {'thread': None, 'heartbeat': 0.0}
+_shutting_down = threading.Event()
+
+
 @app.get('/api/health')
 def health():
-    """Observable health status of the live origin and its background site builder."""
+    """Observable health status of the live origin, worker threads, and site builder."""
     import sitebuild
     import gitstore
-    st = dict(gitstore.sync_state)
+    st = gitstore.sync_snapshot()
     for k in ('unpushed_since', 'last_push', 'last_fetch'):
         if st.get(k):
             st[k] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(st[k]))
@@ -614,13 +630,45 @@ def health():
     bld = sitebuild.get_last()
     if bld.get('error'):
         bld['error'] = str(bld['error']).replace(str(ARCHIVE), '<archive>')[:200]
-    return jsonify({
-        'ok': True,
+    sync_t = gitstore.sync_thread_status()
+    build_t = sitebuild.thread_status()
+    rec_t = _reconcile_state['thread']
+    rec_info = {
+        'enabled': RECONCILE_SECONDS > 0,
+        'alive': bool(rec_t and rec_t.is_alive()) if RECONCILE_SECONDS > 0 else True,
+    }
+    cb_info = discourse_circuit_status()
+    degraded = []
+    threads_ok = True
+    if not sync_t['alive']:
+        degraded.append('thread-dead:archive-sync')
+        threads_ok = False
+    if build_t.get('enabled') and not build_t['alive']:
+        degraded.append('thread-dead:site-builder')
+        threads_ok = False
+    if rec_info['enabled'] and not rec_info['alive']:
+        degraded.append('thread-dead:reconcile')
+        threads_ok = False
+    if bld.get('ok') is False:
+        degraded.append('build-failed')
+    if st.get('diverged'):
+        degraded.append('sync-diverged')
+    elif st.get('error'):
+        degraded.append('sync-error')
+    if cb_info.get('open'):
+        degraded.append('discourse-circuit-open')
+    healthy = threads_ok and not _shutting_down.is_set()
+    payload = {
+        'ok': healthy,
+        'degraded': degraded,
         'build': bld,
         'serial': current_serial(),
         # writes commit here and go out to GitHub in the background
         'sync': st,
-    })
+        'threads': {'sync': sync_t, 'sitebuild': build_t, 'reconcile': rec_info},
+        'discourse_circuit': cb_info,
+    }
+    return jsonify(payload), (200 if healthy else 503)
 
 _build_wait_sem = threading.Semaphore(6)
 
@@ -651,9 +699,14 @@ def build_wait():
     if not _build_wait_sem.acquire(blocking=False):
         return jsonify({'ok': True, 'live': False, 'busy': True, 'serial': cur})
     try:
-        live = sitebuild.wait_for_serial(target, timeout=timeout)
-        cur = sitebuild.get_last().get('serial') or 0
-        return jsonify({'ok': True, 'live': live, 'serial': cur})
+        cur, live = sitebuild.wait_for_serial(target, timeout=timeout)
+        bld = sitebuild.get_last()
+        return jsonify({
+            'ok': True,
+            'live': bool(live),
+            'serial': int(cur or 0),
+            **({'build_error': True} if (not live and bld.get('ok') is False) else {}),
+        })
     finally:
         _build_wait_sem.release()
 
@@ -681,8 +734,9 @@ def form():
     Reads: nothing
     Answers: an HTML page
     """
-    games = sorted(f'{game_file.parent.parent.name}/{game_file.parent.name}'
-                  for game_file in ARCHIVE.glob('games/*/*/game.json'))
+    import gitstore
+    games_meta, _ = gitstore.index_snapshot_for_search()
+    games = sorted(games_meta.keys())
     return render_template('submit.html', games=games)
 
 def _attachment_content(name, data, suffix, movie_exts, attach_exts):
@@ -766,13 +820,89 @@ def read_attachments(existing=None, run_dir=None):
 # ---- visit counter: a public tally, not an archive fact ----
 # Counted when the run page's script pings in, so plain crawlers do not
 # inflate it. No auth: a visit is anonymous by nature and nothing but a
-# number is stored.
+# number is stored. Persisted via a debounced background flusher (+ shutdown
+# flush) and backed up to visits.json.bak so crashes never wipe view history.
 _visits_lock = threading.Lock()
-try:
-    _visits = json.loads(VISITS_FILE.read_text())
-except (OSError, ValueError):
-    _visits = {}
+_visits_dirty = threading.Event()
+_VISITS_FLUSH_SECONDS = float(os.environ.get('VISITS_FLUSH_SECONDS', '5'))
+_VISITS_BAK = VISITS_FILE.with_name(VISITS_FILE.name + '.bak')
+
+
+def _load_visits_dict(path):
+    raw = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(raw, dict):
+        raise ValueError('visits root must be a JSON object')
+    out = {}
+    for k, v in raw.items():
+        if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            out[k] = int(v)
+    return out
+
+
+def _init_visits():
+    if VISITS_FILE.is_file():
+        try:
+            return _load_visits_dict(VISITS_FILE)
+        except (OSError, ValueError) as exc:
+            LOG.error('visits file corrupt or unreadable (%s); checking backup', exc)
+            try:
+                if VISITS_FILE.stat().st_size > 0 and os.access(VISITS_FILE.parent, os.W_OK):
+                    quarantine = VISITS_FILE.with_name(f'{VISITS_FILE.name}.corrupt-{int(time.time())}')
+                    shutil.copy2(VISITS_FILE, quarantine)
+                    LOG.warning('quarantined corrupt visits file to %s', quarantine.name)
+            except OSError:
+                pass
+    if _VISITS_BAK.is_file():
+        try:
+            recovered = _load_visits_dict(_VISITS_BAK)
+            LOG.warning('recovered %d run visit counts from %s', len(recovered), _VISITS_BAK.name)
+            return recovered
+        except (OSError, ValueError) as exc:
+            LOG.warning('visits backup unreadable (%s)', exc)
+    return {}
+
+
+_visits = _init_visits()
 _visit_seen = {}   # (ip, run) -> monotonic time of the counted visit
+
+
+def _flush_visits_now():
+    with _visits_lock:
+        if not _visits_dirty.is_set():
+            return
+        payload = json.dumps(_visits)
+        _visits_dirty.clear()
+    try:
+        atomic_write_text(VISITS_FILE, payload)
+        if os.access(_VISITS_BAK.parent, os.W_OK):
+            try:
+                atomic_write_text(_VISITS_BAK, payload)
+            except OSError:
+                pass
+    except OSError as exc:
+        LOG.warning('visits file not writable: %s', exc)
+        _visits_dirty.set()
+
+
+def _visits_flush_loop():
+    while not _shutting_down.is_set():
+        _visits_dirty.wait(timeout=max(1.0, _VISITS_FLUSH_SECONDS))
+        if _visits_dirty.is_set():
+            if _VISITS_FLUSH_SECONDS > 0 and not _shutting_down.is_set():
+                time.sleep(min(_VISITS_FLUSH_SECONDS, 5.0))
+            _flush_visits_now()
+
+
+_visits_flusher_started = {'v': False}
+_visits_flusher_lock = threading.Lock()
+
+
+def _ensure_visits_flusher():
+    with _visits_flusher_lock:
+        if not _visits_flusher_started['v']:
+            _visits_flusher_started['v'] = True
+            threading.Thread(target=_visits_flush_loop, daemon=True, name='visits-flusher').start()
+
 
 def _expire_visit_addresses(now):
     """Bound the in-memory per-address visit deduplication window strictly."""
@@ -808,6 +938,7 @@ def visit():
             return jsonify({'ok': True, 'run': run_id, 'visits': _visits.get(run_id, 0)})
     if not find_run(run_id):
         return fail(f'unknown run {run_id}', 404)
+    first_file = not VISITS_FILE.exists()
     with _visits_lock:
         seen_at = _visit_seen.get((ip, run_id))
         if seen_at is not None and now - seen_at < 3600:
@@ -816,10 +947,11 @@ def visit():
         _expire_visit_addresses(now)
         _visits[run_id] = _visits.get(run_id, 0) + 1
         count = _visits[run_id]
-        try:
-            atomic_write_text(VISITS_FILE, json.dumps(_visits))
-        except OSError as exc:
-            LOG.warning('visits file not writable: %s', exc)
+        _visits_dirty.set()
+    if first_file or _VISITS_FLUSH_SECONDS <= 0:
+        _flush_visits_now()
+    else:
+        _ensure_visits_flusher()
     return jsonify({'ok': True, 'run': run_id, 'visits': count})
 
 def notify_edit(who, what, fields, voided=(), reason='', link=None):
@@ -922,15 +1054,18 @@ def _category_gate(form, need_expert=True):
 
 _search_cache = {'at': 0.0, 'members': [], 'games': [], 'runs': []}
 _search_lock = threading.Lock()
+_search_build_lock = threading.Lock()
 
 def _search_members():
     """Read member usernames for the search picker, skipping unreadable records."""
     members = []
-    for author_file in (ARCHIVE / 'authors').glob('*.json'):
-        try:
-            members.append(json.loads(author_file.read_text())['username'])
-        except (OSError, ValueError, KeyError):
-            continue
+    authors_dir = ARCHIVE / 'authors'
+    if authors_dir.is_dir():
+        for author_file in authors_dir.glob('*.json'):
+            try:
+                members.append(json.loads(author_file.read_text(encoding='utf-8'))['username'])
+            except (OSError, ValueError, KeyError):
+                continue
     return members
 
 def _search_groups():
@@ -938,63 +1073,51 @@ def _search_groups():
     groups_file = ARCHIVE / 'groups.json'
     if groups_file.exists():
         try:
-            return json.loads(groups_file.read_text()).get('groups', [])
-        except (ValueError, AttributeError):
+            return json.loads(groups_file.read_text(encoding='utf-8')).get('groups', [])
+        except (OSError, ValueError, AttributeError):
             pass
     return []
 
-def _search_games(group_of):
-    """Index visible game titles and their group for the pickers."""
-    games = []
-    for game_file in ARCHIVE.glob('games/*/*/game.json'):
-        try:
-            game = json.loads(game_file.read_text())
-        except (OSError, ValueError):
-            continue
-        if game.get('rejected') or game.get('removed'):
-            continue
-        key = f'{game_file.parent.parent.name}/{game_file.parent.name}'
-        games.append({'key': key, 'title': game.get('title', key),
-                      'system': game_file.parent.parent.name, 'group': group_of.get(key, '')})
-    return games
-
-def _search_runs(titles):
-    """Index runs using the game titles shown by the search picker."""
-    run_rows = []
-    for run_file in ARCHIVE.glob('games/*/*/runs/*/run.json'):
-        try:
-            run_doc = json.loads(run_file.read_text())
-        except (OSError, ValueError):
-            continue
-        goal_txt = (run_doc.get('category') or {}).get('goal', '')
-        run_rows.append({'key': run_doc.get('id', run_file.parent.name),
-                         'title': f"{titles.get(run_doc.get('game'), run_doc.get('game', ''))} \u00b7 {goal_txt}",
-                         'system': (run_doc.get('game') or '/').split('/')[0], 'group': ''})
-    return run_rows
-
 def _search_index():
-    """Members and games, as the pickers search them (issue #56): read from
-    the checkout and kept for 20 s, so typing never hits the disk per key."""
+    """Members, games and runs, as the pickers search them (issue #56):
+    derived from gitstore's in-memory archive index with singleflight caching
+    so typing never triggers full-archive filesystem glob storms."""
     now = time.monotonic()
     with _search_lock:
         if now - _search_cache['at'] <= 20 and _search_cache['at'] > 0:
             return dict(_search_cache)
-    refresh_archive()
-    members = _search_members()
-    groups = _search_groups()
-    group_of = {k: gr['key'] for gr in groups for k in gr.get('games', [])}
-    games = _search_games(group_of)
-    titles = {g['key']: g['title'] for g in games}
-    run_rows = _search_runs(titles)
-    snapshot = {
-        'at': now,
-        'members': sorted(members, key=str.lower),
-        'games': sorted(games, key=lambda g: g['title'].lower()),
-        'runs': sorted(run_rows, key=lambda x: x['key']),
-    }
-    with _search_lock:
-        _search_cache.update(snapshot)
-    return snapshot
+    with _search_build_lock:
+        now = time.monotonic()
+        with _search_lock:
+            if now - _search_cache['at'] <= 20 and _search_cache['at'] > 0:
+                return dict(_search_cache)
+        refresh_archive()
+        import gitstore
+        games_meta, run_summary = gitstore.index_snapshot_for_search()
+        members = _search_members()
+        groups = _search_groups()
+        group_of = {k: gr['key'] for gr in groups for k in gr.get('games', [])}
+        games = [
+            {'key': key, 'title': meta['title'], 'system': meta['system'],
+             'group': group_of.get(key, '')}
+            for key, meta in games_meta.items() if not meta.get('hidden')
+        ]
+        titles = {g['key']: g['title'] for g in games}
+        run_rows = [
+            {'key': rid,
+             'title': f"{titles.get(gkey, gkey)} \u00b7 {goal_txt}",
+             'system': (gkey or '/').split('/')[0], 'group': ''}
+            for rid, (gkey, goal_txt) in run_summary.items()
+        ]
+        snapshot = {
+            'at': time.monotonic(),
+            'members': sorted(members, key=str.lower),
+            'games': sorted(games, key=lambda g: g['title'].lower()),
+            'runs': sorted(run_rows, key=lambda x: x['key']),
+        }
+        with _search_lock:
+            _search_cache.update(snapshot)
+        return snapshot
 
 # ---- is a name free, taken, or held for somebody? ----
 _name_seen = {}          # name -> (answered at, state), a minute's memory
@@ -1371,7 +1494,8 @@ def spawn_site_sync(ref=None):
     if how == 'sudo':
         unit = ['sudo', '-n'] + unit
     try:
-        subprocess.Popen(unit + argv, start_new_session=True)
+        proc = subprocess.Popen(unit + argv, start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True, name='reap-site-sync').start()
         return {'root': 'systemd-run', 'sudo': 'sudo systemd-run',
                 'direct': 'detached'}[how]
     except (OSError, subprocess.SubprocessError) as exc:      # noqa: BLE001
@@ -1532,8 +1656,7 @@ def record_comment(post, event):
                                                    'post': number})
             verb = 'Comment'
         rj_path = run_dir / 'run.json'
-        rj_path.write_text(json.dumps(
-            {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
+        _archive_write_json(rj_path, {k: v for k, v in run.items() if not k.startswith('_')})
         commit_push(f'{verb} {run["id"]}: by {user}\n\n'
                     f'Forum post {number} in topic {topic_id}\nVia: archivist (forum hook)',
                     paths=[rj_path])
@@ -1642,21 +1765,29 @@ GRANT_WORDS = ('grant', 'appoint', 'yes', 'approve', 'in favour', 'in favor', 'f
 
 
 _dumps_pulled = {'t': 0.0}
+_dumps_lock = threading.Lock()
 
 def _refresh_dumps():
     """Pull the tasvideos-backup checkout so freshly published movies become
-    importable; best-effort, at most once per 10 minutes."""
-    if time.time() - _dumps_pulled['t'] < 600:
+    importable; serialized with _dumps_lock, at most once per 10 minutes."""
+    now = time.monotonic()
+    if _dumps_pulled['t'] > 0 and now - _dumps_pulled['t'] < 600:
         return
-    _dumps_pulled['t'] = time.time()
     if not (DUMPS_DIR / '.git').exists():
         return
-    try:
-        subprocess.run(['git', '-C', str(DUMPS_DIR), 'pull', '--ff-only', '-q'],
-                       timeout=120, check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+    with _dumps_lock:
+        now = time.monotonic()
+        if _dumps_pulled['t'] > 0 and now - _dumps_pulled['t'] < 600:
+            return
+        try:
+            r = subprocess.run(['git', '-C', str(DUMPS_DIR), 'pull', '--ff-only', '-q'],
+                               timeout=60, check=False, capture_output=True, text=True)
+            if r.returncode != 0:
+                LOG.warning('tasvideos-dumps refresh exited %s: %s',
+                            r.returncode, (r.stderr or r.stdout or '').strip()[:200])
+        except Exception as exc:                               # noqa: BLE001
+            LOG.warning('tasvideos-dumps refresh failed: %s', exc)
+        _dumps_pulled['t'] = time.monotonic()
 
 def _import_identity():
     """Self-service import is session-only: the logged-in member must BE the
@@ -1690,19 +1821,12 @@ INSPECT_CACHE = {}      # token -> (when, owner_key, filename, ext, movie_bytes,
 
 
 def reconcile_loop():
-    """Keep the forum groups matching the record, without anybody asking.
-
-    A grant publishes itself, so this is only here for drift from the other
-    side: somebody editing a group in the Discourse admin, or a group that was
-    changed while this service was down. It is deliberately not a person's
-    action and carries no identity, because it is not a decision: publishing
-    cannot write to the archive, so the worst an automatic run can do is
-    correct the projection. Anything it changed is worth saying out loud,
-    since a group that keeps drifting means somebody is trying to grant a role
-    the wrong way.
-    """
+    """Keep the forum groups matching the record, move moved-game tags, and
+    backfill forum topics missed during brief Discourse outages."""
+    _reconcile_state['heartbeat'] = time.monotonic()
     while True:
         time.sleep(RECONCILE_SECONDS)
+        _reconcile_state['heartbeat'] = time.monotonic()
         if not DISCOURSE_KEY:
             continue
         try:
@@ -1713,6 +1837,8 @@ def reconcile_loop():
                     LOG.warning('reconcile %s: %s', role, entry)
             # a game that moved since the last pass takes its forum tag along
             move_game_tags()
+            # backfill any runs submitted while Discourse was briefly down
+            backfill_missing_topics(max_per_pass=4)
         except Exception as exc:                                 # noqa: BLE001
             LOG.warning('reconcile failed: %s', exc)
 
@@ -1789,9 +1915,30 @@ reading_routes.register(app,
 )
 
 def _drain_and_exit(signum, frame):
-    """A stop lets the write in progress finish and its answer go out."""
-    lock.acquire(timeout=60)
-    time.sleep(1.5)
+    """Graceful shutdown: finish any active archive write, flush operational
+    state (visits.json), stop persistent helper subprocesses, and wait briefly
+    for any in-flight git sync before exiting."""
+    _shutting_down.set()
+    acquired = lock.acquire(timeout=60)
+    if not acquired:
+        LOG.error('shutdown timed out waiting 60s for archive lock; exiting anyway')
+    try:
+        _flush_visits_now()
+    except Exception:                                          # noqa: BLE001
+        pass
+    try:
+        import sitebuild
+        sitebuild.stop()
+    except Exception:                                          # noqa: BLE001
+        pass
+    try:
+        import gitstore
+        gitstore.close_vhost()
+        if gitstore._sync_exec_lock.acquire(timeout=10):
+            gitstore._sync_exec_lock.release()
+    except Exception:                                          # noqa: BLE001
+        pass
+    time.sleep(0.5)
     logging.shutdown()
     try:
         sys.stdout.flush()
@@ -1804,7 +1951,9 @@ def _drain_and_exit(signum, frame):
 if __name__ == '__main__':
     signal.signal(signal.SIGTERM, _drain_and_exit)
     if RECONCILE_SECONDS > 0:
-        threading.Thread(target=reconcile_loop, daemon=True).start()
+        _rt = threading.Thread(target=reconcile_loop, daemon=True, name='reconcile')
+        _reconcile_state['thread'] = _rt
+        _rt.start()
     # and once now, so a game moved while the service was down is not left
     # waiting for the first reconcile pass
     threading.Thread(target=move_game_tags, daemon=True).start()

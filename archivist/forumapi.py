@@ -14,6 +14,7 @@ import os
 import pathlib
 import re
 import secrets
+import select
 import shutil
 import ssl
 import subprocess
@@ -28,6 +29,7 @@ from settings import (
     ARCHIVE_TREE_URL,
     BOT_USER,
     COMMITTEE_GROUP,
+    DISCOURSE_ADMIN_USER,
     DISCOURSE_API_HOST,
     DISCOURSE_API_URL,
     DISCOURSE_KEY,
@@ -40,17 +42,58 @@ from settings import (
     USER_AGENT,
 )
 from identity import (
-    _renames,
     forum_name,
+    invalidate_renames,
     mask_email,
 )
 from records import (
+    _archive_write_json,
     held_roles,
 )
 
 _forum_tls = threading.local()
-_FORUM_KEEPALIVE_IDLE = 30.0
+_FORUM_KEEPALIVE_IDLE = 15.0
 _SSL_CTX = ssl.create_default_context()
+
+# Lightweight Discourse circuit breaker: when Discourse is down or rebuilding,
+# interactive routes (/api/discussion, /api/me avatars, /api/name/status) fail
+# fast in <1ms instead of piling all 16 Waitress threads onto 20-40s timeouts.
+_cb_lock = threading.Lock()
+_cb = {'fails': 0, 'open_until': 0.0}
+_CB_FAIL_THRESHOLD = 3
+_CB_OPEN_SECONDS = 20.0
+
+
+class DiscourseCircuitOpen(OSError):
+    """Raised immediately when the Discourse circuit breaker is open."""
+
+
+def discourse_circuit_status():
+    """Health report for the Discourse circuit breaker."""
+    now = time.monotonic()
+    with _cb_lock:
+        rem = max(0.0, _cb['open_until'] - now)
+        return {'open': rem > 0, 'fails': _cb['fails'], 'retry_in': round(rem, 1)}
+
+
+def _cb_record_success():
+    with _cb_lock:
+        _cb['fails'] = 0
+        _cb['open_until'] = 0.0
+
+
+def _cb_record_failure():
+    now = time.monotonic()
+    with _cb_lock:
+        _cb['fails'] += 1
+        if _cb['fails'] >= _CB_FAIL_THRESHOLD:
+            _cb['open_until'] = now + _CB_OPEN_SECONDS
+
+
+def _cb_is_open():
+    now = time.monotonic()
+    with _cb_lock:
+        return now < _cb['open_until']
 
 
 def _close_forum_conn():
@@ -65,13 +108,26 @@ def _close_forum_conn():
     _forum_tls.conn_at = 0.0
 
 
-def _get_forum_conn(parsed, timeout):
+def _sock_is_stale(conn):
+    """Return True if an idle keep-alive socket has EOF/RST waiting to be read."""
+    sock = getattr(conn, 'sock', None)
+    if sock is None:
+        return False
+    try:
+        r, _, _ = select.select([sock], [], [], 0)
+        return bool(r)
+    except Exception:                                          # noqa: BLE001
+        return True
+
+
+def _get_forum_conn(parsed, timeout, check_liveness=False):
     key = (parsed.scheme, parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80))
     now = time.monotonic()
     conn = getattr(_forum_tls, 'conn', None)
     if (conn is not None
             and getattr(_forum_tls, 'conn_key', None) == key
-            and now - getattr(_forum_tls, 'conn_at', 0.0) < _FORUM_KEEPALIVE_IDLE):
+            and now - getattr(_forum_tls, 'conn_at', 0.0) < _FORUM_KEEPALIVE_IDLE
+            and (not check_liveness or not _sock_is_stale(conn))):
         conn.timeout = timeout
         return conn
     _close_forum_conn()
@@ -85,13 +141,16 @@ def _get_forum_conn(parsed, timeout):
     return conn
 
 
-def forum_http(path, method='GET', body=None, headers=None, timeout=20):
+def forum_http(path, method='GET', body=None, headers=None, timeout=20,
+               use_circuit=False, keepalive=True):
     """Issue a Discourse API request over DISCOURSE_API_URL with thread-local
     HTTP/1.1 keep-alive pooling. Raises urllib.error.HTTPError on 4xx/5xx."""
+    if use_circuit and _cb_is_open():
+        raise DiscourseCircuitOpen('forum circuit open (temporarily unavailable)')
     parsed = urllib.parse.urlparse(DISCOURSE_API_URL)
     base_path = parsed.path.rstrip('/')
     full_path = base_path + (path if path.startswith('/') else '/' + path)
-    hdrs = {'User-Agent': USER_AGENT, 'Connection': 'keep-alive'}
+    hdrs = {'User-Agent': USER_AGENT, 'Connection': 'keep-alive' if keepalive else 'close'}
     if DISCOURSE_API_HOST:
         hdrs['Host'] = DISCOURSE_API_HOST
     if headers:
@@ -99,9 +158,10 @@ def forum_http(path, method='GET', body=None, headers=None, timeout=20):
     if body is not None:
         hdrs.setdefault('Content-Length', str(len(body)))
 
-    attempts = 2 if method in ('GET', 'HEAD') else 1
+    is_idempotent = method in ('GET', 'HEAD')
+    attempts = 2 if is_idempotent else 1
     for attempt in range(attempts):
-        conn = _get_forum_conn(parsed, timeout)
+        conn = _get_forum_conn(parsed, timeout, check_liveness=not is_idempotent)
         try:
             conn.request(method, full_path, body=body, headers=hdrs)
             resp = conn.getresponse()
@@ -110,8 +170,14 @@ def forum_http(path, method='GET', body=None, headers=None, timeout=20):
             reason = resp.reason
             resp_hdrs = resp.headers
             _forum_tls.conn_at = time.monotonic()
-            if resp.will_close or (resp_hdrs.get('Connection') or '').lower() == 'close':
+            if (not keepalive or resp.will_close
+                    or (resp_hdrs.get('Connection') or '').lower() == 'close'):
                 _close_forum_conn()
+            if status >= 500:
+                _cb_record_failure()
+                raise urllib.error.HTTPError(
+                    f'{DISCOURSE_URL}{path}', status, reason, resp_hdrs, io.BytesIO(raw))
+            _cb_record_success()
             if status >= 400:
                 raise urllib.error.HTTPError(
                     f'{DISCOURSE_URL}{path}', status, reason, resp_hdrs, io.BytesIO(raw))
@@ -123,41 +189,53 @@ def forum_http(path, method='GET', body=None, headers=None, timeout=20):
             _close_forum_conn()
             if attempt + 1 < attempts:
                 continue
+            _cb_record_failure()
             raise
         except Exception:
             _close_forum_conn()
+            _cb_record_failure()
             raise
 
 
-avatar_cache = {}   # user_lower -> (url_or_None, expires)
+avatar_cache = {}   # user_lower -> (url_or_None, expires_mono)
 _avatar_refreshing = set()
+_avatar_inflight = {}  # user_lower -> threading.Event (cold-miss singleflight)
 _avatar_lock = threading.Lock()
 
 
-def _fetch_avatar_url(user):
+def _fetch_avatar_url(user, close_conn=False):
     url = None
     try:
         raw = forum_http(
             f'/u/{urllib.parse.quote(user, safe="")}.json',
             headers={'User-Agent': 'toolAssisted.run archivist (avatar)'},
-            timeout=6)
+            timeout=5, use_circuit=True, keepalive=not close_conn)
         tmpl = json.loads(raw)['user']['avatar_template']
         url = (DISCOURSE_URL + tmpl if tmpl.startswith('/') else tmpl).replace('{size}', '48')
     except Exception:
         pass
+    finally:
+        if close_conn:
+            _close_forum_conn()
+    key = user.lower()
     with _avatar_lock:
         if len(avatar_cache) > 4000:
             avatar_cache.clear()
-        avatar_cache[user.lower()] = (url, time.time() + 3600)
-        _avatar_refreshing.discard(user.lower())
+        avatar_cache[key] = (url, time.monotonic() + (3600 if url is not None else 120))
+        _avatar_refreshing.discard(key)
+        ev = _avatar_inflight.pop(key, None)
+        if ev is not None:
+            ev.set()
     return url
 
 
 def avatar_for(user):
     """Small avatar URL from the forum's public profile, cached an hour
-    with stale-while-revalidate refresh so /api/me never stalls on expiry."""
-    now = time.time()
+    with stale-while-revalidate refresh and cold-miss singleflight so /api/me
+    never stalls or thundering-herds on expiry."""
+    now = time.monotonic()
     key = user.lower()
+    wait_ev = None
     with _avatar_lock:
         hit = avatar_cache.get(key)
         if hit and hit[1] > now:
@@ -165,8 +243,17 @@ def avatar_for(user):
         if hit is not None:
             if key not in _avatar_refreshing:
                 _avatar_refreshing.add(key)
-                threading.Thread(target=_fetch_avatar_url, args=(user,), daemon=True).start()
+                threading.Thread(target=_fetch_avatar_url, args=(user, True), daemon=True).start()
             return hit[0]
+        if key in _avatar_inflight:
+            wait_ev = _avatar_inflight[key]
+        else:
+            _avatar_inflight[key] = threading.Event()
+    if wait_ev is not None:
+        wait_ev.wait(timeout=6.0)
+        with _avatar_lock:
+            hit = avatar_cache.get(key)
+            return hit[0] if hit else None
     return _fetch_avatar_url(user)
 
 
@@ -271,21 +358,22 @@ def ensure_game_topic(system, slug, title):
     forum = create_game_topic(system, slug, game.get('title') or title)
     if forum:
         game['forum'] = forum
-        gfile.write_text(json.dumps(game, indent=1) + '\n')
+        _archive_write_json(gfile, game)
         return forum['url']
     return None
 
-def discourse_api(path, method='GET', payload=None):
+def discourse_api(path, method='GET', payload=None, timeout=20, use_circuit=False):
     """Send a Discourse API request and decode its response."""
     body = json.dumps(payload).encode() if payload is not None else None
     raw = forum_http(
         path, method=method, body=body,
-        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86',
+        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': DISCOURSE_ADMIN_USER,
                  'Content-Type': 'application/json'},
-        timeout=20)
+        timeout=timeout, use_circuit=use_circuit)
     return json.loads(raw or b'{}')
 
 _moved_tags_done = set()   # old tags moved, or found never made, in this process
+_moved_tags_lock = threading.Lock()
 
 def move_game_tags():
     """A game that moved to another address takes its forum home with it.
@@ -311,7 +399,9 @@ def move_game_tags():
         new_tag = f'{gfile.parent.parent.name}-{gfile.parent.name}'[:60]
         for old in former:
             old_tag = old.replace('/', '-', 1)[:60]
-            if old_tag == new_tag or old_tag in _moved_tags_done:
+            with _moved_tags_lock:
+                already = (old_tag == new_tag or old_tag in _moved_tags_done)
+            if already:
                 continue
             how = 'renamed'
             try:
@@ -334,11 +424,15 @@ def move_game_tags():
             except Exception as exc:                              # noqa: BLE001
                 LOG.warning('forum tag %s to %s: %s', old_tag, new_tag, exc)
                 continue
-            _moved_tags_done.add(old_tag)
+            with _moved_tags_lock:
+                _moved_tags_done.add(old_tag)
             if how:
                 LOG.info('forum tag %s %s to %s', old_tag, how, new_tag)
                 moved.append((old_tag, new_tag, how))
     return moved
+
+_reserved_write_lock = threading.Lock()
+
 
 def _put_reserved_usernames(value):
     """Write the forum's reserved-name list, pipe separated."""
@@ -346,7 +440,7 @@ def _put_reserved_usernames(value):
         '/admin/site_settings/reserved_usernames',
         method='PUT',
         body=urllib.parse.urlencode({'reserved_usernames': value}).encode(),
-        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86',
+        headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': DISCOURSE_ADMIN_USER,
                  'Content-Type': 'application/x-www-form-urlencoded'},
         timeout=20)
 
@@ -355,62 +449,51 @@ def unlock_forum_username(claimant, tv_user):
     """After an attested claim: free the held name and rename the claimant's
     forum account to it. Returns (renamed, note).
 
-    The reservation IS the name's protection, and dropping it is what lets
-    the rename land, so a rename that fails afterwards has to put it back.
-    One did not. The forum refused a two-character name because its own
-    minimum was three, the reservation stayed dropped, and a name the
-    archive already treated as somebody's sat registerable by anybody for
-    two hours. Whoever took it would have been read as that member, since
-    the record is keyed on the name.
-
-    `renamed` is returned because the member is told what happened: a PM
-    saying the account has been renamed, sent when it has not, is how the
-    person stops looking.
+    Serialized with _reserved_write_lock so concurrent claim approvals never
+    clobber each other's updates to Discourse's pipe-separated reserved list.
     """
-    _renames['built'] = False   # the author record naming the claimant is written
+    invalidate_renames()   # the author record naming the claimant is written
     if not DISCOURSE_KEY:
         return False, 'forum key missing; rename skipped'
     new_name = forum_name(tv_user)
     if claimant.lower() == new_name.lower():
         return True, 'already using the name'
-    reserved_before = None
-    try:
-        # drop the name from the reserved list so the rename can land
-        settings = discourse_api('/admin/site_settings.json')
-        reserved_before = next((s.get('value') or '' for s in settings['site_settings']
-                                if s['setting'] == 'reserved_usernames'), '')
-        entries = [e for e in reserved_before.split('|')
-                   if e and e.lower() != tv_user.lower()
-                   and e.lower() != new_name.lower()]
-        _put_reserved_usernames('|'.join(entries))
-        discourse_api(f'/u/{urllib.parse.quote(claimant, safe="")}/preferences/username.json',
-                      'PUT', {'new_username': new_name})
-        # The rename frees the name the claimant used to hold, and
-        # session_user() resolves that name through claimedBy to the one they
-        # hold now: whoever registered it next would be read as them, with
-        # their likes, their verifications and their imports. So the old name
-        # is held exactly as the claimed one was.
+    with _reserved_write_lock:
+        reserved_before = None
         try:
-            if claimant.lower() not in {e.lower() for e in entries}:
-                _put_reserved_usernames('|'.join(entries + [claimant]))
-            held = f', {claimant} held'
-        except Exception as holding:                            # noqa: BLE001
-            LOG.error('claim rename %s -> %s: freed name not held: %s',
-                      claimant, new_name, holding)
-            held = (f', but {claimant} is NOT held ({holding}): until an admin '
-                    f'reserves it, registering it would act as {new_name}')
-        return True, f'forum account renamed to {new_name}{held}'
-    except Exception as e:                                      # noqa: BLE001
-        note = f'rename failed ({e})'
-        if reserved_before is not None:
+            # drop the name from the reserved list so the rename can land
+            settings = discourse_api('/admin/site_settings.json')
+            reserved_before = next((s.get('value') or '' for s in settings['site_settings']
+                                    if s['setting'] == 'reserved_usernames'), '')
+            entries = [e for e in reserved_before.split('|')
+                       if e and e.lower() != tv_user.lower()
+                       and e.lower() != new_name.lower()]
+            _put_reserved_usernames('|'.join(entries))
+            discourse_api(f'/u/{urllib.parse.quote(claimant, safe="")}/preferences/username.json',
+                          'PUT', {'new_username': new_name})
             try:
-                _put_reserved_usernames(reserved_before)
-                note += f'; {new_name} is reserved again'
-            except Exception as putting_back:                   # noqa: BLE001
-                note += (f'; AND IT IS NO LONGER RESERVED ({putting_back}): until an '
-                         f'admin puts it back, anybody can register {new_name}')
-        LOG.error('claim rename %s -> %s: %s', claimant, new_name, note)
-        return False, note + '; an admin can rename manually'
+                if claimant.lower() not in {e.lower() for e in entries}:
+                    _put_reserved_usernames('|'.join(entries + [claimant]))
+                held = f', {claimant} held'
+            except Exception as holding:                        # noqa: BLE001
+                LOG.error('claim rename %s -> %s: freed name not held: %s',
+                          claimant, new_name, holding)
+                held = (f', but {claimant} is NOT held ({holding}): until an admin '
+                        f'reserves it, registering it would act as {new_name}')
+            with _reserved_lock:
+                _reserved['at'] = 0.0
+            return True, f'forum account renamed to {new_name}{held}'
+        except Exception as e:                                  # noqa: BLE001
+            note = f'rename failed ({e})'
+            if reserved_before is not None:
+                try:
+                    _put_reserved_usernames(reserved_before)
+                    note += f'; {new_name} is reserved again'
+                except Exception as putting_back:               # noqa: BLE001
+                    note += (f'; AND IT IS NO LONGER RESERVED ({putting_back}): until an '
+                             f'admin puts it back, anybody can register {new_name}')
+            LOG.error('claim rename %s -> %s: %s', claimant, new_name, note)
+            return False, note + '; an admin can rename manually'
 
 # ---- the reserved list: names nobody but their owner may register ----
 # Every author name from the imported corpus is reserved in Discourse, which
@@ -418,30 +501,35 @@ def unlock_forum_username(claimant, tv_user):
 # already registered ("Not available. Try Nymx1?"). The list is what tells
 # the two apart, so the signup form can say which one it is.
 _reserved = {'at': 0.0, 'names': None}
+_reserved_lock = threading.Lock()
+_reserved_fetch_lock = threading.Lock()
 RESERVED_TTL = 600           # ten minutes; the list changes when a claim lands
 
 def reserved_usernames():
-    """The forum's reserved names, lowercased, cached.
-
-    None when the forum has never answered: not knowing is its own state and
-    must not be read as "free". Wildcard entries (Discourse's own patterns,
-    which carry a *) are kept as they are, so they match no plain name: a
-    name refused by a pattern is refused by policy, not held for anybody.
-    """
+    """The forum's reserved names, lowercased, cached with singleflight."""
     now = time.monotonic()
-    if _reserved['names'] is not None and now - _reserved['at'] < RESERVED_TTL:
-        return _reserved['names']
+    with _reserved_lock:
+        if _reserved['names'] is not None and now - _reserved['at'] < RESERVED_TTL:
+            return _reserved['names']
+        stale = _reserved['names']
     if not DISCOURSE_KEY:
-        return _reserved['names']
-    try:
-        settings = discourse_api('/admin/site_settings.json')
-    except Exception:                                          # noqa: BLE001
-        return _reserved['names']                  # a stale list beats a wrong answer
-    raw = next((s.get('value') or '' for s in settings.get('site_settings', [])
-                if s.get('setting') == 'reserved_usernames'), '')
-    _reserved.update({'at': now, 'names': {e.strip().lower()
-                                           for e in raw.split('|') if e.strip()}})
-    return _reserved['names']
+        return stale
+    with _reserved_fetch_lock:
+        now = time.monotonic()
+        with _reserved_lock:
+            if _reserved['names'] is not None and now - _reserved['at'] < RESERVED_TTL:
+                return _reserved['names']
+            stale = _reserved['names']
+        try:
+            settings = discourse_api('/admin/site_settings.json', timeout=8, use_circuit=True)
+        except Exception:                                      # noqa: BLE001
+            return stale                  # a stale list beats a wrong answer
+        raw = next((s.get('value') or '' for s in settings.get('site_settings', [])
+                    if s.get('setting') == 'reserved_usernames'), '')
+        names = {e.strip().lower() for e in raw.split('|') if e.strip()}
+        with _reserved_lock:
+            _reserved.update({'at': time.monotonic(), 'names': names})
+        return names
 
 def forum_account_exists(username):
     """True, False, or None when the forum could not be asked.
@@ -451,7 +539,8 @@ def forum_account_exists(username):
     as "no such account".
     """
     try:
-        discourse_api(f'/u/{urllib.parse.quote(username, safe="")}.json')
+        discourse_api(f'/u/{urllib.parse.quote(username, safe="")}.json',
+                      timeout=6, use_circuit=True)
         return True
     except urllib.error.HTTPError as e:
         return False if e.code == 404 else None
@@ -694,64 +783,202 @@ def close_announce_topic(topic_id, note):
     except Exception as e:                                     # noqa: BLE001
         return f'could not close topic {topic_id} ({e})'
 
+def prepare_imported_topics(archive, run_ids):
+    """Create Discourse topics for imported runs OUTSIDE gitstore.lock.
+
+    Returns {run_id: {'run_forum': {...}, 'game_key': 'sys/slug', 'game_forum': {...} or None}}.
+    """
+    if not DISCOURSE_KEY or not run_ids:
+        return {}
+    planned = {}
+    game_topics = {}
+    for rid in run_ids:
+        for rj in archive.glob(f'games/*/*/runs/{rid}/run.json'):
+            try:
+                run = json.loads(rj.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if run.get('forum'):
+                continue
+            gkey = run.get('game') or ''
+            if '/' not in gkey:
+                continue
+            system, slug = gkey.split('/', 1)
+            gfile = archive / 'games' / system / slug / 'game.json'
+            gdoc = {}
+            if gfile.is_file():
+                try:
+                    gdoc = json.loads(gfile.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    gdoc = {}
+            title = gdoc.get('title', slug)
+            gforum = None
+            if not gdoc.get('forum') and gkey not in game_topics:
+                gforum = create_game_topic(system, slug, title)
+                game_topics[gkey] = gforum
+            else:
+                gforum = game_topics.get(gkey)
+            goal = (run.get('category') or {}).get('goal', '')
+            authors = [a['user'] for a in run.get('authors', [])]
+            rforum = create_run_topic(
+                rid, title, system, slug, goal, authors,
+                kind='imported',
+                imported_source=(run.get('imported') or {}).get('source', ''))
+            if rforum or gforum:
+                planned[rid] = {'run_forum': rforum, 'game_key': gkey, 'game_forum': gforum}
+    return planned
+
+
+def apply_prepared_topics(archive, planned):
+    """Write previously created Discourse topic metadata into run.json/game.json
+    under gitstore.lock. Returns (made_count, touched_paths)."""
+    made = 0
+    touched = []
+    done_games = set()
+    for rid, info in (planned or {}).items():
+        gkey = info.get('game_key') or ''
+        gforum = info.get('game_forum')
+        if gforum and gkey and gkey not in done_games:
+            gfile = archive / 'games' / gkey / 'game.json'
+            if gfile.is_file():
+                try:
+                    gdoc = json.loads(gfile.read_text(encoding='utf-8'))
+                    if not gdoc.get('forum'):
+                        gdoc['forum'] = gforum
+                        _archive_write_json(gfile, gdoc)
+                        touched.append(gfile)
+                    done_games.add(gkey)
+                except (OSError, ValueError):
+                    pass
+        rforum = info.get('run_forum')
+        if rforum:
+            for rj in archive.glob(f'games/*/*/runs/{rid}/run.json'):
+                try:
+                    run = json.loads(rj.read_text(encoding='utf-8'))
+                    if not run.get('forum'):
+                        run['forum'] = rforum
+                        _archive_write_json(rj, run)
+                        touched.append(rj)
+                        made += 1
+                except (OSError, ValueError):
+                    pass
+    return made, touched
+
+
 def topics_for_imported(archive, run_ids):
     """Imported runs are real published works, so they get a discussion topic
     even while native test submissions deliberately do not."""
-    made = 0
-    for rid in run_ids:
-        for rj in archive.glob(f'games/*/*/runs/{rid}/run.json'):
-            run = json.loads(rj.read_text())
-            if run.get('forum'):
-                continue
-            system, slug = run['game'].split('/')
-            gfile = archive / 'games' / system / slug / 'game.json'
-            title = json.loads(gfile.read_text()).get('title', slug) if gfile.exists() else slug
-            goal = (run.get('category') or {}).get('goal', '')
-            authors = [a['user'] for a in run.get('authors', [])]
-            ensure_game_topic(system, slug, title)
-            if ensure_topic(run, title, system, slug, goal, authors, kind='imported'):
-                rj.write_text(json.dumps(run, indent=1) + '\n')
-                made += 1
+    planned = prepare_imported_topics(archive, run_ids)
+    made, _ = apply_prepared_topics(archive, planned)
     return made
+
+
+def backfill_missing_topics(max_per_pass=4):
+    """Backfill forum topics for non-withdrawn native/imported runs or active
+    games that were archived while Discourse was briefly unreachable.
+
+    Creates topics outside gitstore.lock, then commits the metadata atomically
+    in one commit under gitstore.lock. Best-effort and bounded per reconcile pass.
+    """
+    if not DISCOURSE_KEY or _cb_is_open():
+        return 0
+    import gitstore
+    candidates = []
+    for rj in sorted(ARCHIVE.glob('games/*/*/runs/*/run.json')):
+        if len(candidates) >= max_per_pass:
+            break
+        try:
+            run = json.loads(rj.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if run.get('forum') or run.get('withdrawn'):
+            continue
+        rid = run.get('id') or rj.parent.name
+        gkey = run.get('game') or ''
+        if '/' not in gkey:
+            continue
+        system, slug = gkey.split('/', 1)
+        gfile = ARCHIVE / 'games' / system / slug / 'game.json'
+        try:
+            gdoc = json.loads(gfile.read_text(encoding='utf-8')) if gfile.is_file() else {}
+        except (OSError, ValueError):
+            gdoc = {}
+        if gdoc.get('removed') or gdoc.get('rejected'):
+            continue
+        candidates.append((rid, gkey, gdoc.get('title', slug), bool(gdoc.get('forum')),
+                           (run.get('category') or {}).get('goal', ''),
+                           [a['user'] for a in run.get('authors', [])],
+                           'imported' if run.get('imported') else 'submitted',
+                           (run.get('imported') or {}).get('source', '')))
+    if not candidates:
+        return 0
+    planned = {}
+    created_games = {}
+    for rid, gkey, title, has_gforum, goal, authors, kind, imp_src in candidates:
+        system, slug = gkey.split('/', 1)
+        gforum = None
+        if not has_gforum and gkey not in created_games:
+            gforum = create_game_topic(system, slug, title)
+            created_games[gkey] = gforum
+        else:
+            gforum = created_games.get(gkey)
+        rforum = create_run_topic(rid, title, system, slug, goal, authors,
+                                  kind=kind, imported_source=imp_src)
+        if rforum or gforum:
+            planned[rid] = {'run_forum': rforum, 'game_key': gkey, 'game_forum': gforum}
+    if not planned:
+        return 0
+    with gitstore.lock:
+        gitstore.checkout_branch()
+        made, touched = apply_prepared_topics(ARCHIVE, planned)
+        if touched:
+            rids = ', '.join(sorted(planned))
+            gitstore.commit_push(
+                f'Backfill forum topics: {rids}\n\nVia: archivist (reconcile)',
+                paths=touched)
+            LOG.info('backfilled %d forum topic(s): %s', made, rids)
+        return made
 
 _public_cats = {'at': 0.0, 'ids': None}
 _public_cats_lock = threading.Lock()
+_public_cats_fetch_lock = threading.Lock()
 PUBLIC_CATS_TTL = 600
 
 
 def public_category_ids():
-    """Public (non-read-restricted) category IDs fetched anonymously from Discourse.
-
-    Returns a set of integer category IDs, or None when /site.json could not be
-    read. Because the request carries no API key, Discourse only returns
-    categories visible to anonymous visitors.
-    """
+    """Public (non-read-restricted) category IDs fetched anonymously from Discourse
+    with singleflight coalescing."""
     now = time.monotonic()
     with _public_cats_lock:
         if _public_cats['ids'] is not None and now - _public_cats['at'] < PUBLIC_CATS_TTL:
             return _public_cats['ids']
-    try:
-        data = _forum_get('/site.json')
-    except Exception:                                          # noqa: BLE001
+        stale = _public_cats['ids']
+    with _public_cats_fetch_lock:
+        now = time.monotonic()
         with _public_cats_lock:
-            return _public_cats['ids']
-    cats = data.get('categories') if isinstance(data, dict) else None
-    if not isinstance(cats, list):
+            if _public_cats['ids'] is not None and now - _public_cats['at'] < PUBLIC_CATS_TTL:
+                return _public_cats['ids']
+            stale = _public_cats['ids']
+        try:
+            data = _forum_get('/site.json', timeout=6, use_circuit=True)
+        except Exception:                                      # noqa: BLE001
+            return stale
+        cats = data.get('categories') if isinstance(data, dict) else None
+        if not isinstance(cats, list):
+            return stale
+        ids = {int(c['id']) for c in cats
+               if isinstance(c, dict) and isinstance(c.get('id'), int)
+               and not c.get('read_restricted')}
         with _public_cats_lock:
-            return _public_cats['ids']
-    ids = {int(c['id']) for c in cats
-           if isinstance(c, dict) and isinstance(c.get('id'), int)
-           and not c.get('read_restricted')}
-    with _public_cats_lock:
-        _public_cats.update(at=now, ids=ids)
-    return ids
+            _public_cats.update(at=time.monotonic(), ids=ids)
+        return ids
 
 
-def _forum_get(path):
+def _forum_get(path, timeout=8, use_circuit=True):
     """Read a public forum API path anonymously without admin credentials."""
     raw = forum_http(
         path, method='GET',
         headers={'Accept': 'application/json',
                  'User-Agent': 'toolAssisted.run archivist'},
-        timeout=20)
+        timeout=timeout, use_circuit=use_circuit)
     return json.loads(raw)

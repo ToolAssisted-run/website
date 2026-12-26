@@ -27,7 +27,7 @@ import threading
 import time
 
 from settings import ARCHIVE, LOG, VISITS_FILE
-from webutil import safe_subproc_env
+from webutil import read_line_deadline, safe_subproc_env
 
 WEBSITE_DIR = pathlib.Path(os.environ.get('WEBSITE_DIR',
                                           str(ARCHIVE.parent / 'website')))
@@ -48,24 +48,46 @@ BUILD_TREE = pathlib.Path(os.environ.get('SITE_BUILD_TREE', str(SITE_DIR / '.arc
 
 _wake = threading.Event()
 _serial = {'n': 0}          # monotonic build names within one process life
-_last = {'ok': None, 'when': 0.0, 'error': None, 'serial': 0}   # observable via /api/health
+_last = {'ok': None, 'when': 0.0, 'error': None, 'serial': 0, 'gen': 0}   # observable via /api/health
 _last_lock = threading.Lock()
 _published_cond = threading.Condition(_last_lock)
 _fail_state = {'streak': 0, 'alerted': False}
+_worker_state = {'thread': None, 'heartbeat': 0.0}
 
 
 def get_last():
     """Thread-safe snapshot of the last site build status."""
     with _last_lock:
-        return dict(_last)
+        out = dict(_last)
+        out.pop('gen', None)
+        return out
+
+
+def thread_status():
+    """Health report for the background site builder thread."""
+    t = _worker_state['thread']
+    if not enabled():
+        return {'enabled': False, 'alive': True}
+    return {
+        'enabled': True,
+        'alive': bool(t and t.is_alive()),
+        'heartbeat_age': round(max(0.0, time.monotonic() - _worker_state['heartbeat']), 1)
+        if _worker_state['heartbeat'] else None,
+    }
 
 
 def wait_for_serial(target_serial, timeout=25.0):
     """Block until the published build's archive serial reaches target_serial,
-    or until timeout seconds elapse. Returns (published_serial, reached)."""
+    a build fails, or timeout seconds elapse. Returns (published_serial, reached)."""
     deadline = time.monotonic() + max(0.1, min(float(timeout), 30.0))
     with _published_cond:
+        start_gen = _last.get('gen', 0)
         while _last.get('serial', 0) < target_serial:
+            # If a build attempt completed and failed after we started waiting,
+            # wake immediately so clients fall back cleanly instead of hogging
+            # Waitress worker threads for the full timeout.
+            if _last.get('gen', 0) > start_gen and _last.get('ok') is False:
+                return _last.get('serial', 0), False
             rem = deadline - time.monotonic()
             if rem <= 0:
                 return _last.get('serial', 0), False
@@ -144,27 +166,50 @@ def _copy_current(out):
 
 
 def _prune():
-    """Keep the serving build and one predecessor; delete the rest."""
+    """Keep the serving build and one complete predecessor; delete incomplete
+    directories, older builds, and stale swap symlinks."""
     try:
         cur = os.readlink(SITE_DIR / 'current')
     except OSError:
         cur = None
-    builds = sorted((p for p in SITE_DIR.glob('build-*') if p.is_dir()),
-                    key=lambda p: p.stat().st_mtime, reverse=True)
+    builds = []
+    for p in SITE_DIR.glob('build-*'):
+        if not p.is_dir():
+            continue
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        builds.append((mtime, p))
+    builds.sort(key=lambda item: item[0], reverse=True)
     keep, kept = set(), 0
-    for p in builds:
-        if p.name == cur or kept < 1:
+    for _mtime, p in builds:
+        is_complete = (p / 'assets' / 'buildstamp.json').is_file()
+        if p.name == cur:
             keep.add(p.name)
-            kept += p.name != cur
-    for p in builds:
+        elif is_complete and kept < 1:
+            keep.add(p.name)
+            kept += 1
+    for _mtime, p in builds:
         if p.name not in keep:
-            shutil.rmtree(p, ignore_errors=True)
+            def _on_rm_err(_fn, path, exc_info):
+                LOG.warning('could not remove old build entry %s: %s', path, exc_info[1])
+            shutil.rmtree(p, onerror=_on_rm_err)
+    # Sweep orphaned temporary swap links left behind by a SIGKILL mid-swap.
+    now = time.time()
+    for stray in SITE_DIR.glob('.current-build-*'):
+        try:
+            if now - stray.lstat().st_mtime > 3600:
+                _remove_swap_link(stray, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def _create_worktree(gitstore, sha):
     """Create or recreate BUILD_TREE under gitstore.lock."""
     shutil.rmtree(BUILD_TREE, ignore_errors=True)
     with gitstore.lock:
+        gitstore.reap_stale_git_locks(max_age=0.0)
         gitstore.sh('git', 'worktree', 'prune', timeout=60)
         gitstore.sh('git', 'worktree', 'add', '-q', '--detach', str(BUILD_TREE), sha, timeout=120)
 
@@ -256,13 +301,16 @@ class _WarmWorker:
         self.stop()
         self._website_sha = wsha
         kwargs = {'start_new_session': True} if os.name == 'posix' else {}
+        # worker.py captures sys.stderr into its JSON response, so stderr goes
+        # to DEVNULL rather than an unread PIPE (which deadlocks at 64 KB).
+        # Unbuffered binary stdout lets read_line_deadline() enforce a strict
+        # wall-clock deadline even on partial lines.
         self._proc = subprocess.Popen(
             [sys.executable, '-X', 'utf8', str(worker_py)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
+            stderr=subprocess.DEVNULL,
+            bufsize=0,
             env=safe_subproc_env(),
             **kwargs,
         )
@@ -276,21 +324,17 @@ class _WarmWorker:
             return None
         req = dict(req, site_commit=wsha)
         try:
-            proc.stdin.write(json.dumps(req, separators=(',', ':')) + '\n')
+            payload = (json.dumps(req, separators=(',', ':')) + '\n').encode('utf-8')
+            proc.stdin.write(payload)
             proc.stdin.flush()
-            ready, _, _ = select.select([proc.stdout], [], [], BUILD_TIMEOUT)
-            if not ready:
+            try:
+                line = read_line_deadline(proc.stdout, BUILD_TIMEOUT)
+            except TimeoutError:
                 self.stop()
                 raise RuntimeError(f'warm site builder timed out after {BUILD_TIMEOUT:.0f}s')
-            line = proc.stdout.readline()
             if not line:
-                err = ''
-                try:
-                    err = (proc.stderr.read() or '')[-600:]
-                except Exception:
-                    pass
                 self.stop()
-                LOG.warning('warm site builder exited unexpectedly: %s', err.strip())
+                LOG.warning('warm site builder exited unexpectedly; falling back to one-shot build')
                 return None
             return json.loads(line)
         except RuntimeError:
@@ -302,6 +346,11 @@ class _WarmWorker:
 
 
 _WARM = _WarmWorker()
+
+
+def stop():
+    """Shut down the persistent warm builder child cleanly on service exit."""
+    _WARM.stop()
 
 
 def _published_serial(out):
@@ -338,8 +387,18 @@ def _build_once():
             tree, clean_sha = _snapshot()
             held = None
         except Exception as e:                                     # noqa: BLE001
-            LOG.warning('site build from the live checkout (no snapshot: %s)', e)
-            tree, clean_sha, held = ARCHIVE, None, gitstore.lock
+            if (ARCHIVE / '.git').exists():
+                # Never hold global gitstore.lock across a 300s site build on a
+                # real git checkout: retry worktree creation once after lock
+                # reaping, and fail the build rather than starving all writes.
+                LOG.warning('site snapshot failed (%s); retrying worktree recreation', e)
+                with gitstore.lock:
+                    sha = gitstore.sh('git', 'rev-parse', 'HEAD', timeout=30).stdout.strip()
+                _create_worktree(gitstore, sha)
+                tree, clean_sha, held = BUILD_TREE, sha, None
+            else:
+                LOG.warning('site build from the live checkout (no git snapshot: %s)', e)
+                tree, clean_sha, held = ARCHIVE, None, gitstore.lock
         expected_runs = None
         if held:
             held.acquire()
@@ -398,43 +457,57 @@ def _build_once():
 
 def _alert_build(msg):
     try:
-        from notify import notify_discord
-        notify_discord(msg)
+        from notify import notify_ops
+        notify_ops(msg)
     except Exception as exc:                                   # noqa: BLE001
-        LOG.warning('could not post build alert to Discord: %s', exc)
+        LOG.warning('could not post build alert: %s', exc)
 
 
 def _worker():
     """Process queued site rebuilds in the background."""
-    # Refresh the archive off the main thread so startup never blocks port 8100.
+    _worker_state['heartbeat'] = time.monotonic()
     try:
-        from gitstore import refresh_archive
-        refresh_archive(0)
+        _prune()
     except Exception as exc:                                   # noqa: BLE001
-        LOG.warning('startup archive refresh failed: %s', exc)
-    _prune()
+        LOG.warning('startup build prune failed: %s', exc)
     while True:
-        _wake.wait()
-        _wake.clear()
-        if (SITE_DIR / '.pause').exists() or (SITE_BUILD_LIMIT and _serial['n'] >= SITE_BUILD_LIMIT):
-            continue
         try:
-            _build_once()
-            with _last_lock:
-                _last.update(ok=True, when=time.time(), error=None)
-            if _fail_state['alerted']:
-                _alert_build('\u2705 Live site rebuilds have recovered and the site is current again.')
-            _fail_state.update(streak=0, alerted=False)
-        except Exception as e:                                 # noqa: BLE001
-            # the old build keeps serving; CI's Pages deploy is unaffected
-            with _last_lock:
-                _last.update(ok=False, when=time.time(), error=str(e)[:500])
-            LOG.warning('site build failed, previous build keeps serving: %s', e)
-            _fail_state['streak'] += 1
-            if _fail_state['streak'] >= 2 and not _fail_state['alerted']:
-                _fail_state['alerted'] = True
-                _alert_build(f'\u26a0\ufe0f Live site builds have failed {_fail_state["streak"]} times '
-                             f'in a row (previous build keeps serving): {str(e)[:200]}')
+            _worker_state['heartbeat'] = time.monotonic()
+            _wake.wait(timeout=30.0)
+            _worker_state['heartbeat'] = time.monotonic()
+            if not _wake.is_set():
+                continue
+            _wake.clear()
+            if (SITE_DIR / '.pause').exists() or (SITE_BUILD_LIMIT and _serial['n'] >= SITE_BUILD_LIMIT):
+                continue
+            was_never_ok = _last.get('ok') is None
+            try:
+                _build_once()
+                with _published_cond:
+                    _last['gen'] = _last.get('gen', 0) + 1
+                    _last.update(ok=True, when=time.time(), error=None)
+                    _published_cond.notify_all()
+                if _fail_state['alerted']:
+                    _alert_build('\u2705 Live site rebuilds have recovered and the site is current again.')
+                _fail_state.update(streak=0, alerted=False)
+            except Exception as e:                             # noqa: BLE001
+                # the old build keeps serving; CI's Pages deploy is unaffected
+                with _published_cond:
+                    _last['gen'] = _last.get('gen', 0) + 1
+                    _last.update(ok=False, when=time.time(), error=str(e)[:500])
+                    _published_cond.notify_all()
+                LOG.warning('site build failed, previous build keeps serving: %s', e)
+                _fail_state['streak'] += 1
+                # Alert immediately if the startup build fails (otherwise quiet
+                # periods never hit streak 2), and at streak >= 2 afterwards.
+                threshold = 1 if was_never_ok else 2
+                if _fail_state['streak'] >= threshold and not _fail_state['alerted']:
+                    _fail_state['alerted'] = True
+                    _alert_build(f'\u26a0\ufe0f Live site builds have failed {_fail_state["streak"]} time(s) '
+                                 f'in a row (previous build keeps serving): {str(e)[:200]}')
+        except Exception:                                      # noqa: BLE001
+            LOG.exception('site builder loop error')
+            time.sleep(5.0)
 
 
 def start():
@@ -444,5 +517,14 @@ def start():
         LOG.info('site builder off: no website checkout at %s', WEBSITE_DIR)
         return
     SITE_DIR.mkdir(parents=True, exist_ok=True)
-    threading.Thread(target=_worker, daemon=True).start()
+    # Seed published serial from the already-serving build so /api/build/wait
+    # answers immediately right after a restart before the first build finishes.
+    cur_serial = _published_serial(SITE_DIR / 'current')
+    if cur_serial > 0:
+        with _last_lock:
+            if cur_serial > _last.get('serial', 0):
+                _last['serial'] = cur_serial
+    t = threading.Thread(target=_worker, daemon=True, name='site-builder')
+    _worker_state['thread'] = t
+    t.start()
     _wake.set()   # the site this process starts serving should be current

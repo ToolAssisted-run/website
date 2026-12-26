@@ -11,7 +11,7 @@ from identity import roles_suspended
 from gitstore import checkout_branch, commit_push, find_run, lock, refresh_archive
 from notify import member_md, notify_discord
 from records import already_covers, append_role_event, case_derived_status, ensure_member, expert_covers, held_roles, is_committee, is_founder, is_site_expert, load_claims, load_experts, log_deletion, may_decide_claims, next_report_id, proof_used, save_claims, scope_covers, scope_exists, sync_status, valid_scope
-from forumapi import close_announce_topic, committee_size, count_votes, votes_cast, forum_account_exists, member_email_masked, publish_group, publish_roles, read_committee_poll, send_pm, sync_expert_group, topics_for_imported, unlock_forum_username
+from forumapi import apply_prepared_topics, close_announce_topic, committee_size, count_votes, votes_cast, forum_account_exists, member_email_masked, prepare_imported_topics, publish_group, publish_roles, read_committee_poll, send_pm, sync_expert_group, topics_for_imported, unlock_forum_username
 
 
 def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _import_identity, _refresh_dumps, act_common, auth_precheck, pace_gate, request_identity):
@@ -484,9 +484,6 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail(f'{user} already speaks for {scope} through their '
                         f'{held_already} scope; a narrower appointment would add '
                         f'nothing', 409)
-        if forum_account_exists(user) is False:
-            return fail(f'no forum account named {user}; they need one before they '
-                        f'can act as an expert', 404)
         entry = {'user': user, 'role': 'expert', 'scope': scope, 'action': 'granted',
                  'by': appointer, 'date': time.strftime('%Y-%m-%d', time.gmtime()), 'at': now_iso(),
                  'reason': reason}
@@ -526,6 +523,11 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         dry_run = appointment_form.get('dry_run') in ('1', 'true', 'yes')
 
         refresh_archive()
+        # Check forum account existence OUTSIDE gitstore.lock so Discourse I/O
+        # never stalls unrelated archive writes.
+        if forum_account_exists(user) is False:
+            return fail(f'no forum account named {user}; they need one before they '
+                        f'can act as an expert', 404)
         with lock:
             locked_result = _locked_expert_appoint(appointer, dry_run, reason, scope, user)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
@@ -566,16 +568,13 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
 
 
     def _founder_seat_gate(target, action):
-        """Require a real change to an existing forum account's committee seat."""
+        """Require a real change to a committee seat."""
         holds = any(u == target.lower() and r == 'committee'
                     for (u, r, s) in held_roles())
         if action == 'granted' and holds:
             return fail(f'{target} already sits on the Committee', 409)
         if action == 'revoked' and not holds:
             return fail(f'{target} does not sit on the Committee', 404)
-        if action == 'granted' and forum_account_exists(target) is False:
-            return fail(f'no forum account named {target}; they need one before a '
-                        f'seat means anything', 404)
         return None
 
     def _locked_founder_committee(action, caller, dry_run, reason, target):
@@ -630,6 +629,9 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail('say why, publicly: a seat on the Committee is authority over '
                         'the whole place')
         dry_run = decision_form.get('dry_run') in ('1', 'true', 'yes')
+        if action == 'granted' and forum_account_exists(target) is False:
+            return fail(f'no forum account named {target}; they need one before a '
+                        f'seat means anything', 404)
         with lock:
             locked_result = _locked_founder_committee(action, caller, dry_run, reason, target)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
@@ -675,16 +677,13 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         return votes, cast, None
 
     def _role_seat_gate(target, role, action):
-        """Refuse redundant role changes and grants to nonexistent forum accounts."""
+        """Refuse redundant role changes."""
         holds = any(u == target.lower() and r == role
                     for (u, r, s) in held_roles())
         if action == 'granted' and holds:
             return fail(f'{target} already holds {role}', 409)
         if action == 'revoked' and not holds:
             return fail(f'{target} does not hold {role}', 404)
-        if action == 'granted' and forum_account_exists(target) is False:
-            return fail(f'no forum account named {target}; they need one before a '
-                        f'role means anything', 404)
         return None
 
     def _role_request_gate(role, action, target, post_id, reason):
@@ -768,6 +767,9 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         label = {'committee': 'the Steering Committee', 'moderator': 'moderator'}[role]
 
         refresh_archive()
+        if action == 'granted' and forum_account_exists(target) is False:
+            return fail(f'no forum account named {target}; they need one before a '
+                        f'role means anything', 404)
         with lock:
             locked_result = _locked_role_decide(action, caller, cast, dry_run, label, post_id, proof, reason, role, size, target, votes)
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
@@ -1248,10 +1250,24 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
                 result = selfimport.apply_batch(
                     ARCHIVE, prepared, skipped, flags, remaining, user, today)
                 if result['imported']:
-                    result['topics'] = topics_for_imported(ARCHIVE, result['imported'])
                     commit_push(f"Self-import for {user}: {', '.join(result['imported'])}")
                 else:
                     checkout_branch()
+            # Create Discourse topics OUTSIDE gitstore.lock so a slow or
+            # rebuilding forum never freezes all site writes for up to 240s.
+            if result['imported']:
+                planned_topics = prepare_imported_topics(ARCHIVE, result['imported'])
+                if planned_topics:
+                    with lock:
+                        checkout_branch()
+                        made, touched = apply_prepared_topics(ARCHIVE, planned_topics)
+                        result['topics'] = made
+                        if touched:
+                            commit_push(
+                                f"Forum topics for self-import: {', '.join(result['imported'])}",
+                                paths=touched)
+                else:
+                    result['topics'] = 0
         else:
             result = {'imported': [], 'skipped': skipped, 'flags': flags,
                       'remaining': remaining}

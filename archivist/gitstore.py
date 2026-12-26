@@ -18,6 +18,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ import urllib.request
 
 from settings import (
     LOG,
+    SITE_DISPATCH_DEBOUNCE_SECONDS,
     WEBSITE_DISPATCH_TOKEN,
     ARCHIVE,
     BRANCH,
@@ -35,18 +37,83 @@ from settings import (
     REFRESH_MAX_AGE,
 )
 from identity import (
-    _renames,
+    invalidate_renames,
 )
-from webutil import safe_subproc_env
+from webutil import read_line_deadline, safe_subproc_env
 
 lock = threading.RLock()   # re-entrant: a refresh may be taken inside a locked section
 _sync_exec_lock = threading.Lock()   # serializes sync_once (never held while taking lock)
 
+
+def reap_stale_git_locks(max_age=0.0):
+    """Remove leftover git *.lock files under ARCHIVE/.git.
+
+    Called unconditionally (max_age=0) at startup before Waitress accepts
+    requests, and after a timed-out git child is killed, so an OOM/SIGKILL
+    crash + 5s systemd restart can never permanently wedge all archive writes.
+    """
+    git_dir = ARCHIVE / '.git'
+    if not git_dir.is_dir():
+        return 0
+    now = time.time()
+    candidates = [
+        git_dir / 'index.lock',
+        git_dir / 'HEAD.lock',
+        git_dir / 'packed-refs.lock',
+        git_dir / 'config.lock',
+        git_dir / 'shallow.lock',
+        git_dir / 'objects' / 'info' / 'commit-graph.lock',
+    ]
+    for sub in ('refs', 'worktrees'):
+        base = git_dir / sub
+        if base.is_dir():
+            try:
+                candidates.extend(base.rglob('*.lock'))
+            except OSError:
+                pass
+    removed = 0
+    for lf in candidates:
+        try:
+            if not lf.is_file():
+                continue
+            if max_age > 0 and (now - lf.stat().st_mtime) < max_age:
+                continue
+            lf.unlink(missing_ok=True)
+            removed += 1
+            LOG.warning('removed stale git lock: %s', lf.relative_to(ARCHIVE))
+        except OSError:
+            pass
+    return removed
+
+
 def sh(*args, timeout=60, **kw):
-    """Run a git command in the archive checkout with a default timeout."""
-    return subprocess.run(args, cwd=ARCHIVE, check=True, capture_output=True,
-                          text=True, timeout=timeout,
-                          env={**os.environ, 'GIT_SSH_COMMAND': GIT_SSH}, **kw)
+    """Run a git command in the archive checkout with a strict timeout and
+    process-group cleanup so timed-out children never leak locks or orphans."""
+    env = {**os.environ, 'GIT_SSH_COMMAND': GIT_SSH}
+    if os.name != 'posix':
+        return subprocess.run(args, cwd=ARCHIVE, check=True, capture_output=True,
+                              text=True, timeout=timeout, env=env, **kw)
+    proc = subprocess.Popen(
+        args, cwd=ARCHIVE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=env, start_new_session=True, **kw,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except Exception:                                      # noqa: BLE001
+            pass
+        # Reap any lock file the killed git process just left behind.
+        reap_stale_git_locks(max_age=0.0)
+        raise subprocess.TimeoutExpired(args, timeout)
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, args, stdout, stderr)
+    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
 
 
 # ---- in-memory archive index (O(1) lookups instead of 1,100-file globs) ----
@@ -61,6 +128,7 @@ _idx = {
     'movie_sha1s': {},     # sha1 -> run_id (non-withdrawn)
     'run_sha1': {},        # run_id -> sha1
     'run_meta': {},        # run_id -> (game, goal, frames, frozenset(authors_l))
+    'meta_to_run': {},     # (game, goal, frames, frozenset(authors_l)) -> run_id (O(1) duplicate_of)
     'encode_urls': {},     # url -> run_id (non-withdrawn)
     'run_encodes': {},     # run_id -> list[str]
     'topic_to_run': {},    # topic_id -> run_id
@@ -68,6 +136,10 @@ _idx = {
     'known_topics': set(), # all run + game topic ids
     'max_report_id': 0,
     'former_keys': {},     # old_game_key -> current_game_key
+    'games_meta': {},      # game_key -> {'title': str, 'system': str, 'hidden': bool}
+    'run_summary': {},     # run_id -> (game_key, goal)
+    'imported_sources': set(),  # imported.source URLs (O(1) archived_sources)
+    'run_imported_src': {},     # run_id -> imported.source URL
 }
 _reserved_run_ids = set()
 
@@ -82,13 +154,19 @@ def _index_drop_run_locked(run_id):
     old_sha = _idx['run_sha1'].pop(run_id, None)
     if old_sha and _idx['movie_sha1s'].get(old_sha) == run_id:
         _idx['movie_sha1s'].pop(old_sha, None)
-    _idx['run_meta'].pop(run_id, None)
+    old_meta = _idx['run_meta'].pop(run_id, None)
+    if old_meta and _idx['meta_to_run'].get(old_meta) == run_id:
+        _idx['meta_to_run'].pop(old_meta, None)
     for u in _idx['run_encodes'].pop(run_id, ()):
         if _idx['encode_urls'].get(u) == run_id:
             _idx['encode_urls'].pop(u, None)
     old_tid = _idx['run_topic'].pop(run_id, None)
     if old_tid and _idx['topic_to_run'].get(old_tid) == run_id:
         _idx['topic_to_run'].pop(old_tid, None)
+    _idx['run_summary'].pop(run_id, None)
+    old_src = _idx['run_imported_src'].pop(run_id, None)
+    if old_src:
+        _idx['imported_sources'].discard(old_src)
 
 
 def _index_put_run_locked(run_dir, doc):
@@ -108,6 +186,13 @@ def _index_put_run_locked(run_dir, doc):
         repid = rep.get('id')
         if isinstance(repid, int) and repid > _idx['max_report_id']:
             _idx['max_report_id'] = repid
+    gkey = doc.get('game') or ''
+    goal_val = (doc.get('category') or {}).get('goal') or ''
+    _idx['run_summary'][rid] = (gkey, goal_val)
+    imp_src = (doc.get('imported') or {}).get('source')
+    if imp_src:
+        _idx['imported_sources'].add(imp_src)
+        _idx['run_imported_src'][rid] = imp_src
     if not doc.get('withdrawn'):
         mv = doc.get('movie') or {}
         sha1 = mv.get('sha1')
@@ -117,12 +202,9 @@ def _index_put_run_locked(run_dir, doc):
         frames = mv.get('frames')
         if frames:
             aset = frozenset(a['user'].lower() for a in doc.get('authors') or () if a.get('user'))
-            _idx['run_meta'][rid] = (
-                doc.get('game'),
-                (doc.get('category') or {}).get('goal'),
-                frames,
-                aset,
-            )
+            mkey = (gkey, (doc.get('category') or {}).get('goal'), frames, aset)
+            _idx['run_meta'][rid] = mkey
+            _idx['meta_to_run'][mkey] = rid
         urls = [e.get('url') for e in doc.get('encodes') or () if isinstance(e, dict) and e.get('url')]
         if urls:
             _idx['run_encodes'][rid] = urls
@@ -130,12 +212,14 @@ def _index_put_run_locked(run_dir, doc):
                 _idx['encode_urls'][u] = rid
 
 
-def _rebuild_index():
+def _rebuild_index_locked():
+    """Rebuild the archive index while holding _idx_lock (singleflight)."""
     run_dirs = {}
     max_run_id = 100000
     movie_sha1s = {}
     run_sha1 = {}
     run_meta = {}
+    meta_to_run = {}
     encode_urls = {}
     run_encodes = {}
     topic_to_run = {}
@@ -143,6 +227,10 @@ def _rebuild_index():
     known_topics = set()
     max_report_id = 0
     former_keys = {}
+    games_meta = {}
+    run_summary = {}
+    imported_sources = set()
+    run_imported_src = {}
     games_root = ARCHIVE / 'games'
     if games_root.is_dir():
         for sent in os.scandir(games_root):
@@ -161,6 +249,11 @@ def _rebuild_index():
                         known_topics.add(gtid)
                     for old_k in gdoc.get('formerKeys') or ():
                         former_keys[old_k] = gkey
+                    games_meta[gkey] = {
+                        'title': gdoc.get('title', gkey),
+                        'system': sent.name,
+                        'hidden': bool(gdoc.get('rejected') or gdoc.get('removed')),
+                    }
                 except (OSError, ValueError):
                     pass
                 rroot = os.path.join(gent.path, 'runs')
@@ -192,6 +285,13 @@ def _rebuild_index():
                         repid = rep.get('id')
                         if isinstance(repid, int) and repid > max_report_id:
                             max_report_id = repid
+                    rgame = doc.get('game') or ''
+                    rgoal = (doc.get('category') or {}).get('goal') or ''
+                    run_summary[rid] = (rgame, rgoal)
+                    imp_src = (doc.get('imported') or {}).get('source')
+                    if imp_src:
+                        imported_sources.add(imp_src)
+                        run_imported_src[rid] = imp_src
                     if not doc.get('withdrawn'):
                         mv = doc.get('movie') or {}
                         sha1 = mv.get('sha1')
@@ -201,41 +301,81 @@ def _rebuild_index():
                         frames = mv.get('frames')
                         if frames:
                             aset = frozenset(a['user'].lower() for a in doc.get('authors') or () if a.get('user'))
-                            run_meta[rid] = (
-                                doc.get('game'),
-                                (doc.get('category') or {}).get('goal'),
-                                frames,
-                                aset,
-                            )
+                            mkey = (rgame, (doc.get('category') or {}).get('goal'), frames, aset)
+                            run_meta[rid] = mkey
+                            meta_to_run[mkey] = rid
                         urls = [e.get('url') for e in doc.get('encodes') or ()
                                 if isinstance(e, dict) and e.get('url')]
                         if urls:
                             run_encodes[rid] = urls
                             for u in urls:
                                 encode_urls[u] = rid
+    _idx.update(
+        built=True, run_dirs=run_dirs, max_run_id=max_run_id,
+        movie_sha1s=movie_sha1s, run_sha1=run_sha1, run_meta=run_meta,
+        meta_to_run=meta_to_run, encode_urls=encode_urls,
+        run_encodes=run_encodes, topic_to_run=topic_to_run,
+        run_topic=run_topic, known_topics=known_topics,
+        max_report_id=max_report_id, former_keys=former_keys,
+        games_meta=games_meta, run_summary=run_summary,
+        imported_sources=imported_sources, run_imported_src=run_imported_src,
+    )
+
+
+def _rebuild_index():
     with _idx_lock:
-        _idx.update(
-            built=True, run_dirs=run_dirs, max_run_id=max_run_id,
-            movie_sha1s=movie_sha1s, run_sha1=run_sha1, run_meta=run_meta,
-            encode_urls=encode_urls, run_encodes=run_encodes,
-            topic_to_run=topic_to_run, run_topic=run_topic,
-            known_topics=known_topics, max_report_id=max_report_id,
-            former_keys=former_keys,
-        )
+        _rebuild_index_locked()
 
 
 def _ensure_index():
-    if not _idx['built']:
-        _rebuild_index()
+    if _distrusted['v']:
+        with lock:
+            if _distrusted['v']:
+                try:
+                    checkout_branch()
+                    _distrusted['v'] = False
+                except Exception as e:                         # noqa: BLE001
+                    LOG.warning('could not clean distrusted checkout before index: %s', e)
+    if _idx['built']:
+        return
+    with _idx_lock:
+        if not _idx['built']:
+            _rebuild_index_locked()
+
+
+def _update_game_index_locked(system, slug):
+    gkey = f'{system}/{slug}'
+    gdir = ARCHIVE / 'games' / system / slug
+    gjson = gdir / 'game.json'
+    if not gjson.is_file():
+        _idx['built'] = False
+        return False
+    try:
+        gdoc = json.loads(gjson.read_bytes())
+        gtid = (gdoc.get('forum') or {}).get('topicId')
+        if isinstance(gtid, int) and gtid > 0:
+            _idx['known_topics'].add(gtid)
+        for old_k in gdoc.get('formerKeys') or ():
+            _idx['former_keys'][old_k] = gkey
+        _idx['games_meta'][gkey] = {
+            'title': gdoc.get('title', gkey),
+            'system': system,
+            'hidden': bool(gdoc.get('rejected') or gdoc.get('removed')),
+        }
+        return True
+    except (OSError, ValueError):
+        _idx['built'] = False
+        return False
 
 
 def _update_index_for_paths(rel_paths):
     """Incrementally update the archive index for touched archive-relative paths."""
+    if any(p == 'authors' or p.startswith('authors/') for p in rel_paths):
+        invalidate_renames()
     if not _idx['built']:
         return
     with _idx_lock:
         for rel in rel_paths:
-            p = ARCHIVE / rel
             parts = pathlib.PurePosixPath(rel).parts
             # Single run file or run directory update
             if len(parts) >= 5 and parts[0] == 'games' and parts[3] == 'runs':
@@ -250,22 +390,39 @@ def _update_index_for_paths(rel_paths):
                 else:
                     _idx['built'] = False
                     return
-            elif len(parts) >= 3 and parts[0] == 'games' and parts[-1] == 'game.json':
-                if p.is_file():
-                    try:
-                        gdoc = json.loads(p.read_bytes())
-                        gtid = (gdoc.get('forum') or {}).get('topicId')
-                        if isinstance(gtid, int) and gtid > 0:
-                            _idx['known_topics'].add(gtid)
-                        gkey = f'{parts[1]}/{parts[2]}'
-                        for old_k in gdoc.get('formerKeys') or ():
-                            _idx['former_keys'][old_k] = gkey
-                    except (OSError, ValueError):
-                        _idx['built'] = False
-                        return
-                else:
-                    _idx['built'] = False
+            elif len(parts) == 3 and parts[0] == 'games':
+                # Whole game directory commit (e.g. game creation, category edit, game move).
+                if not _update_game_index_locked(parts[1], parts[2]):
                     return
+                rroot = ARCHIVE / parts[0] / parts[1] / parts[2] / 'runs'
+                if rroot.is_dir():
+                    for rent in os.scandir(rroot):
+                        if not rent.is_dir(follow_symlinks=False):
+                            continue
+                        rj = pathlib.Path(rent.path) / 'run.json'
+                        if rj.is_file():
+                            try:
+                                _index_put_run_locked(pathlib.Path(rent.path), json.loads(rj.read_bytes()))
+                            except (OSError, ValueError):
+                                _idx['built'] = False
+                                return
+            elif len(parts) >= 4 and parts[0] == 'games' and parts[-1] == 'game.json':
+                if not _update_game_index_locked(parts[1], parts[2]):
+                    return
+
+
+def index_snapshot_for_search():
+    """Fast in-memory snapshot of games and runs for /api/search and GET /."""
+    _ensure_index()
+    with _idx_lock:
+        return dict(_idx['games_meta']), dict(_idx['run_summary'])
+
+
+def imported_sources_indexed():
+    """O(1) snapshot of imported.source URLs already archived."""
+    _ensure_index()
+    with _idx_lock:
+        return set(_idx['imported_sources'])
 
 
 def next_id():
@@ -358,10 +515,10 @@ def duplicate_of(sha1, game_key=None, goal=None, frames=None, authors=None):
                 return hit, 'the same movie file'
         if game_key and frames and authors:
             aset = frozenset(a.lower() for a in authors)
-            for rid, (g, gl, fr, au) in _idx['run_meta'].items():
-                if g == game_key and gl == goal and fr == frames and au == aset:
-                    return rid, ('the same game, category, frame count and authors, so it '
-                                 'looks like the same run saved again')
+            hit = _idx['meta_to_run'].get((game_key, goal, frames, aset))
+            if hit:
+                return hit, ('the same game, category, frame count and authors, so it '
+                             'looks like the same run saved again')
     return None, None
 
 
@@ -460,44 +617,80 @@ def checkout_branch():
 
 def _is_ancestor(a, b):
     """Is commit a contained in b?"""
-    return subprocess.run(['git', 'merge-base', '--is-ancestor', a, b], cwd=ARCHIVE,
-                          capture_output=True).returncode == 0
+    try:
+        return subprocess.run(['git', 'merge-base', '--is-ancestor', a, b], cwd=ARCHIVE,
+                              capture_output=True, timeout=30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 # What the syncer knows, for /api/health and for saying so when it is stuck.
 sync_state = {'unpushed_since': None, 'last_push': None, 'last_fetch': None,
-              'error': None, 'diverged': False, 'alerted': False}
+              'error': None, 'diverged': False, 'alerted': False,
+              'fetch_failing_since': None, 'fetch_alerted': False}
 _sync_wake = threading.Event()
+_sync_write_wake = threading.Event()  # distinguishes new local commits from passive reads
 _sync_mutex = threading.Lock()      # guards sync_state only; never held while waiting
+_sync_worker_state = {'thread': None, 'heartbeat': 0.0, 'next_retry_at': 0.0, 'diverged_remote': None}
 STUCK_ALERT_SECONDS = int(os.environ.get('ARCHIVE_STUCK_ALERT_SECONDS', '600'))
+FETCH_ALERT_SECONDS = int(os.environ.get('ARCHIVE_FETCH_ALERT_SECONDS', '1800'))
+
+
+def sync_snapshot():
+    """Thread-safe snapshot of sync_state for /api/health."""
+    with _sync_mutex:
+        return {k: sync_state[k] for k in
+                ('unpushed_since', 'last_push', 'last_fetch', 'error', 'diverged', 'alerted')}
+
+
+def sync_thread_status():
+    """Health report for the background archive-sync thread."""
+    t = _sync_worker_state['thread']
+    return {
+        'alive': bool(t and t.is_alive()),
+        'heartbeat_age': round(max(0.0, time.monotonic() - _sync_worker_state['heartbeat']), 1)
+        if _sync_worker_state['heartbeat'] else None,
+    }
 
 
 def _say(text):
-    """Tell Discord, best-effort (imported late: notify imports this module's
+    """Tell ops channel, best-effort (imported late: notify imports this module's
     neighbours, and the syncer must never fail on a notice)."""
     try:
-        from notify import notify_discord
-        notify_discord(text)
+        from notify import notify_ops
+        notify_ops(text)
     except Exception as e:                                     # noqa: BLE001
-        LOG.warning('could not say on Discord: %s', e)
+        LOG.warning('could not post sync alert: %s', e)
 
 
 def _sync_failed(stage, err):
     """Note a failed fetch or push; after a while, say so once."""
     said = (getattr(err, 'stderr', None) or str(err) or '').strip()[:300]
     LOG.warning('archive sync: %s failed: %s', stage, said)
+    now = time.time()
+    stuck_msg = None
     with _sync_mutex:
         sync_state['error'] = f'{stage}: {said}'
         since = sync_state['unpushed_since']
-        stuck = (since is not None and time.time() - since > STUCK_ALERT_SECONDS
-                 and not sync_state['alerted'])
-        if stuck:
+        if since is not None and now - since > STUCK_ALERT_SECONDS and not sync_state['alerted']:
             sync_state['alerted'] = True
-    if stuck:
-        _say(f'\u26a0\ufe0f The archive has had commits waiting to reach GitHub for '
-             f'{int((time.time() - since) // 60)} minutes ({stage} fails: {said[:160]}). '
-             f'Every write is kept on the server and keeps being accepted; they go out '
-             f'as soon as GitHub takes them.')
+            stuck_msg = (
+                f'\u26a0\ufe0f The archive has had commits waiting to reach GitHub for '
+                f'{int((now - since) // 60)} minutes ({stage} fails: {said[:160]}). '
+                f'Every write is kept on the server and keeps being accepted; they go out '
+                f'as soon as GitHub takes them.')
+        elif stage == 'fetch':
+            if sync_state['fetch_failing_since'] is None:
+                sync_state['fetch_failing_since'] = now
+            elif (now - sync_state['fetch_failing_since'] > FETCH_ALERT_SECONDS
+                  and not sync_state['fetch_alerted']):
+                sync_state['fetch_alerted'] = True
+                stuck_msg = (
+                    f'\u26a0\ufe0f Archive fetch from GitHub has been failing for '
+                    f'{int((now - sync_state["fetch_failing_since"]) // 60)} minutes '
+                    f'({said[:160]}). External PRs/commits are not syncing to the VPS.')
+    if stuck_msg:
+        _say(stuck_msg)
     return False
 
 
@@ -512,6 +705,11 @@ def _integrate():
     head = sh('git', 'rev-parse', 'HEAD').stdout.strip()
     if head == remote_head or _is_ancestor(remote_head, head):
         return False
+    with _sync_mutex:
+        if sync_state['diverged'] and _sync_worker_state['diverged_remote'] == remote_head:
+            # Avoid spinning rebase under global lock every cycle until origin
+            # moves or an operator resolves the conflict.
+            return None
     if sh('git', 'status', '--porcelain').stdout.strip():
         # leftovers of a request that failed: nothing is mid-write while we
         # hold the lock, so they are nobody's
@@ -521,15 +719,16 @@ def _integrate():
         sh('git', 'merge', '-q', '--ff-only', target)
     else:
         try:
-            sh('git', 'rebase', '-q', target)
-        except subprocess.CalledProcessError as e:
+            sh('git', 'rebase', '-q', target, timeout=180)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             _abandon_unfinished_git_state()
-            said = (e.stderr or e.stdout or '').strip()[:300]
+            said = (getattr(e, 'stderr', None) or getattr(e, 'stdout', None) or str(e)).strip()[:300]
             LOG.error('archive sync: our commits do not go on top of origin: %s', said)
             with _sync_mutex:
                 first = not sync_state['diverged']
                 sync_state['diverged'] = True
                 sync_state['error'] = f'rebase: {said}'
+                _sync_worker_state['diverged_remote'] = remote_head
             if first:
                 _say('\u26a0\ufe0f The archive on the server and the archive on GitHub both '
                      'changed the same file, and the server\'s new commits do not go on '
@@ -538,7 +737,7 @@ def _integrate():
                      '(git -C /opt/archivist/archive rebase origin/main, as its owner).')
             return None
     _serial_cache['n'] = None
-    _renames['built'] = False       # a pull may carry new claims
+    invalidate_renames()       # a pull may carry new claims
     invalidate_index()
     return True
 
@@ -546,7 +745,7 @@ def _integrate():
 def _fetch_and_integrate():
     """Fetch, then put what arrived under our unpushed commits. True when the
     tree moved, False when nothing arrived, None when it failed."""
-    _last_refresh['t'] = time.time()
+    _last_refresh['t'] = time.monotonic()
     try:
         sh('git', 'fetch', '-q', 'origin', timeout=120)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
@@ -554,6 +753,9 @@ def _fetch_and_integrate():
         return None
     with _sync_mutex:
         sync_state['last_fetch'] = time.time()
+        sync_state['fetch_failing_since'] = None
+        if sync_state['fetch_alerted']:
+            sync_state['fetch_alerted'] = False
     with lock:
         moved = _integrate()
     if moved:
@@ -562,6 +764,24 @@ def _fetch_and_integrate():
         import sitebuild
         sitebuild.request_build()
     return moved
+
+
+def _push_ahead(ahead):
+    """Push unpushed commits with backlog-aware timeouts and incremental chunking
+    so a multi-day GitHub outage recovery never livelocks on one giant push."""
+    # Chunk pushes above 50 commits so each transfer completes well within timeout.
+    if ahead > 50:
+        with lock:
+            target, _ = _remote_branch_head()
+            revs = sh('git', 'rev-list', '--reverse', f'{target}..HEAD', timeout=30).stdout.splitlines()
+        step = 25
+        for idx in range(step - 1, len(revs), step):
+            sh('git', 'push', '-q', 'origin', f'{revs[idx]}:refs/heads/{BRANCH}', timeout=240)
+        if not revs or (len(revs) % step != 0):
+            sh('git', 'push', '-q', 'origin', f'{BRANCH}:{BRANCH}', timeout=240)
+        return
+    push_timeout = min(600, 120 + ahead * 5)
+    sh('git', 'push', '-q', 'origin', f'{BRANCH}:{BRANCH}', timeout=push_timeout)
 
 
 def sync_once(fetch=True):
@@ -584,7 +804,7 @@ def sync_once(fetch=True):
             if not ahead:
                 break
             try:
-                sh('git', 'push', '-q', 'origin', f'{BRANCH}:{BRANCH}', timeout=120)
+                _push_ahead(ahead)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
                 said = (getattr(e, 'stderr', None) or '') + (getattr(e, 'stdout', None) or '')
                 moved_on = any(w in said for w in ('fetch first', 'non-fast-forward', 'rejected'))
@@ -608,7 +828,9 @@ def sync_once(fetch=True):
             return False                    # a write landed meanwhile: the next pass
         with _sync_mutex:
             recovered = sync_state['alerted'] or sync_state['diverged']
-            sync_state.update(unpushed_since=None, error=None, diverged=False, alerted=False)
+            sync_state.update(unpushed_since=None, error=None, diverged=False,
+                              alerted=False, fetch_failing_since=None, fetch_alerted=False)
+            _sync_worker_state['diverged_remote'] = None
         if recovered:
             _say('\u2705 The archive is in step with GitHub again: every commit kept on the '
                  'server has gone out.')
@@ -628,24 +850,22 @@ def start_syncer():
     further commit (ten seconds at most) before pushing: somebody liking
     several runs in a row commits each like at once and is never slowed by a
     sync running beside it, and the likes go out together."""
+    # Reap any stale .git/*.lock left behind by an OOM/SIGKILL crash
+    # synchronously BEFORE Waitress begins serving requests, regardless of age.
+    with lock:
+        reap_stale_git_locks(max_age=0.0)
+
     def loop():
-        # git's own caches for a large tree: status remembers which folders
-        # hold nothing untracked, and the commit-graph each fetch writes
-        # makes counting commits (the serial every answer carries) cheap
-        for key, value in (('core.untrackedCache', 'true'), ('fetch.writeCommitGraph', 'true')):
+        _sync_worker_state['heartbeat'] = time.monotonic()
+        # git's own caches for a large tree, plus gc.auto=0 so `git fetch`
+        # never spawns detached background `git gc` racing gitstore.lock.
+        for key, value in (('core.untrackedCache', 'true'),
+                           ('fetch.writeCommitGraph', 'true'),
+                           ('gc.auto', '0')):
             try:
-                sh('git', 'config', key, value)
-            except subprocess.CalledProcessError:
+                sh('git', 'config', key, value, timeout=30)
+            except (subprocess.SubprocessError, OSError):
                 pass
-        # Clean up any stale .git/index.lock left by an OOM/SIGKILL crash
-        # (only if older than 5 minutes so an active git process is never disturbed).
-        idx_lock = ARCHIVE / '.git' / 'index.lock'
-        try:
-            if idx_lock.is_file() and time.time() - idx_lock.stat().st_mtime > 300:
-                idx_lock.unlink(missing_ok=True)
-                LOG.warning('removed stale archive .git/index.lock at startup')
-        except OSError:
-            pass
         # If local commits survived a restart without reaching GitHub yet,
         # initialize unpushed_since so stuck-sync alerts fire on schedule.
         try:
@@ -668,21 +888,40 @@ def start_syncer():
             LOG.warning('could not warm the validator: %s', e)
         backoff = 0
         while True:
-            woken = _sync_wake.wait(timeout=backoff or max(REFRESH_MAX_AGE, 1))
-            _sync_wake.clear()
-            if woken:
-                settle_until = time.time() + 10
-                while time.time() < settle_until and _sync_wake.wait(SYNC_SETTLE_SECONDS):
-                    _sync_wake.clear()
-            fetch = (not woken) or backoff > 0 or _sync_fetch_wanted.is_set()
-            _sync_fetch_wanted.clear()
             try:
-                ok = sync_once(fetch=fetch)
+                _sync_worker_state['heartbeat'] = time.monotonic()
+                wait_for = backoff or max(REFRESH_MAX_AGE, 1)
+                woken = _sync_wake.wait(timeout=wait_for)
+                _sync_wake.clear()
+                _sync_worker_state['heartbeat'] = time.monotonic()
+                write_woken = _sync_write_wake.is_set()
+                _sync_write_wake.clear()
+                if woken and write_woken:
+                    settle_until = time.monotonic() + 10.0
+                    while time.monotonic() < settle_until and _sync_write_wake.wait(SYNC_SETTLE_SECONDS):
+                        _sync_write_wake.clear()
+                        _sync_wake.clear()
+                elif woken and backoff > 0 and time.monotonic() < _sync_worker_state['next_retry_at']:
+                    # Passive read wakeups must not defeat exponential backoff
+                    # while GitHub is unreachable.
+                    continue
+                fetch = (not write_woken) or backoff > 0 or _sync_fetch_wanted.is_set()
+                _sync_fetch_wanted.clear()
+                try:
+                    ok = sync_once(fetch=fetch)
+                except Exception:                              # noqa: BLE001
+                    LOG.exception('archive sync failed')
+                    ok = False
+                backoff = 0 if ok else min(300, max(5, backoff * 2))
+                _sync_worker_state['next_retry_at'] = (
+                    time.monotonic() + backoff if backoff > 0 else 0.0)
             except Exception:                                  # noqa: BLE001
-                LOG.exception('archive sync failed')
-                ok = False
-            backoff = 0 if ok else min(300, max(5, backoff * 2))
-    threading.Thread(target=loop, daemon=True, name='archive-sync').start()
+                LOG.exception('archive sync loop error')
+                time.sleep(5.0)
+
+    t = threading.Thread(target=loop, daemon=True, name='archive-sync')
+    _sync_worker_state['thread'] = t
+    t.start()
     _sync_fetch_wanted.set()
     _sync_wake.set()        # whatever a previous process left waiting goes out now
 
@@ -736,35 +975,65 @@ def refresh_archive(max_age=None):
             # a fetch that fails leaves the previous tree in place, which is
             # stale but usable; refusing every request would be worse
             LOG.warning('archive refresh failed: %s', e)
-    elif time.time() - _last_refresh['t'] >= max_age:
-        _sync_fetch_wanted.set()
-        _sync_wake.set()
+    elif time.monotonic() - _last_refresh['t'] >= max_age:
+        # Respect active failure backoff so read traffic never hammers an
+        # unreachable GitHub every REFRESH_MAX_AGE seconds.
+        if time.monotonic() >= _sync_worker_state['next_retry_at']:
+            _sync_fetch_wanted.set()
+            _sync_wake.set()
+
+
+_dispatch_lock = threading.Lock()
+_dispatch_state = {'last_at': 0.0, 'timer': None}
+
+
+def _send_site_rebuild_dispatch():
+    try:
+        req = urllib.request.Request(
+            'https://api.github.com/repos/ToolAssisted-run/website/'
+            'actions/workflows/deploy.yml/dispatches',
+            method='POST',
+            headers={'Authorization': f'Bearer {WEBSITE_DISPATCH_TOKEN}',
+                     'Accept': 'application/vnd.github+json'},
+            data=json.dumps({'ref': 'main',
+                             'inputs': {'reason': 'archive-content'}}).encode())
+        urllib.request.urlopen(req, timeout=15).read()
+    except Exception as e:                                     # noqa: BLE001
+        LOG.warning('site rebuild dispatch failed (CI will catch up): %s', e)
+
 
 def dispatch_site_rebuild():
-    """Ask the website repo to rebuild, the moment content landed.
+    """Ask the website repo to rebuild the GitHub Pages hot standby, debounced
+    so active bursts stay well below GitHub Pages' 10 deployments/hour limit.
 
-    Fire-and-forget in a background thread: the rebuild is a courtesy of
-    speed, never a condition of the write. The archive repo's own CI fires
-    the same dispatch a little later as the fallback (the deploy concurrency
-    group coalesces the pair), and the six-hourly schedule backstops both."""
+    Live origin already publishes locally in ~2 seconds; Pages is the standby.
+    """
     if not WEBSITE_DISPATCH_TOKEN:
         return
+    now = time.monotonic()
+    with _dispatch_lock:
+        elapsed = now - _dispatch_state['last_at']
+        if _dispatch_state['last_at'] == 0.0 or elapsed >= SITE_DISPATCH_DEBOUNCE_SECONDS:
+            _dispatch_state['last_at'] = now
+            t = _dispatch_state['timer']
+            if t is not None:
+                t.cancel()
+                _dispatch_state['timer'] = None
+            threading.Thread(target=_send_site_rebuild_dispatch, daemon=True).start()
+            return
+        if _dispatch_state['timer'] is None:
+            delay = max(1.0, SITE_DISPATCH_DEBOUNCE_SECONDS - elapsed)
 
-    def work():
-        """Perform a background persistence operation."""
-        try:
-            req = urllib.request.Request(
-                'https://api.github.com/repos/ToolAssisted-run/website/'
-                'actions/workflows/deploy.yml/dispatches',
-                method='POST',
-                headers={'Authorization': f'Bearer {WEBSITE_DISPATCH_TOKEN}',
-                         'Accept': 'application/vnd.github+json'},
-                data=json.dumps({'ref': 'main',
-                                 'inputs': {'reason': 'archive-content'}}).encode())
-            urllib.request.urlopen(req, timeout=15).read()
-        except Exception as e:                                 # noqa: BLE001
-            LOG.warning('site rebuild dispatch failed (CI will catch up): %s', e)
-    threading.Thread(target=work, daemon=True).start()
+            def _deferred():
+                with _dispatch_lock:
+                    _dispatch_state['timer'] = None
+                    _dispatch_state['last_at'] = time.monotonic()
+                _send_site_rebuild_dispatch()
+
+            timer = threading.Timer(delay, _deferred)
+            timer.daemon = True
+            _dispatch_state['timer'] = timer
+            timer.start()
 
 
 class ArchiveInvalid(Exception):
@@ -892,8 +1161,20 @@ def _run_validator(script, extra_env):
                           env=safe_subproc_env(extra_env))
 
 
+def close_vhost():
+    """Shut down the persistent validator host cleanly on service exit."""
+    proc = _vhost.get('proc')
+    _vhost['proc'] = None
+    if proc is not None:
+        try:
+            if os.name == 'posix' and proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        _close_vhost(proc)
+
+
 def _run_in_host(script, extra_env):
-    import select
     import tempfile
     proc = _vhost['proc']
     if proc is not None and proc.poll() is not None:
@@ -903,36 +1184,36 @@ def _run_in_host(script, extra_env):
     if proc is None:
         proc = subprocess.Popen([sys.executable, '-X', 'utf8', '-c', _VALIDATOR_HOST],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True,
+                                stderr=subprocess.DEVNULL, bufsize=0,
                                 env=safe_subproc_env(),
                                 start_new_session=True)
         _vhost['proc'] = proc
     fd, out_path = tempfile.mkstemp(prefix='validate-', suffix='.txt')
     os.close(fd)
     try:
-        proc.stdin.write(json.dumps({'script': str(script), 'cwd': str(ARCHIVE),
-                                     'env': extra_env, 'out': out_path}) + '\n')
+        payload = (json.dumps({'script': str(script), 'cwd': str(ARCHIVE),
+                               'env': extra_env, 'out': out_path}) + '\n').encode('utf-8')
+        proc.stdin.write(payload)
         proc.stdin.flush()
-        ready, _, _ = select.select([proc.stdout], [], [], VALIDATE_TIMEOUT)
-        if not ready:
-            # a validator that hangs takes the host with it; the next run
-            # starts a new one
-            try:
-                os.killpg(proc.pid, 9)
-            except OSError:
-                pass
-            _close_vhost(proc)
-            _vhost['proc'] = None
+        try:
+            line = read_line_deadline(proc.stdout, VALIDATE_TIMEOUT)
+        except TimeoutError:
+            close_vhost()
             raise subprocess.TimeoutExpired('validate.py', VALIDATE_TIMEOUT)
-        line = proc.stdout.readline()
         if not line:
-            _close_vhost(proc)
-            _vhost['proc'] = None
+            close_vhost()
             raise OSError('the validator host ended')
         code = json.loads(line)['code']
         with open(out_path, encoding='utf-8', errors='replace') as f:
             said = f.read()
         return subprocess.CompletedProcess(['validate.py'], code, said, '')
+    except subprocess.TimeoutExpired:
+        raise
+    except Exception:
+        # Tear down on BrokenPipeError / JSONDecodeError / any protocol desync
+        # so the next validation starts fresh instead of reading a stale line.
+        close_vhost()
+        raise
     finally:
         try:
             os.unlink(out_path)
@@ -942,33 +1223,43 @@ def _run_in_host(script, extra_env):
 
 def validate_worktree(all_staged=False):
     """Reject pre-commit archive errors on touched paths; fail closed on
-    timeouts or unexpected validator crashes. Return the complaint, or None."""
+    timeouts or unexpected validator crashes. Self-heals corrupt cache files
+    by retrying once without validate-cache.json. Return the complaint, or None."""
     script = ARCHIVE / 'validate.py'
     if not script.exists():
         return None            # a fixture archive carries no validator
-    try:
-        # the validator's own result cache, outside the worktree (git never
-        # sees it): unchanged games are replayed, so a write is validated in
-        # a fraction of a second instead of re-checking the whole archive
-        env_extra = {'VALIDATE_CACHE': str(ARCHIVE / '.git' / 'validate-cache.json')}
-        if all_staged:
-            env_extra['VALIDATE_ALL_STAGED'] = '1'
-        r = _run_validator(script, env_extra)
-    except subprocess.TimeoutExpired:
-        LOG.error('archive validator timed out after %ss; refusing write', VALIDATE_TIMEOUT)
-        return f'archive validator timed out after {VALIDATE_TIMEOUT}s'
-    except (OSError, subprocess.SubprocessError) as e:
-        LOG.warning('archive validator could not run (%s): refusing write', e)
-        return f'archive validator could not run: {e}'
-    if r.returncode == 0:
-        return None
-    said = ((r.stdout or '') + (r.stderr or '')).strip()
-    if 'INVALID' not in said:
-        # Only tolerate explicit missing-dependency setup complaints in minimal dev envs;
-        # fail closed on real crashes (JSONDecodeError, UnicodeDecodeError, etc.).
-        if 'No module named' in said or 'jsonschema is not installed' in said or 'no schemas' in said.lower():
+    cache_path = ARCHIVE / '.git' / 'validate-cache.json'
+    env_extra = {'VALIDATE_CACHE': str(cache_path)}
+    if all_staged:
+        env_extra['VALIDATE_ALL_STAGED'] = '1'
+    for attempt in range(2):
+        try:
+            r = _run_validator(script, env_extra)
+        except subprocess.TimeoutExpired:
+            LOG.error('archive validator timed out after %ss; refusing write', VALIDATE_TIMEOUT)
+            return f'archive validator timed out after {VALIDATE_TIMEOUT}s'
+        except (OSError, subprocess.SubprocessError) as e:
+            LOG.warning('archive validator could not run (%s): refusing write', e)
+            return f'archive validator could not run: {e}'
+        if r.returncode == 0:
+            return None
+        said = ((r.stdout or '') + (r.stderr or '')).strip()
+        if 'INVALID' in said:
+            break
+        if ('No module named' in said or 'jsonschema is not installed' in said
+                or 'no schemas' in said.lower()):
             LOG.warning('archive validator unavailable: %s', said[:300])
             return None
+        # Unexpected validator crash: if validate-cache.json exists, it may be
+        # truncated/corrupt; delete it and retry once before failing closed.
+        if attempt == 0 and cache_path.is_file():
+            LOG.warning('archive validator crashed; removing %s and retrying once: %s',
+                        cache_path.name, said[:200])
+            try:
+                cache_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            continue
         LOG.error('archive validator crashed unexpectedly: %s', said[:400])
         return f'archive validator failed unexpectedly: {said[:300]}'
     problems = [l.strip() for l in said.splitlines() if l.strip().startswith('\u2717')]
@@ -1038,12 +1329,17 @@ def commit_push(message, paths=None):
         _update_index_for_paths(rel_paths)
     else:
         invalidate_index()
+        invalidate_renames()
     with _sync_mutex:
         if sync_state['unpushed_since'] is None:
             sync_state['unpushed_since'] = time.time()
     import sitebuild
     sitebuild.request_build()       # this host publishes from the local checkout
+    _sync_write_wake.set()
     _sync_wake.set()
+
+
+_last_miss_rebuild = {'t': 0.0}
 
 
 def find_run(run_id):
@@ -1059,4 +1355,14 @@ def find_run(run_id):
         with _idx_lock:
             p2 = _idx['run_dirs'].get(run_id)
         return p2 if (p2 is not None and (p2 / 'run.json').is_file()) else None
+    # Rate-limited fallback rebuild in case an external commit arrived before
+    # the index invalidated.
+    now = time.monotonic()
+    if now - _last_miss_rebuild['t'] > 5.0:
+        _last_miss_rebuild['t'] = now
+        _rebuild_index()
+        with _idx_lock:
+            p2 = _idx['run_dirs'].get(run_id)
+        if p2 is not None and (p2 / 'run.json').is_file():
+            return p2
     return None

@@ -22,6 +22,7 @@ from flask import g, request
 
 from settings import (
     ARCHIVE,
+    DISCOURSE_ADMIN_USER,
     DISCOURSE_KEY,
     DISCOURSE_URL,
     ROLE_2FA_FROM,
@@ -56,6 +57,14 @@ def forum_name(identity):
     return re.sub(r'[^\w.\-]', '_', identity)[:20]
 
 _renames = {'built': False, 'map': {}}
+_renames_lock = threading.Lock()
+
+
+def invalidate_renames():
+    """Force the next current_name() lookup to rescan author records."""
+    with _renames_lock:
+        _renames['built'] = False
+
 
 def current_name(username):
     """Follow name claims: a session cookie outlives an approved claim, so
@@ -64,21 +73,26 @@ def current_name(username):
     what (claimedBy), so a stale cookie is translated rather than the person
     being forced to log out: the request acts as the name a fresh login would
     carry."""
-    if not _renames['built']:
-        m = {}
-        for p_ in (ARCHIVE / 'authors').glob('*.json'):
-            try:
-                rec = json.loads(p_.read_text())
-            except ValueError:
-                continue
-            by, ident = rec.get('claimedBy'), rec.get('username')
-            if by and ident:
-                m[by.lower()] = forum_name(ident)
-        _renames.update(built=True, map=m)
+    with _renames_lock:
+        if not _renames['built']:
+            m = {}
+            authors_dir = ARCHIVE / 'authors'
+            if authors_dir.is_dir():
+                for p_ in authors_dir.glob('*.json'):
+                    try:
+                        rec = json.loads(p_.read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        continue
+                    by, ident = rec.get('claimedBy'), rec.get('username')
+                    if by and ident:
+                        m[by.lower()] = forum_name(ident)
+            _renames['map'] = m
+            _renames['built'] = True
+        rmap = _renames['map']
     seen = set()
-    while username.lower() in _renames['map'] and username.lower() not in seen:
+    while username.lower() in rmap and username.lower() not in seen:
         seen.add(username.lower())
-        username = _renames['map'][username.lower()]
+        username = rmap[username.lower()]
     return username
 
 def run_authors_now(r):
@@ -148,7 +162,7 @@ def second_factor_lookup(username, external_id):
         try:
             req = discourse_request(
                 path,
-                headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': 'eien86'})
+                headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': DISCOURSE_ADMIN_USER})
             with urllib.request.urlopen(req, timeout=6) as resp:
                 doc = json.loads(resp.read() or b'{}')
         except Exception:                                      # noqa: BLE001
@@ -161,13 +175,21 @@ def second_factor_lookup(username, external_id):
 def second_factor_asked(username, external_id, fresh=False):
     """The forum's answer about an account, asked again only once it is stale."""
     key = str(external_id) if str(external_id).isdigit() else (username or '').lower()
-    now = time.time()
+    now = time.monotonic()
     with _second_factor_lock:
         seen = _second_factor_seen.get(key)
     if seen and not fresh and now - seen[1] < SECOND_FACTOR_ASK_AGAIN[seen[0]]:
         return seen[0]
     answer = second_factor_lookup(username, external_id)
     with _second_factor_lock:
+        if len(_second_factor_seen) >= 4000 and key not in _second_factor_seen:
+            cutoff = now - 3600
+            stale = [k for k, v in _second_factor_seen.items() if v[1] < cutoff]
+            for k in stale:
+                _second_factor_seen.pop(k, None)
+            if len(_second_factor_seen) >= 4000:
+                oldest = min(_second_factor_seen.items(), key=lambda kv: kv[1][1])[0]
+                _second_factor_seen.pop(oldest, None)
         _second_factor_seen[key] = (answer, now)
     return answer
 

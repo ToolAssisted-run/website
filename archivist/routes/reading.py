@@ -186,6 +186,12 @@ def _cache_put(cache, key, value, max_entries):
         cache[key] = value
 
 
+_encode_sem = threading.Semaphore(4)
+_discussion_sem = threading.Semaphore(6)
+_discussion_inflight = {}   # topic_id -> threading.Event
+_discussion_inflight_lock = threading.Lock()
+
+
 def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate, _name_seen, _search_index):
     """Attach the reading endpoints with explicit request dependencies."""
 
@@ -208,7 +214,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate
         if not _NAME_STATUS_RE.fullmatch(name) or '..' in name:
             return fail('a username is 1 to 60 letters, digits, dots, hyphens or underscores')
         now = time.monotonic()
-        cached = _name_seen.get(name.lower())
+        with _cache_lock:
+            cached = _name_seen.get(name.lower())
         if cached and now - cached[0] < 60:
             state = cached[1]
         else:
@@ -220,9 +227,10 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate
                 state = 'unknown'
             else:
                 state = 'held' if name.lower() in reserved else 'free'
-            if len(_name_seen) > 4000:
-                _name_seen.clear()
-            _name_seen[name.lower()] = (now, state)
+            with _cache_lock:
+                if len(_name_seen) > 4000:
+                    _name_seen.clear()
+                _name_seen[name.lower()] = (time.monotonic(), state)
         out = {'ok': True, 'name': name, 'state': state}
         if state == 'held':
             out['claim'] = SITE_ORIGIN + '/claim/'
@@ -383,20 +391,26 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate
                             'error': 'not a link from ' + ', '.join(providers.names())})
         with _cache_lock:
             cached = ENCODE_CACHE.get(url)
-        if cached and time.time() - cached[0] < (300 if cached[1].get('ok') else 10):
+        now = time.monotonic()
+        if cached and now - cached[0] < (300 if cached[1].get('ok') else 10):
             return jsonify(cached[1])
-        thumb = providers.thumbnail_url(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
-        if not thumb and providers.BY_KIND[encode_provider['kind']].get('thumbs'):
-            # a direct template needs fetching to know whether the video is real;
-            # the page then loads the candidate that actually answered (#29)
-            thumb = providers.thumbnail_source(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
-        payload = ({'ok': True, 'kind': encode_provider['kind'], 'name': encode_provider['name'],
-                    'id': encode_provider['id'], 'thumb': thumb,
-                    'seconds': providers.duration_seconds(encode_provider['kind'], encode_provider['id'])} if thumb else
-                   {'ok': False, 'kind': encode_provider['kind'], 'name': encode_provider['name'],
-                    'error': f'that {encode_provider["name"]} video does not exist, is private, or is still processing'})
-        _cache_put(ENCODE_CACHE, url, (time.time(), payload), _ENCODE_CACHE_MAX)
-        return jsonify(payload)
+        if not _encode_sem.acquire(timeout=3.0):
+            return fail('encode check is busy; try again in a moment', 503)
+        try:
+            thumb = providers.thumbnail_url(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
+            if not thumb and providers.BY_KIND[encode_provider['kind']].get('thumbs'):
+                # a direct template needs fetching to know whether the video is real;
+                # the page then loads the candidate that actually answered (#29)
+                thumb = providers.thumbnail_source(encode_provider['kind'], encode_provider['id'], THUMB_MAX)
+            payload = ({'ok': True, 'kind': encode_provider['kind'], 'name': encode_provider['name'],
+                        'id': encode_provider['id'], 'thumb': thumb,
+                        'seconds': providers.duration_seconds(encode_provider['kind'], encode_provider['id'])} if thumb else
+                       {'ok': False, 'kind': encode_provider['kind'], 'name': encode_provider['name'],
+                        'error': f'that {encode_provider["name"]} video does not exist, is private, or is still processing'})
+            _cache_put(ENCODE_CACHE, url, (time.monotonic(), payload), _ENCODE_CACHE_MAX)
+            return jsonify(payload)
+        finally:
+            _encode_sem.release()
 
 
     def _discussion_rate_retry(topic_id, cached, exc):
@@ -404,20 +418,17 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate
         if cached:
             return None, jsonify(cached[1])
         try:
-            time.sleep(min(3.0, float(exc.headers.get('Retry-After') or 1)))
-            return _forum_get(f'/t/{topic_id}.json'), None
+            time.sleep(min(2.0, float(exc.headers.get('Retry-After') or 1)))
+            return _forum_get(f'/t/{topic_id}.json', timeout=6, use_circuit=True), None
         except Exception as again:                          # noqa: BLE001
             return None, fail(f'could not reach the forum: {again}', 503)
 
     def _discussion_topic(topic_id, cached):
         """Fetch a forum topic, using the existing cache on rate limits or outages."""
         try:
-            topic_json = _forum_get(f'/t/{topic_id}.json')
+            topic_json = _forum_get(f'/t/{topic_id}.json', timeout=6, use_circuit=True)
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                # the forum meters API calls by the minute; a busy minute is no
-                # reason to show an empty box. Serve what was shown before, or
-                # wait out the short window once, then give up for this call
                 return _discussion_rate_retry(topic_id, cached, exc)
             else:
                 return None, fail(f'could not reach the forum: {exc}', 503)
@@ -445,35 +456,71 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate
             return fail('the forum is not configured on this server', 503)
         if not _known_archive_topic(topic_id):
             return fail('unknown discussion topic', 404)
+        now = time.monotonic()
         with _cache_lock:
             cached = DISCUSSION_CACHE.get(topic_id)
-        if cached and time.time() - cached[0] < 60:
+        if cached and now - cached[0] < 60:
             return jsonify(cached[1])
-        topic_json, error = _discussion_topic(topic_id, cached)
-        if error is not None:
-            return error
-        if topic_json.get('archetype', 'regular') != 'regular':
-            return fail('discussion topic is not public', 404)
-        posts = []
-        for post in topic_json.get('post_stream', {}).get('posts', []):
-            # Skip whispers (post_type 4), moderator/small actions, hidden, and deleted posts.
-            if post.get('post_type', 1) != 1 or post.get('hidden') or post.get('deleted_at'):
-                continue
-            raw_avatar = (post.get('avatar_template') or '').replace('{size}', '48')
-            avatar = _safe_forum_url(raw_avatar, DISCOURSE_URL)
-            posts.append({
-                'id': post.get('id'), 'number': post.get('post_number'),
-                'user': post.get('username'), 'name': post.get('display_username'),
-                'avatar': avatar,
-                'html': _sanitize_cooked(post.get('cooked') or '', DISCOURSE_URL),
-                'date': (post.get('created_at') or '')[:19],
-                'staff': bool(post.get('staff')),
-            })
-        payload = {'ok': True, 'topic': topic_id, 'title': topic_json.get('title'),
-                   'url': f'{DISCOURSE_URL}/t/{topic_id}',
-                   'posts': posts, 'replyCount': max(0, len(posts) - 1)}
-        _cache_put(DISCUSSION_CACHE, topic_id, (time.time(), payload), _DISCUSSION_CACHE_MAX)
-        return jsonify(payload)
+        # Singleflight per topic_id so concurrent visitors on the same run page
+        # coalesce into one Discourse call, bounded by _discussion_sem so a
+        # slow Discourse never exhausts all Waitress worker threads.
+        wait_ev = None
+        with _discussion_inflight_lock:
+            if topic_id in _discussion_inflight:
+                wait_ev = _discussion_inflight[topic_id]
+            else:
+                _discussion_inflight[topic_id] = threading.Event()
+        if wait_ev is not None:
+            wait_ev.wait(timeout=7.0)
+            with _cache_lock:
+                cached2 = DISCUSSION_CACHE.get(topic_id)
+            if cached2:
+                return jsonify(cached2[1])
+            return fail('could not reach the forum: request timed out', 503)
+        try:
+            if not _discussion_sem.acquire(timeout=2.0):
+                if cached:
+                    return jsonify(cached[1])
+                return fail('forum discussion lookup is busy; try again shortly', 503)
+            try:
+                topic_json, error = _discussion_topic(topic_id, cached)
+            finally:
+                _discussion_sem.release()
+            if error is not None:
+                return error
+            if topic_json.get('archetype', 'regular') != 'regular':
+                return fail('discussion topic is not public', 404)
+            posts = []
+            for post in topic_json.get('post_stream', {}).get('posts', []):
+                # Skip whispers (post_type 4), moderator/small actions, hidden, and deleted posts.
+                if post.get('post_type', 1) != 1 or post.get('hidden') or post.get('deleted_at'):
+                    continue
+                raw_avatar = (post.get('avatar_template') or '').replace('{size}', '48')
+                avatar = _safe_forum_url(raw_avatar, DISCOURSE_URL)
+                posts.append({
+                    'id': post.get('id'), 'number': post.get('post_number'),
+                    'user': post.get('username'), 'name': post.get('display_username'),
+                    'avatar': avatar,
+                    'html': _sanitize_cooked(post.get('cooked') or '', DISCOURSE_URL),
+                    'date': (post.get('created_at') or '')[:19],
+                    'staff': bool(post.get('staff')),
+                    'moderator': bool(post.get('moderator')),
+                    'admin': bool(post.get('admin')),
+                })
+            payload = {
+                'ok': True, 'topic': topic_id,
+                'title': topic_json.get('title'),
+                'url': f'{DISCOURSE_URL}/t/{topic_id}',
+                'posts': posts,
+                'replyCount': max(0, len(posts) - 1),
+            }
+            _cache_put(DISCUSSION_CACHE, topic_id, (time.monotonic(), payload), _DISCUSSION_CACHE_MAX)
+            return jsonify(payload)
+        finally:
+            with _discussion_inflight_lock:
+                ev = _discussion_inflight.pop(topic_id, None)
+                if ev is not None:
+                    ev.set()
 
 
     @app.post('/api/discussion/reply')

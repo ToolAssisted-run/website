@@ -1442,13 +1442,20 @@ archivist, module responsibilities). What matters designwise:
   via `golden_diff` across mutations). The generator is told where
   `visits.json` and `BLURHASH_CACHE_PATH` (`site/.cache/blurhash.json`) live.
   A burst of commits coalesces into one rebuild, callers can wait on a
-  specific archive serial via `sitebuild.wait_for_serial()`, and a failed
-  build keeps the previous site serving (builder state and errors are
-  observable via `GET /api/health`).
+  specific archive serial via `sitebuild.wait_for_serial()` (waking early if a
+  build fails), and a failed build keeps the previous site serving (builder
+  state, worker thread liveness, sync health, and Discourse circuit-breaker
+  status are observable via `GET /api/health`, which returns 503 if a core
+  background thread dies). Startup reaps any stale `.git/*.lock` files left by
+  an OOM/SIGKILL crash regardless of age, disables uncontrolled background
+  `git gc --auto`, debounces GitHub Pages standby dispatches
+  (`SITE_DISPATCH_DEBOUNCE_SECONDS`, default 15 minutes), and keeps all
+  outbound video-host and Discourse HTTP calls outside `gitstore.lock`.
   Content arriving from elsewhere is caught by the refresh loop
   (HEAD moved → rebuild). **GitHub Pages remains the hot standby**: the
   same push still fires the website's `deploy.yml` dispatch
-  (`WEBSITE_DISPATCH_TOKEN`; `reason=archive-content` skips the code-test
+  (`WEBSITE_DISPATCH_TOKEN`, debounced so bursts stay below Pages' 10
+  deploys/hour limit; `reason=archive-content` skips the code-test
   gate), the archive repo's `rebuild-site` job (ungated, nothing before it,
   for the commits the archivist did not make: our own pushes, a merged PR)
   and a six-hourly schedule back that up, and Pages keeps a complete, current
@@ -1544,13 +1551,17 @@ archivist, module responsibilities). What matters designwise:
   **Games** (id 12) under its tag, and the tag page across categories
   (`/tag/<system>-<slug>`) IS the game's forum home, run topics included
   (`max_tag_length` raised to 60); a game that moves takes its tag along
-  (`move_game_tags`, at start and on every reconcile pass). Run pages proxy
-  their thread through the archivist (`/api/discussion`, 60 s bounded cache),
-  fetching anonymously only for forum topic IDs recorded in the archive,
-  dropping non-regular topics, moderator whispers and hidden posts, sanitizing
-  post HTML server-side, and accepting replies session-only, posting under the
-  member's own Discourse name. Theme components on the
-  default theme: our own "toolAssisted tweaks" and the official **DiscoTOC**
+  (`move_game_tags`, at start and on every reconcile pass), and runs archived
+  during a brief Discourse outage have their topics backfilled automatically
+  by `reconcile_loop`. Run pages proxy their thread through the archivist
+  (`/api/discussion`, 60 s bounded cache with singleflight coalescing,
+  concurrency cap, and a Discourse circuit breaker so a rebuilding forum fails
+  fast without exhausting Waitress worker threads), fetching anonymously only
+  for forum topic IDs recorded in the archive, dropping non-regular topics,
+  moderator whispers and hidden posts, sanitizing post HTML server-side, and
+  accepting replies session-only, posting under the member's own Discourse
+  name. Admin API calls use `DISCOURSE_ADMIN_USER` instead of a hardcoded
+  personal account. Theme components on the default theme: our own "toolAssisted tweaks" and the official **DiscoTOC**
   (#70: automatic table of contents; auto-applied in General and Emulators
   for posts with 3+ headings, insertable by any author from the composer
   gear elsewhere). Role groups on the forum
@@ -1565,8 +1576,16 @@ archivist, module responsibilities). What matters designwise:
   stays canonical (pages link to it, and a redirect in front of the service
   is the tidier fix); this only stops a reader who typed www from being told
   the archivist is unreachable.
-- **Discord notifications** (`DISCORD_WEBHOOK_URL`): one line per event,
-  links inside representative words (`<>` suppresses the preview); a movie
+- **Discord notifications** (`DISCORD_WEBHOOK_URL` for community events,
+  `OPS_DISCORD_WEBHOOK_URL` for private operational alerts such as sync
+  divergence, build failures, and stuck fetches): one line per event,
+  delivered by a single paced spool worker (`STATE_DIR/notify-spool.json`) that
+  checks local `SITE_DIR/current` first, honours Discord `429 Retry-After`, and
+  retries transient 5xx/network blips with exponential backoff up to 24 hours.
+  Operational state (`visits.json`, `visits.json.bak`, `notify-spool.json`)
+  lives in an archivist-owned `STATE_DIR` (when present) with `fsync` + atomic
+  rename and debounced visit flushes so crashes never wipe view history.
+  Links sit inside representative words (`<>` suppresses the preview); a movie
   is named the way people say it, the name carrying the link:
   `[\[SNES\] Prince of Persia](<url>) by eien86, Challenger`. Mentions
   disabled, sent only after the archive write landed, and

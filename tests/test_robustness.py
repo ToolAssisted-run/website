@@ -408,6 +408,98 @@ def main():
             ck('a page outside the API keeps the answer a browser expects',
                code == 404 and 'raw' in r, str(r)[:200])
 
+            # ---------- /api/build/wait returns a real boolean `live`, never a tuple ----------
+            code, wb, _ = call(U + '/api/build/wait?serial=999999999&timeout=0.5', method='GET')
+            ck('/api/build/wait timeout returns boolean live=False (never a 2-tuple)',
+               code == 200 and wb.get('ok') is True and wb.get('live') is False, str(wb)[:200])
+
+            # ---------- /api/health reports worker threads and circuit state ----------
+            h2 = json.loads(urllib.request.urlopen(U + '/api/health', timeout=10).read())
+            ck('/api/health reports live sync thread and degraded list',
+               h2.get('ok') is True and isinstance(h2.get('degraded'), list)
+               and (h2.get('threads') or {}).get('sync', {}).get('alive') is True,
+               str(h2)[:300])
+
+            # ---------- corrupt validate-cache.json self-heals automatically ----------
+            mkarchive.wait_pushed(work, origin)
+            (work / '.git' / 'validate-cache.json').write_text('{corrupt truncated json', encoding='utf-8')
+            code, r, _ = call(U + '/api/submit', dict(sub),
+                              files={'movie': ('m.bk2', mkarchive.unique_movie())})
+            ck('corrupt validate-cache.json self-heals instead of wedging writes',
+               code == 200 and bool(r.get('id')), str(r)[:200])
+
+            # ---------- fresh (0s-old) .git/index.lock is reaped on restart ----------
+            mkarchive.wait_pushed(work, origin)
+            proc.terminate()
+            proc.wait(timeout=10)
+            (work / '.git' / 'index.lock').write_text('simulated crash lock\n', encoding='utf-8')
+            (work / '.git' / 'refs' / 'heads' / 'main.lock').write_text('simulated ref lock\n', encoding='utf-8')
+            proc = subprocess.Popen([sys.executable, str(REPO / 'archivist/archivist.py')],
+                                    env=env, stdout=log, stderr=subprocess.STDOUT)
+            for _ in range(60):
+                try:
+                    urllib.request.urlopen(U + '/api/me', timeout=5)
+                    break
+                except OSError:
+                    time.sleep(0.5)
+            else:
+                ck('archivist restarted cleanly with fresh stale git locks', False)
+            code, r, _ = call(U + '/api/submit', dict(sub),
+                              files={'movie': ('m.bk2', mkarchive.unique_movie())})
+            ck('fresh (0s-old) .git/index.lock and ref lock are reaped on startup',
+               code == 200 and bool(r.get('id'))
+               and not (work / '.git' / 'index.lock').exists()
+               and not (work / '.git' / 'refs' / 'heads' / 'main.lock').exists(),
+               str(r)[:200])
+            ck('post-restart write reaches origin cleanly', mkarchive.wait_pushed(work, origin))
+
+            # ---------- Discord 429 / 500 retry preserves spooled notifications ----------
+            hook_attempts = []
+            hook_port = free_port()
+
+            class HookHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *a):
+                    pass
+
+                def do_POST(self):
+                    length = int(self.headers.get('Content-Length') or 0)
+                    body = self.rfile.read(length)
+                    hook_attempts.append(json.loads(body.decode('utf-8')))
+                    n = len(hook_attempts)
+                    if n == 1:
+                        self.send_response(429)
+                        self.send_header('Retry-After', '1')
+                        self.end_headers()
+                    elif n == 2:
+                        self.send_response(503)
+                        self.end_headers()
+                    else:
+                        self.send_response(204)
+                        self.end_headers()
+
+            hook_srv = http.server.ThreadingHTTPServer(('127.0.0.1', hook_port), HookHandler)
+            threading.Thread(target=hook_srv.serve_forever, daemon=True).start()
+            try:
+                sub_env = dict(env)
+                sub_env['DISCORD_WEBHOOK_URL'] = f'http://127.0.0.1:{hook_port}/hook'
+                sub_env['NOTIFY_SPOOL'] = str(td / 'retry-spool.json')
+                sub_env['NOTIFY_LINK_WAIT_SECONDS'] = '0'
+                probe = subprocess.run(
+                    [sys.executable, '-c',
+                     f'import sys, time; sys.path.insert(0, {str(REPO / "archivist")!r}); '
+                     'import notify; '
+                     'notify.notify_discord("retry-probe"); '
+                     'deadline = time.time() + 20; '
+                     'exec("while time.time() < deadline and notify._spool_read(): time.sleep(0.2)")'],
+                    env=sub_env, capture_output=True, text=True, timeout=30,
+                )
+                ck('Discord 429 and 503 responses retry until delivered instead of dropping',
+                   probe.returncode == 0 and len(hook_attempts) == 3
+                   and not json.loads((td / 'retry-spool.json').read_text(encoding='utf-8')),
+                   f'rc={probe.returncode} attempts={len(hook_attempts)} err={probe.stderr[-200:]}')
+            finally:
+                hook_srv.shutdown()
+
             # ---------- the archive is valid throughout ----------
             check = td / 'check'
             subprocess.run(['git', 'clone', '-q', f'file://{origin}', str(check)], check=True)

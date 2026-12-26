@@ -47,7 +47,7 @@ PROVIDERS = [
         'name': 'YouTube',
         'hosts': ('youtube.com', 'm.youtube.com', 'youtu.be', 'youtube-nocookie.com'),
         'id': re.compile(r'(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|'
-                         r'youtube\.com/shorts/|youtube\.com/embed/|'
+                         r'youtube\.com/shorts/|youtube\.com/live/|youtube\.com/embed/|'
                          r'youtube-nocookie\.com/embed/)([\w-]{6,20})'),
         'watch': 'https://youtu.be/{id}',
         'embed': 'https://www.youtube-nocookie.com/embed/{id}?enablejsapi=1',
@@ -371,6 +371,32 @@ _THUMB_CACHE = {}   # (mock_base, yt_base, kind, vid, max_bytes) -> (ts, data, e
 _THUMB_CACHE_LOCK = threading.Lock()
 _THUMB_CACHE_MAX = 256
 _THUMB_CACHE_TTL = 900
+_THUMB_NEG_TTL = 30
+_THUMB_BUDGET_SECONDS = 12.0
+
+
+def _is_youtube_stub(data):
+    """Detect YouTube's 120x90 grey deleted-video placeholder JPEG when Pillow
+    is available, while allowing synthetic header-only test fixtures through."""
+    try:
+        import io
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            return im.size == (120, 90)
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def _cache_thumb(ckey, now, data, ext, url, kind, vid):
+    with _THUMB_CACHE_LOCK:
+        if len(_THUMB_CACHE) >= _THUMB_CACHE_MAX and ckey not in _THUMB_CACHE:
+            oldest = min(_THUMB_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _THUMB_CACHE.pop(oldest, None)
+        _THUMB_CACHE[ckey] = (now, data, ext, url)
+        if url:
+            if len(LAST_THUMB_URL) >= _THUMB_CACHE_MAX and (kind, vid) not in LAST_THUMB_URL:
+                LAST_THUMB_URL.pop(next(iter(LAST_THUMB_URL)), None)
+            LAST_THUMB_URL[(kind, vid)] = url
 
 
 def thumbnail(kind, vid, max_bytes=256 * 1024):
@@ -378,8 +404,9 @@ def thumbnail(kind, vid, max_bytes=256 * 1024):
 
     Direct templates are tried in order first (they cost one request), then the
     API lookup. Whatever comes back must actually be an image of a size we are
-    willing to keep in the archive. Successful fetches are cached briefly in
-    memory so an /api/encode/check preview warms the subsequent submit or edit.
+    willing to keep in the archive. Both successes (15m) and failures (30s) are
+    cached in a bounded LRU so pre-lock prewarming never times out a second time
+    inside gitstore.lock, and candidate attempts share a 12s wall-clock budget.
     """
     p = BY_KIND.get(kind)
     if not p:
@@ -388,43 +415,51 @@ def thumbnail(kind, vid, max_bytes=256 * 1024):
     now = time.monotonic()
     with _THUMB_CACHE_LOCK:
         hit = _THUMB_CACHE.get(ckey)
-        if hit and now - hit[0] < _THUMB_CACHE_TTL:
-            LAST_THUMB_URL[(kind, vid)] = hit[3]
-            return hit[1], hit[2]
+        if hit:
+            ttl = _THUMB_CACHE_TTL if hit[1] is not None else _THUMB_NEG_TTL
+            if now - hit[0] < ttl:
+                if hit[3]:
+                    LAST_THUMB_URL[(kind, vid)] = hit[3]
+                return hit[1], hit[2]
+    deadline = now + _THUMB_BUDGET_SECONDS
     candidates = [t.format(id=vid, ytbase=YT_THUMB_BASE) for t in p.get('thumbs', ())]
     api = p.get('thumb_api')
-    if api:
+    if api and time.monotonic() < deadline:
         if api[1] == 'archive':
             body = fetch_text(api[0].format(id=vid))
             if body:
-                candidates.extend(_archive_thumb_urls(vid, body, max_bytes))
+                candidates.extend(_archive_thumb_urls(vid, body, max_bytes)[:4])
         else:
             found = thumbnail_url(kind, vid)
             if found:
                 candidates.append(found)
     for url in candidates:
+        if time.monotonic() >= deadline:
+            break
         data = fetch_bytes(url, max_bytes=max_bytes)
         if not data or len(data) > max_bytes:
             continue
+        if kind == 'youtube' and _is_youtube_stub(data):
+            continue
         for magic, ext in IMAGE_MAGIC:
             if data.startswith(magic):
-                LAST_THUMB_URL[(kind, vid)] = url
-                with _THUMB_CACHE_LOCK:
-                    if len(_THUMB_CACHE) >= _THUMB_CACHE_MAX and ckey not in _THUMB_CACHE:
-                        oldest = min(_THUMB_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                        _THUMB_CACHE.pop(oldest, None)
-                    _THUMB_CACHE[ckey] = (now, data, ext, url)
+                _cache_thumb(ckey, time.monotonic(), data, ext, url, kind, vid)
                 return data, ext
+    _cache_thumb(ckey, time.monotonic(), None, None, None, kind, vid)
     return None, None
 
-# which candidate actually answered, per video: the submit preview shows the
-# same image the archive will keep, not the first template (#29: YouTube has
-# no maxresdefault for many videos, and the preview showed a broken frame)
+# which candidate actually answered, per video: bounded by _THUMB_CACHE_MAX
+# and guarded by _THUMB_CACHE_LOCK so concurrent /api/encode/check or edit
+# prewarms never leak memory or race.
 LAST_THUMB_URL = {}
 
 def thumbnail_source(kind, vid, max_bytes=256 * 1024):
     """The URL of the still frame that really exists, fetching to find out."""
     key = (kind, vid)
-    if key not in LAST_THUMB_URL:
+    with _THUMB_CACHE_LOCK:
+        hit = LAST_THUMB_URL.get(key)
+    if hit is None:
         thumbnail(kind, vid, max_bytes)
-    return LAST_THUMB_URL.get(key)
+        with _THUMB_CACHE_LOCK:
+            hit = LAST_THUMB_URL.get(key)
+    return hit

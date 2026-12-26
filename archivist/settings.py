@@ -85,6 +85,11 @@ urllib.request.urlopen = _urlopen_with_user_agent
 
 DISCOURSE_KEY = os.environ.get('DISCOURSE_KEY', '')
 
+# Admin username sent in Discourse Api-Username headers for governance, 2FA,
+# and username-reservation calls. Defaults to the configured admin user and
+# can be moved to 'system' or a dedicated admin bot via DISCOURSE_ADMIN_USER.
+DISCOURSE_ADMIN_USER = (os.environ.get('DISCOURSE_ADMIN_USER') or 'eien86').strip() or 'system'
+
 BOT_USER = 'archivist'          # our own account, never a role holder
 
 GAMES_CATEGORY_ID = int(os.environ.get('GAMES_CATEGORY_ID', '12'))
@@ -514,10 +519,20 @@ def movie_ext_of(filename):
 
 REFRESH_MAX_AGE = float(os.environ.get('ARCHIVE_REFRESH_SECONDS', '20'))
 
+# Operational state directory (visits.json, notify-spool.json): an
+# archivist-owned directory allows true atomic temp-file + fsync + os.replace()
+# writes instead of falling back to in-place truncation under root-owned
+# /opt/archivist/. Uses STATE_DIR if set, else ARCHIVE.parent/state when it
+# exists, else ARCHIVE.parent for backward compatibility.
+_default_state_dir = (ARCHIVE.parent / 'state'
+                      if (ARCHIVE.parent / 'state').is_dir()
+                      else ARCHIVE.parent)
+STATE_DIR = pathlib.Path(os.environ.get('STATE_DIR', str(_default_state_dir)))
+
 # run visit counters: operational state, not an archive fact, so the file
 # sits beside the checkout, never inside it (refresh git-cleans the tree)
 VISITS_FILE = pathlib.Path(os.environ.get('VISITS_FILE',
-                                          str(ARCHIVE.parent / 'visits.json')))
+                                          str(STATE_DIR / 'visits.json')))
 
 EXPERT_GROUP = 'experts'
 
@@ -527,6 +542,10 @@ ROLE_GROUP = {'expert': (EXPERT_GROUP, 'Experts'),
               'committee': (COMMITTEE_GROUP, 'Steering Committee')}
 
 DISCORD_WEBHOOK = os.environ.get('DISCORD_WEBHOOK_URL', '')
+# Dedicated private webhook for operational alerts (sync divergence, build
+# failures, backup/cert checks). When unset, ops alerts fall back to
+# DISCORD_WEBHOOK with host paths stripped.
+OPS_DISCORD_WEBHOOK = os.environ.get('OPS_DISCORD_WEBHOOK_URL', '').strip()
 
 DISCOURSE_HOOK_SECRET = os.environ.get('DISCOURSE_HOOK_SECRET', '')
 
@@ -542,6 +561,11 @@ RECONCILE_SECONDS = float(os.environ.get('ROLE_RECONCILE_SECONDS', '600'))
 # archivist ask the site to rebuild the moment a push lands; unset = the
 # archive repo's CI dispatch alone carries it, ~15 s slower
 WEBSITE_DISPATCH_TOKEN = os.environ.get('WEBSITE_DISPATCH_TOKEN', '')
+# Debounce hot-standby GitHub Pages rebuild dispatches so active bursts stay
+# well below GitHub Pages' 10 deployments/hour soft limit (live origin rebuilds
+# locally in ~2s regardless).
+SITE_DISPATCH_DEBOUNCE_SECONDS = float(
+    os.environ.get('SITE_DISPATCH_DEBOUNCE_SECONDS', '900'))
 
 
 

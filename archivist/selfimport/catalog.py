@@ -136,19 +136,25 @@ def strip_judge_text(text):
     return text.rstrip() + '\n', flags
 
 
+import threading
+
+_pub_cache_lock = threading.Lock()
+
+
 def load_pubs(dumps):
-    """Publications + submissions from the backup, cached on mtime."""
+    """Publications + submissions from the backup, cached on mtime (thread-safe)."""
     pfile = dumps / 'metadata' / 'publications.json'
-    mtime = pfile.stat().st_mtime
-    if _pub_cache['mtime'] != mtime:
-        _pub_cache['pubs'] = json.loads(pfile.read_text())
-        _pub_cache['subs'] = {s['id']: s for s in json.loads(
-            (dumps / 'metadata' / 'submissions.json').read_text())}
-        versions_file = dumps / 'metadata' / 'game-versions.json'
-        _pub_cache['versions'] = (json.loads(versions_file.read_text())
-                                  if versions_file.exists() else {})
-        _pub_cache['mtime'] = mtime
-    return _pub_cache['pubs'], _pub_cache['subs']
+    with _pub_cache_lock:
+        mtime = pfile.stat().st_mtime
+        if _pub_cache['mtime'] != mtime:
+            _pub_cache['pubs'] = json.loads(pfile.read_text(encoding='utf-8'))
+            _pub_cache['subs'] = {s['id']: s for s in json.loads(
+                (dumps / 'metadata' / 'submissions.json').read_text(encoding='utf-8'))}
+            versions_file = dumps / 'metadata' / 'game-versions.json'
+            _pub_cache['versions'] = (json.loads(versions_file.read_text(encoding='utf-8'))
+                                      if versions_file.exists() else {})
+            _pub_cache['mtime'] = mtime
+        return _pub_cache['pubs'], _pub_cache['subs']
 
 
 def pubs_for(dumps, username):
@@ -166,6 +172,23 @@ def archived_sources(archive):
     FOLDER already exists, whatever its origin. Guarantees an import can
     never overwrite or duplicate an existing run."""
     existing = set()
+    # Fast O(1) path when running inside archivist against its indexed checkout.
+    try:
+        import sys
+        gs = sys.modules.get('gitstore')
+        if gs is not None and pathlib.Path(gs.ARCHIVE).resolve() == pathlib.Path(archive).resolve():
+            for src in gs.imported_sources_indexed():
+                m = re.search(r'/(\d+)M$', src)
+                if m:
+                    existing.add(int(m.group(1)))
+            _, run_summary = gs.index_snapshot_for_search()
+            for rid in run_summary:
+                m = re.fullmatch(r'M(\d+)', rid)
+                if m:
+                    existing.add(int(m.group(1)))
+            return existing
+    except Exception:                                          # noqa: BLE001
+        pass
     for rj in archive.glob('games/*/*/runs/*/run.json'):
         try:
             src = json.loads(rj.read_text()).get('imported', {}).get('source', '')

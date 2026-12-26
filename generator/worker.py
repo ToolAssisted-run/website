@@ -9,6 +9,7 @@ same generator/build.py entry point as standalone CLI/CI builds.
 
 Runs with safe_subproc_env() (no archivist secrets in its environment).
 """
+import gc
 import io
 import json
 import os
@@ -73,21 +74,24 @@ def _run_one(req):
 
     sys.argv = [str(BUILD_PY), archive, out]
     _evict_per_build_modules()
+    gc.collect()
 
     buf = io.StringIO()
-    old_stdout = sys.stdout
+    old_stdout, old_stderr = sys.stdout, sys.stderr
     t0 = time.perf_counter()
     try:
         sys.stdout = buf
+        sys.stderr = buf
         runpy.run_path(str(BUILD_PY), run_name='__main__')
     finally:
         sys.stdout = old_stdout
+        sys.stderr = old_stderr
     dt = time.perf_counter() - t0
     return {
         'ok': True,
         'elapsed': round(dt, 4),
         'stats': buildcache.stats(),
-        'log': buf.getvalue().strip(),
+        'log': buf.getvalue().strip()[-4000:],
     }
 
 
@@ -102,7 +106,7 @@ def main():
             if req.get('cmd') == 'quit':
                 break
             res = _run_one(req)
-        except Exception as exc:                                   # noqa: BLE001
+        except (Exception, SystemExit) as exc:                     # noqa: BLE001
             res = {
                 'ok': False,
                 'error': f'{type(exc).__name__}: {exc}',
