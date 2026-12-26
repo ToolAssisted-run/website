@@ -21,6 +21,8 @@ import {
   armMultiPick,
   searchArchive,
   onArchiveBroadcast,
+  parseJsonEl,
+  fetchWithTimeout,
 } from './app.js';
 import { initNotesFormatting } from './notes-formatting.js';
 
@@ -295,15 +297,22 @@ function enterMoveMode(gameData, form) {
         var key = gameField.value;
         goal.innerHTML = '';
         subWrap.hidden = true;
-        fetch(api + '/api/categories?game=' + encodeURIComponent(key))
-          .then(function (response) {
+        fetchWithTimeout(
+          `${api}/api/categories?game=${encodeURIComponent(key)}`,
+          {},
+          8000
+        )
+          .then((response) => {
             if (response.ok) return response.json();
-            return fetch(
-              gameData.raw + '/games/' + key + '/categories.json'
-            ).then(function (raw) {
-              return raw.ok ? raw.json() : null;
-            });
+            return Promise.reject(new Error(`HTTP ${response.status}`));
           })
+          .catch(() =>
+            fetchWithTimeout(
+              `${gameData.raw}/games/${key}/categories.json`,
+              {},
+              8000
+            ).then((raw) => (raw.ok ? raw.json() : null))
+          )
           .then(function (categories) {
             if (!categories || gameField.value !== key) return;
             var items = [];
@@ -399,16 +408,21 @@ function enterMoveMode(gameData, form) {
 }
 
 if (submitForm) {
-  var gameData = JSON.parse(document.getElementById('gamedata').textContent);
-  var gameTitles = gameData.games;
+  var gameData = parseJsonEl('gamedata', { games: {}, raw: '' });
+  var gameTitles = gameData.games || {};
   mePromise.then(function (d) {
     var msg = document.getElementById('s-msg');
     if (d.unreachable) {
-      note(
-        msg,
-        'The archivist is not reachable right now; try again later.',
-        false
-      );
+      let offlineMsg =
+        'The archivist is not reachable right now; try again later.';
+      try {
+        const savedRaw = localStorage.getItem('tar-submit-draft');
+        if (savedRaw) {
+          offlineMsg +=
+            ' Your saved submission draft is still kept safely in this browser.';
+        }
+      } catch (_e) {}
+      note(msg, offlineMsg, false);
       return;
     }
     if (!d.loggedIn) {
@@ -2501,6 +2515,7 @@ if (submitForm) {
     paintKind();
     var goalCache = {};
     var pendingDraft = null; // a restored draft waiting for its game's categories
+    let restoringDraft = false; // blocks saveDraft() from overwriting storage mid-restore
     function fillGoals(goals, loaded) {
       goalSelect.innerHTML = '';
       (goals || []).forEach(function (g) {
@@ -2521,7 +2536,8 @@ if (submitForm) {
         if (d.goal) goalSelect.value = d.goal;
         paintCategory();
         if (d.sub) subSelect.value = d.sub;
-        applyDraftFields(d.fields);
+        applyDraftFields(d.fields || {});
+        restoringDraft = false;
         paintPanels();
         return;
       }
@@ -2553,19 +2569,30 @@ if (submitForm) {
       fillGoals([]);
       // the archivist serves its checkout, at most ~20 s old; the raw-file
       // CDN (5-minute cache) is only the fallback when it is unreachable
-      fetch(api + '/api/categories?game=' + encodeURIComponent(key))
+      fetchWithTimeout(
+        api + '/api/categories?game=' + encodeURIComponent(key),
+        {},
+        8000
+      )
         .then(function (r) {
           return r.ok ? r.json() : Promise.reject();
         })
         .catch(function () {
-          return fetch(
-            gameData.raw + '/games/' + key + '/categories.json'
+          return fetchWithTimeout(
+            gameData.raw + '/games/' + key + '/categories.json',
+            {},
+            8000
           ).then(function (r) {
             return r.ok ? r.json() : null;
           });
         })
         .then(function (cats) {
-          if (!cats || gameSelect.value !== key) return;
+          if (!cats || gameSelect.value !== key) {
+            if (pendingDraft && pendingDraft.game === key) {
+              restoringDraft = false;
+            }
+            return;
+          }
           var goals = [];
           (cats.dimensions || []).forEach(function (dim) {
             (dim.options || []).forEach(function (o) {
@@ -2580,7 +2607,16 @@ if (submitForm) {
           goalCache[key] = goals;
           fillGoals(goals, true);
         })
-        .catch(function () {});
+        .catch(function () {
+          if (pendingDraft && pendingDraft.game === key) {
+            restoringDraft = false;
+            if (draftNote) {
+              draftNote.hidden = false;
+              draftNote.textContent =
+                'Draft restored (categories could not be fetched; pick a category once online)';
+            }
+          }
+        });
     }
     // the subcategory select: only when the chosen category has some
     var subWrap = document.getElementById('s-subwrap'),
@@ -2727,7 +2763,7 @@ if (submitForm) {
       );
     }
     function saveDraft() {
-      if (editRunId) return; // an edit is not a draft of a new run
+      if (editRunId || restoringDraft) return; // never clobber a draft mid-restore
       // an untouched form is not a draft: the author picker seeds your own
       // name, which is no reason to claim one was saved
       var fields = draftFields();
@@ -2753,6 +2789,9 @@ if (submitForm) {
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify(data));
       } catch (e) {
+        draftNote.hidden = false;
+        draftNote.textContent =
+          'Could not save draft in browser storage (storage full or blocked).';
         return;
       }
       draftNote.hidden = false;
@@ -3470,6 +3509,13 @@ if (submitForm) {
       clearTimeout(draftTimer);
       draftTimer = setTimeout(saveDraft, 300);
     });
+    window.addEventListener('pagehide', () => {
+      if (draftTimer) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+        saveDraft();
+      }
+    });
     document.getElementById('s-clear').addEventListener('click', function () {
       if (
         !window.confirm(
@@ -3483,20 +3529,33 @@ if (submitForm) {
       submitFormDirty = false;
       location.reload();
     });
-    function restoreDraft() {
+    function restoreDraft(forPresetGame) {
       var d = null;
       try {
         d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
       } catch (e) {}
       if (!d || !d.t || Date.now() - Date.parse(d.t) > 30 * 86400000)
         return false;
+      // Do not overwrite another game's draft when opening ?game=B directly.
+      if (forPresetGame && d.game && d.game !== forPresetGame) {
+        draftNote.hidden = false;
+        draftNote.textContent =
+          'A saved draft for ' +
+          (gameTitles[d.game] || d.game) +
+          ' is kept in browser storage.';
+        return false;
+      }
       draftNote.hidden = false;
       draftNote.textContent = 'Draft saved ' + stamp(d.t) + ' (restored)';
+      // Restore non-category fields immediately so a slow or failed
+      // /api/categories call can never leave fields blank and overwrite storage.
+      restoringDraft = true;
+      applyDraftFields(d.fields || {});
       if (d.game && gameTitles[d.game]) {
-        pendingDraft = d; // the category list arrives later
+        pendingDraft = d; // goal/sub/metric fields re-apply once categories arrive
         pickGame(d.game);
       } else {
-        applyDraftFields(d.fields);
+        restoringDraft = false;
       }
       paintPanels();
       return true;
@@ -3688,11 +3747,11 @@ if (submitForm) {
     } catch (e) {}
     initAuthorPick(submitForm.querySelector('.authpick'), [d.user]);
     initEmulatorAssistant();
-    // a draft restores first; a game named in the URL then overrides its game
-    var restored = editRunId ? false : restoreDraft();
+    // a draft restores when it belongs to this game (or no game was preset);
+    // opening ?game=B never clobbers an existing draft saved for Game A.
+    var restored = editRunId ? false : restoreDraft(presetGame);
     if (!editRunId && presetGame && gameTitles[presetGame]) {
-      if (restored && pendingDraft) pendingDraft.game = presetGame;
-      pickGame(presetGame);
+      if (!restored) pickGame(presetGame);
       gamePick.hidden = true;
       gameLocked.hidden = false;
       document.getElementById('s-gamelockname').textContent =

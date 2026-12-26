@@ -41,13 +41,95 @@ export function formatDate(s) {
   }
   return str;
 }
-export var mePromise = fetch(api + '/api/me', { credentials: 'include' })
-  .then(function (r) {
-    return r.json();
-  })
-  .catch(function () {
-    return { loggedIn: false, unreachable: true };
+export function safeSessionGet(key) {
+  try {
+    return typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem(key)
+      : null;
+  } catch (_e) {
+    return null;
+  }
+}
+export function safeSessionSet(key, val) {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, val);
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+export function safeSessionRemove(key) {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(key);
+  } catch (_e) {}
+}
+export function parseJsonEl(idOrEl, fallback) {
+  try {
+    const node =
+      typeof idOrEl === 'string' ? document.getElementById(idOrEl) : idOrEl;
+    if (!node) return fallback;
+    const parsed = JSON.parse(node.textContent);
+    return parsed == null ? fallback : parsed;
+  } catch (_e) {
+    return fallback;
+  }
+}
+export function fetchWithTimeout(url, opts, timeoutMs) {
+  const ms = Math.max(500, Number(timeoutMs) || 10000);
+  const reqOpts = Object.assign({}, opts || {});
+  if (typeof AbortController === 'undefined' || reqOpts.signal) {
+    return fetch(url, reqOpts);
+  }
+  const ac = new AbortController();
+  reqOpts.signal = ac.signal;
+  const timer = setTimeout(() => {
+    try {
+      ac.abort();
+    } catch (_e) {}
+  }, ms);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  return fetch(url, reqOpts).finally(() => {
+    clearTimeout(timer);
   });
+}
+const _SLUG_FOLD = {
+  ß: 'ss',
+  æ: 'ae',
+  œ: 'oe',
+  ø: 'o',
+  ł: 'l',
+  đ: 'd',
+  ð: 'd',
+  þ: 'th',
+  ı: 'i',
+};
+export function profileSlug(name) {
+  const folded = String(name || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[ßæœøłđðþı]/g, (c) => _SLUG_FOLD[c] || c)
+    .replace(/[\u0300-\u036f]/g, '');
+  return (
+    folded.replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') ||
+    'author'
+  );
+}
+export var mePromise = fetchWithTimeout(
+  `${api}/api/me`,
+  { credentials: 'include' },
+  5000
+)
+  .then((r) => {
+    if (!r || !r.ok) {
+      return { loggedIn: false, unreachable: true, status: r ? r.status : 0 };
+    }
+    return r.json().catch(() => ({
+      loggedIn: false,
+      unreachable: true,
+      status: r.status,
+    }));
+  })
+  .catch(() => ({ loggedIn: false, unreachable: true }));
 // ---- view as: a Steering Committee member borrowing lesser eyes ----
 // Presentation only, per tab, gone when the tab closes: the page reveals
 // itself as if you held the chosen role and nothing more, while the
@@ -250,20 +332,20 @@ export function onArchiveBroadcast(fn) {
 }
 const MUT_TTL_MS = 90000;
 export function recordRunMutation(runId, patch) {
-  if (!runId || typeof sessionStorage === 'undefined') return;
+  if (!runId) return;
   try {
     const cur = readRunMutation(runId) || {};
     for (const k of Object.keys(patch || {})) {
       cur[k] = patch[k];
     }
     cur._at = Date.now();
-    sessionStorage.setItem(`tar-mut-${runId}`, JSON.stringify(cur));
+    safeSessionSet(`tar-mut-${runId}`, JSON.stringify(cur));
   } catch (_e) {}
 }
 export function readRunMutation(runId) {
-  if (!runId || typeof sessionStorage === 'undefined') return null;
+  if (!runId) return null;
   try {
-    const raw = sessionStorage.getItem(`tar-mut-${runId}`);
+    const raw = safeSessionGet(`tar-mut-${runId}`);
     if (!raw) return null;
     const obj = JSON.parse(raw);
     if (
@@ -271,7 +353,7 @@ export function readRunMutation(runId) {
       typeof obj !== 'object' ||
       Date.now() - (obj._at || 0) > MUT_TTL_MS
     ) {
-      sessionStorage.removeItem(`tar-mut-${runId}`);
+      safeSessionRemove(`tar-mut-${runId}`);
       return null;
     }
     return obj;
@@ -280,10 +362,10 @@ export function readRunMutation(runId) {
   }
 }
 export function clearRunMutation(runId, keys) {
-  if (!runId || typeof sessionStorage === 'undefined') return;
+  if (!runId) return;
   try {
     if (!keys) {
-      sessionStorage.removeItem(`tar-mut-${runId}`);
+      safeSessionRemove(`tar-mut-${runId}`);
       return;
     }
     const cur = readRunMutation(runId);
@@ -292,8 +374,8 @@ export function clearRunMutation(runId, keys) {
       delete cur[k];
     }
     const left = Object.keys(cur).filter((k) => k !== '_at');
-    if (!left.length) sessionStorage.removeItem(`tar-mut-${runId}`);
-    else sessionStorage.setItem(`tar-mut-${runId}`, JSON.stringify(cur));
+    if (!left.length) safeSessionRemove(`tar-mut-${runId}`);
+    else safeSessionSet(`tar-mut-${runId}`, JSON.stringify(cur));
   } catch (_e) {}
 }
 
@@ -310,6 +392,12 @@ export function waitBuilt(serial, cb) {
   }
   const t0 = Date.now();
   const maxMs = 30000;
+  let settled = false;
+  function finish(live) {
+    if (settled) return;
+    settled = true;
+    cb(live);
+  }
   const numericSerial =
     typeof serial === 'number'
       ? serial
@@ -317,15 +405,19 @@ export function waitBuilt(serial, cb) {
         ? parseInt(serial, 10)
         : 0;
   function pollStamp(delay) {
-    fetch(`${rel}assets/buildstamp.json`, { cache: 'no-store' })
+    fetchWithTimeout(
+      `${rel}assets/buildstamp.json`,
+      { cache: 'no-store' },
+      5000
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (j?.serial && (numericSerial ? j.serial >= numericSerial : true)) {
-          cb(true);
+          finish(true);
           return;
         }
         if (Date.now() - t0 > maxMs) {
-          cb(false);
+          finish(false);
           return;
         }
         setTimeout(() => {
@@ -333,7 +425,7 @@ export function waitBuilt(serial, cb) {
         }, delay);
       })
       .catch(() => {
-        if (Date.now() - t0 > maxMs) cb(false);
+        if (Date.now() - t0 > maxMs) finish(false);
         else
           setTimeout(
             () => {
@@ -348,24 +440,25 @@ export function waitBuilt(serial, cb) {
       1,
       Math.min(15, Math.ceil((maxMs - (Date.now() - t0)) / 1000))
     );
-    fetch(
+    fetchWithTimeout(
       `${api}/api/build/wait?serial=${encodeURIComponent(numericSerial)}&timeout=${remSec}`,
-      { credentials: 'include', cache: 'no-store' }
+      { credentials: 'include', cache: 'no-store' },
+      (remSec + 3) * 1000
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
-        if (j?.ok && (j.live || j.ready)) {
-          cb(true);
+        if (j?.ok && (j.live === true || j.ready === true)) {
+          finish(true);
           return;
         }
         if (Date.now() - t0 > maxMs) {
-          cb(false);
+          finish(false);
           return;
         }
         pollStamp(250);
       })
       .catch(() => {
-        if (Date.now() - t0 > maxMs) cb(false);
+        if (Date.now() - t0 > maxMs) finish(false);
         else pollStamp(250);
       });
     return;
@@ -501,28 +594,34 @@ export function post(path, fd, btn) {
       if (bad) {
         return { ok: false, j: { error: fileUnreadableError(bad) } };
       }
-      return fetch(api + path, {
-        method: 'POST',
-        body: fd,
-        credentials: 'include',
-      })
+      return fetchWithTimeout(
+        api + path,
+        {
+          method: 'POST',
+          body: fd,
+          credentials: 'include',
+        },
+        45000
+      )
         .then(function (r) {
           return r.json().then(
             function (j) {
-              return { ok: r.ok, j: j };
+              return { ok: r.ok, j: j || {} };
             },
             function () {
               return { ok: false, j: { error: unreadable(r) } };
             }
           );
         })
-        .catch(() =>
+        .catch((err) =>
           firstUnreadableFile(fd).then((changed) => ({
             ok: false,
             j: {
               error: changed
                 ? fileUnreadableError(changed)
-                : 'network error; the archivist may be unreachable',
+                : err && err.name === 'AbortError'
+                  ? 'request timed out waiting for the archivist; reload to check whether it landed before retrying'
+                  : 'network error; the archivist may be unreachable',
             },
           }))
         );
@@ -563,30 +662,97 @@ export function postProgress(path, fd, btn, onProgress) {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', api + path, true);
         xhr.withCredentials = true;
+        xhr.timeout = 180000;
+        let done = false;
+        const finish = (res) => {
+          if (done) return;
+          done = true;
+          clearTimeout(stallTimer);
+          resolve(res);
+        };
+        let stallTimer = setTimeout(() => {
+          try {
+            xhr.abort();
+          } catch (_e) {}
+          finish({
+            ok: false,
+            j: {
+              error:
+                'upload stalled before finishing; check your connection and try again',
+            },
+          });
+        }, 60000);
+        const bumpStall = () => {
+          clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            try {
+              xhr.abort();
+            } catch (_e) {}
+            finish({
+              ok: false,
+              j: {
+                error:
+                  'upload stalled before finishing; check your connection and try again',
+              },
+            });
+          }, 60000);
+        };
         if (xhr.upload) {
           xhr.upload.onprogress = (ev) => {
+            bumpStall();
             if (ev?.lengthComputable && ev.total > 0) {
               onProgress(
                 Math.min(100, Math.round((ev.loaded / ev.total) * 100))
               );
             }
           };
+          xhr.upload.onload = () => {
+            // Upload finished; give server up to 120s to parse/validate/commit.
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => {
+              try {
+                xhr.abort();
+              } catch (_e) {}
+              finish({
+                ok: false,
+                j: {
+                  error:
+                    'timed out waiting for the archivist to confirm the upload; reload before retrying',
+                },
+              });
+            }, 120000);
+          };
         }
         xhr.onload = () => {
           const ok = xhr.status >= 200 && xhr.status < 300;
           try {
             const j = JSON.parse(xhr.responseText);
-            resolve({ ok, j });
+            finish({ ok, j: j || {} });
           } catch (_e) {
-            resolve({
+            finish({
               ok: false,
               j: { error: unreadable({ status: xhr.status }) },
             });
           }
         };
+        xhr.ontimeout = () => {
+          finish({
+            ok: false,
+            j: {
+              error:
+                'upload timed out waiting for the archivist; reload to see whether it landed before retrying',
+            },
+          });
+        };
+        xhr.onabort = () => {
+          finish({
+            ok: false,
+            j: { error: 'upload was aborted before completing' },
+          });
+        };
         xhr.onerror = () => {
           firstUnreadableFile(fd).then((changed) => {
-            resolve({
+            finish({
               ok: false,
               j: {
                 error: changed
@@ -710,9 +876,9 @@ function setTheme(t) {
 // header does not flash empty while /api/me verifies the live session.
 (() => {
   const box = document.getElementById('navauth');
-  if (!box || typeof sessionStorage === 'undefined') return;
+  if (!box) return;
   try {
-    const raw = sessionStorage.getItem('tar-me-nav');
+    const raw = safeSessionGet('tar-me-nav');
     if (!raw) return;
     const cached = JSON.parse(raw);
     if (!cached?.user || Date.now() - (cached.at || 0) > 300000) return;
@@ -725,6 +891,15 @@ function setTheme(t) {
       const img = el('img', 'avatar');
       img.src = cached.avatar;
       img.alt = cached.user;
+      img.onerror = () => {
+        img.replaceWith(
+          el(
+            'span',
+            'avatar avatar-fallback',
+            cached.user.charAt(0).toUpperCase()
+          )
+        );
+      };
       btn.appendChild(img);
     } else {
       btn.appendChild(
@@ -747,16 +922,23 @@ mePromise.then(function (d) {
   var offlineNote = document.getElementById('navoffline');
   if (offlineNote && d.unreachable) {
     offlineNote.hidden = false;
-    offlineNote.addEventListener('click', function () {
+    let retrying = false;
+    offlineNote.addEventListener('click', () => {
+      if (retrying) return;
+      retrying = true;
+      offlineNote.disabled = true;
       offlineNote.textContent = 'retrying…';
-      fetch(api + '/api/me', { credentials: 'include' })
-        .then(function (r) {
+      fetchWithTimeout(`${api}/api/me`, { credentials: 'include' }, 5000)
+        .then((r) => {
+          if (!r?.ok) throw new Error(`HTTP ${r ? r.status : 0}`);
           return r.json();
         })
-        .then(function () {
+        .then(() => {
           location.reload();
         })
-        .catch(function () {
+        .catch(() => {
+          retrying = false;
+          offlineNote.disabled = false;
           offlineNote.textContent = 'still unreachable';
         });
     });
@@ -765,31 +947,25 @@ mePromise.then(function (d) {
   if (!box) return;
   if (box.innerHTML !== undefined) box.innerHTML = '';
   if (d.unreachable) {
-    try {
-      sessionStorage.removeItem('tar-me-nav');
-    } catch (e) {}
+    safeSessionRemove('tar-me-nav');
     return;
   }
   if (!d.loggedIn) {
-    try {
-      sessionStorage.removeItem('tar-me-nav');
-    } catch (e) {}
+    safeSessionRemove('tar-me-nav');
     var a = el('a', 'nl', 'Log in');
     a.href = api + '/login';
     box.appendChild(a);
     return;
   }
   if (!viewAsActive()) {
-    try {
-      sessionStorage.setItem(
-        'tar-me-nav',
-        JSON.stringify({ user: d.user, avatar: d.avatar || '', at: Date.now() })
-      );
-    } catch (e) {}
+    safeSessionSet(
+      'tar-me-nav',
+      JSON.stringify({ user: d.user, avatar: d.avatar || '', at: Date.now() })
+    );
   }
   // notification bell: news on your runs since your last profile visit
-  var profileHref =
-    rel + 'authors/' + encodeURIComponent(d.user.toLowerCase()) + '/';
+  const slug = profileSlug(d.user);
+  const profileHref = `${rel}authors/${encodeURIComponent(slug)}/`;
   var bell = el('a', 'bell');
   bell.href = profileHref + '#news';
   bell.title = 'News on your runs';
@@ -797,20 +973,17 @@ mePromise.then(function (d) {
     '<svg viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>';
   box.appendChild(bell);
   var seenKey = 'tar-news-seen-' + d.user.toLowerCase();
-  var slug = d.user
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[-.]+|[-.]+$/g, '');
   if (location.pathname.endsWith('/authors/' + slug + '/')) {
     try {
       localStorage.setItem(seenKey, new Date().toISOString().slice(0, 10));
     } catch (e) {}
   } else {
-    fetch(rel + 'assets/news.json' + versionQuery)
+    fetchWithTimeout(rel + 'assets/news.json' + versionQuery, {}, 8000)
       .then(function (r) {
-        return r.json();
+        return r.ok ? r.json() : null;
       })
       .then(function (all) {
+        if (!all || typeof all !== 'object') return;
         var dates = all[d.user.toLowerCase()] || [];
         var seen = '';
         try {
@@ -833,6 +1006,11 @@ mePromise.then(function (d) {
     var img = el('img', 'avatar');
     img.src = d.avatar;
     img.alt = d.user;
+    img.onerror = () => {
+      img.replaceWith(
+        el('span', 'avatar avatar-fallback', d.user.charAt(0).toUpperCase())
+      );
+    };
     avatarBtn.appendChild(img);
   } else {
     avatarBtn.appendChild(
@@ -853,10 +1031,17 @@ mePromise.then(function (d) {
   function loadAccountStats() {
     if (statsLoaded) return;
     statsLoaded = true;
-    fetch(`${rel}assets/authorstats.json${versionQuery}`)
-      .then((r) => r.json())
+    fetchWithTimeout(`${rel}assets/authorstats.json${versionQuery}`, {}, 8000)
+      .then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then((all) => {
-        const s = all[d.user.toLowerCase()] || { runs: 0, likes: 0, points: 0 };
+        const s = (all && all[d.user.toLowerCase()]) || {
+          runs: 0,
+          likes: 0,
+          points: 0,
+        };
         statsRow.innerHTML = '';
         for (const pair of [
           [String(s.points), 'tAr points', ''],
@@ -872,15 +1057,11 @@ mePromise.then(function (d) {
         }
       })
       .catch(() => {
-        statsRow.remove();
+        statsLoaded = false;
+        statsRow.textContent = 'Stats unavailable';
       });
   }
-  menu.appendChild(
-    item(
-      'My profile',
-      rel + 'authors/' + encodeURIComponent(d.user.toLowerCase()) + '/'
-    )
-  );
+  menu.appendChild(item('My profile', profileHref));
   menu.appendChild(item('Submit a run', rel + 'submit/'));
   menu.appendChild(
     item('Account settings', 'https://forum.toolassisted.run/my/preferences')
@@ -978,24 +1159,27 @@ var searchCache = {};
 export function searchArchive(kind, q) {
   var key = kind + '\u0000' + q.toLowerCase();
   if (searchCache[key]) return Promise.resolve(searchCache[key]);
-  return fetch(
+  return fetchWithTimeout(
     api +
       '/api/search?kind=' +
       kind +
       '&q=' +
       encodeURIComponent(q) +
       '&limit=40',
-    { credentials: 'include' }
+    { credentials: 'include' },
+    8000
   )
-    .then(function (r) {
+    .then((r) => {
+      if (!r?.ok) throw new Error(`HTTP ${r ? r.status : 0}`);
       return r.json();
     })
-    .then(function (j) {
-      var items = (j && j.ok ? j.items : []).map(function (it) {
-        return typeof it === 'string'
+    .then((j) => {
+      if (!j?.ok || !Array.isArray(j.items)) return [];
+      const items = j.items.map((it) =>
+        typeof it === 'string'
           ? { value: it, label: it }
-          : { value: it.key, label: it.title + ' (' + it.key + ')', item: it };
-      });
+          : { value: it.key, label: `${it.title} (${it.key})`, item: it }
+      );
       searchCache[key] = items;
       return items;
     })
@@ -2457,15 +2641,38 @@ export function setupBlurhash(img) {
     return;
   }
 
-  function onDone() {
-    img.removeEventListener('load', onDone);
-    img.removeEventListener('error', onDone);
+  function onLoad() {
+    img.removeEventListener('load', onLoad);
+    img.removeEventListener('error', onError);
     img.classList.remove('blurhash-loading');
     img.classList.add('blurhash-loaded');
   }
 
-  img.addEventListener('load', onDone);
-  img.addEventListener('error', onDone);
+  function onError() {
+    // If a <picture> WebP <source> failed (404/503), drop the <source> once
+    // so the browser cleanly falls back to the original <img src>.
+    if (img.parentNode?.tagName === 'PICTURE' && !img.dataset.webpFallback) {
+      const sources = img.parentNode.querySelectorAll('source');
+      if (sources.length) {
+        img.dataset.webpFallback = '1';
+        for (const s of sources) s.remove();
+        const fallbackSrc = img.getAttribute('src');
+        if (fallbackSrc) {
+          img.src = fallbackSrc;
+          return;
+        }
+      }
+    }
+    // Final image error: keep the blurhash / system placeholder visible
+    // instead of stamping a broken-image icon over the card.
+    img.removeEventListener('load', onLoad);
+    img.removeEventListener('error', onError);
+    img.classList.remove('blurhash-loading');
+    img.classList.remove('blurhash-loaded');
+  }
+
+  img.addEventListener('load', onLoad);
+  img.addEventListener('error', onError);
 
   // If container or img already has pre-rendered background data URL, skip canvas
   const holder =
@@ -2508,17 +2715,15 @@ export function setupBlurhash(img) {
   }
   img.classList.add('blurhash-loading');
 
-  function onCanvasDone() {
-    img.removeEventListener('load', onCanvasDone);
-    img.removeEventListener('error', onCanvasDone);
+  function onCanvasLoad() {
+    img.removeEventListener('load', onCanvasLoad);
     canvas.classList.add('is-hidden');
     setTimeout(function () {
       if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
     }, 150);
   }
 
-  img.addEventListener('load', onCanvasDone);
-  img.addEventListener('error', onCanvasDone);
+  img.addEventListener('load', onCanvasLoad);
 }
 
 export function initBlurhashes(root) {
@@ -2958,18 +3163,46 @@ function initRowNavigation() {
   });
 }
 
+function initRedirectPreserver() {
+  if (!location.search && !location.hash) return;
+  const meta = document.querySelector('meta[http-equiv="refresh"]');
+  if (!meta) return;
+  const m = (meta.getAttribute('content') || '').match(/url\s*=\s*(.+)$/i);
+  if (!m) return;
+  const target = m[1].trim().replace(/^['"]|['"]$/g, '');
+  if (!target || /^(?:javascript|data):/i.test(target)) return;
+  try {
+    const dest = new URL(target, location.href);
+    if (dest.origin !== location.origin) return;
+    if (!dest.search && location.search) dest.search = location.search;
+    if (!dest.hash && location.hash) dest.hash = location.hash;
+    location.replace(dest.toString());
+  } catch (_e) {}
+}
+
 function initApp() {
-  initRowNavigation();
-  initSortableTables();
-  initNavSearch();
-  initBlurhashes();
-  initDatePickers();
+  for (const fn of [
+    initRedirectPreserver,
+    initRowNavigation,
+    initSortableTables,
+    initNavSearch,
+    initBlurhashes,
+    initDatePickers,
+  ]) {
+    try {
+      fn();
+    } catch (_e) {}
+  }
 }
 
 if (typeof document !== 'undefined') {
   if (document.body) {
-    initBlurhashes();
-    initDatePickers();
+    try {
+      initBlurhashes();
+    } catch (_e) {}
+    try {
+      initDatePickers();
+    } catch (_e) {}
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initApp);

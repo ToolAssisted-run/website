@@ -136,7 +136,10 @@ unreproduced</b>, up to {{ '{:,}'.format(PT_REPRO_MAX) }}: the obscure long tail
   var KEY = '{{ key }}';
   var btns = document.querySelectorAll('#{{ fid }} .sysopt');
   var mine = null;
-  try { mine = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+  try {
+    var parsedMine = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (Array.isArray(parsedMine)) mine = parsedMine;
+  } catch (e) {}
   function apply(){
     var active = mine === null ? null : mine;
     btns.forEach(function(b){

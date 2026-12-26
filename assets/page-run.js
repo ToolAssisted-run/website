@@ -17,6 +17,8 @@ import {
   recordRunMutation,
   readRunMutation,
   clearRunMutation,
+  parseJsonEl,
+  fetchWithTimeout,
 } from './app.js';
 import { initRunVideoFloat } from './page-run-video-float.js';
 
@@ -24,23 +26,25 @@ initRunVideoFloat();
 
 // ---- run-page act zone ----
 var actDataEl = document.getElementById('actdata');
-if (actDataEl) {
-  var runData = JSON.parse(actDataEl.textContent);
+var runData = actDataEl ? parseJsonEl(actDataEl, null) : null;
+if (actDataEl && runData) {
   // the visit tally: counted here so plain crawlers stay out of it
   if (api) {
     var visitForm = new FormData();
     visitForm.append('run', runData.run);
-    fetch(api + '/api/visit', { method: 'POST', body: visitForm })
-      .then(function (r) {
-        return r.json();
-      })
-      .then(function (j) {
-        if (!j.ok) return;
+    fetchWithTimeout(
+      `${api}/api/visit`,
+      { method: 'POST', body: visitForm },
+      5000
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!j?.ok) return;
         document.getElementById('visitnum').textContent =
           j.visits.toLocaleString();
         document.getElementById('visitbadge').hidden = false;
       })
-      .catch(function () {});
+      .catch(() => {});
   }
   mePromise.then(function (d) {
     var zone = document.getElementById('actzone');
@@ -308,8 +312,8 @@ if (actDataEl) {
 
 // ---- likes (any run page) ----
 var likeDataEl = document.getElementById('likedata');
-if (likeDataEl) {
-  var likeData = JSON.parse(likeDataEl.textContent);
+var likeData = likeDataEl ? parseJsonEl(likeDataEl, null) : null;
+if (likeDataEl && likeData) {
   var likeBtn = document.getElementById('likebtn');
   mePromise.then(function (d) {
     if (!likeBtn) return;
@@ -520,12 +524,17 @@ if (discussion && api) {
   };
   const loadDiscussion = () => {
     discussionLoaded = true;
-    return fetch(api + '/api/discussion?topic=' + encodeURIComponent(topicId), {
-      credentials: 'include',
-    })
-      .then((r) => r.json())
+    return fetchWithTimeout(
+      api + '/api/discussion?topic=' + encodeURIComponent(topicId),
+      { credentials: 'include' },
+      8000
+    )
+      .then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then((d) => {
-        if (!d.ok) throw new Error(d.error || 'failed');
+        if (!d?.ok) throw new Error(d?.error || 'failed');
         renderPosts(d);
       })
       .catch(() => {
@@ -559,28 +568,41 @@ if (discussion && api) {
     loadDiscussion();
   }
   mePromise.then(function (me) {
+    if (me.unreachable) {
+      loginNote.textContent =
+        'The archivist is currently unreachable (read-only mode); replies will return when it is back.';
+      loginNote.hidden = false;
+      return;
+    }
     if (!me.loggedIn) {
       loginNote.hidden = false;
       return;
     }
     document.getElementById('disc-who').textContent = me.user;
     replyForm.hidden = false;
-    replyForm.addEventListener('submit', function (ev) {
+    const replyBody = replyForm.querySelector('[name=body]');
+    window.addEventListener('beforeunload', (ev) => {
+      if (replyBody?.value.trim()) {
+        ev.preventDefault();
+        ev.returnValue = '';
+      }
+    });
+    replyForm.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      var msg = document.getElementById('disc-msg');
-      var btn = actionBtn(replyForm);
-      var fd = new FormData(replyForm);
+      const msg = document.getElementById('disc-msg');
+      const btn = actionBtn(replyForm);
+      const fd = new FormData(replyForm);
       fd.append('topic', topicId);
       btn.disabled = true;
       note(msg, 'Posting…', true);
-      post('/api/discussion/reply', fd, btn).then(function (res) {
+      post('/api/discussion/reply', fd, btn).then((res) => {
         btn.disabled = false;
-        if (!res.ok) {
-          note(msg, res.j.error || 'could not post', false);
+        if (!res.ok || !res.j?.ok) {
+          note(msg, res.j?.error || 'could not post', false);
           return;
         }
         note(msg, 'Posted. Thank you.', true);
-        replyForm.querySelector('[name=body]').value = '';
+        if (replyBody) replyBody.value = '';
         if (res.j?.rendered && discussionLoaded) {
           const empty = postsBox.querySelector('.emptynote');
           if (empty) empty.remove();
@@ -647,7 +669,7 @@ document.addEventListener('click', function (ev) {
     }
   }
 
-  fetch(url)
+  fetchWithTimeout(url, {}, 15000)
     .then(function (res) {
       if (!res.ok) throw new Error('Fetch failed');
       return res.blob();

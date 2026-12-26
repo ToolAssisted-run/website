@@ -1,19 +1,26 @@
 // toolAssisted.run — the claim page: file a claim on a held name, and, for
 // the Steering Committee, attest an identity directly. These ids live only
 // on /claim/, so the wiring lives here rather than in app.js.
-import { mePromise, post, note } from './app.js';
+import { mePromise, post, note, parseJsonEl } from './app.js';
 
 // ---- file a claim: anybody logged in, one at a time ----
 var claimForm = document.getElementById('f-claim');
 if (claimForm) {
   mePromise.then(function (d) {
-    if (d.unreachable) return;
+    var msg = document.getElementById('claim-msg');
+    if (d.unreachable) {
+      note(
+        msg,
+        'The archivist is not reachable right now; name claims require it. Try again later.',
+        false
+      );
+      return;
+    }
     if (!d.loggedIn) {
       document.getElementById('claim-login').hidden = false;
       return;
     }
     document.getElementById('claim-form-wrap').hidden = false;
-    var msg = document.getElementById('claim-msg');
     claimForm.addEventListener('submit', function (ev) {
       ev.preventDefault();
       post(
@@ -38,7 +45,7 @@ if (claimForm) {
 // ---- attest an identity (Steering Committee) ----
 var siteExperts = document.getElementById('siteexperts');
 if (siteExperts) {
-  var SE = JSON.parse(siteExperts.textContent);
+  var SE = parseJsonEl(siteExperts, []);
   mePromise.then(function (d) {
     if (!d.loggedIn || SE.indexOf(d.user.toLowerCase()) < 0) return;
     var wrap = document.getElementById('attest-wrap');

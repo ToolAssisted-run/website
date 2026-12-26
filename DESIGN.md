@@ -1749,10 +1749,13 @@ archivist, module responsibilities). What matters designwise:
   never opens the page as it was.
   The submit form arms the standard leave-page dialog once anything changes,
   and keeps a **draft** in the browser's localStorage (every field but the
-  movie, which browsers refuse to restore; saved 300 ms after each change,
-  "Draft saved <time>" shown; restored on the next visit, the URL's game
-  winning over the draft's; dropped on a successful submit or by "Clear the
-  form", which asks first). Drafts older than 30 days are ignored.
+  movie, which browsers refuse to restore; saved 300 ms after each change
+  and flushed on `pagehide`, with a visible warning if storage is full or
+  blocked; "Draft saved <time>" shown; restored on the next visit while
+  protecting an existing draft when a `?game=` link opens a different
+  game, and without letting async goal fetches overwrite fields already
+  edited; dropped on a successful submit or by "Clear the form", which
+  asks first). Drafts older than 30 days are ignored.
 - Every page ends in the shared footer (constitution links, site log, social
   icons as CSS masks).
 - **Static assets and media delivery**: every build generates cached
@@ -1807,6 +1810,20 @@ archivist, module responsibilities). What matters designwise:
   create/edit pages and `/submit/` via `BroadcastChannel('tar-archive')`.
   Follow-on links (submit a run to a just-created game or category) wait
   until the build catches up, degrading cleanly to "shortly" if 30 s elapse.
+- **Client resilience and graceful degradation**: every interactive widget
+  in `app.js` boots inside an isolated error boundary and reads embedded
+  JSON blobs and `sessionStorage`/`localStorage` safely (surviving
+  private-browsing `SecurityError` and blocked cookies). All client API
+  fetches and uploads enforce explicit deadlines (5 s auth check, 8 s
+  shelf/feed fetches, 45 s form writes, 180 s upload timeout with a 60 s
+  stall watchdog). Non-2xx JSON errors from `/api/me` classify the
+  archivist as unreachable (activating the `#navoffline` retry pill with
+  debounced recovery) rather than falsely logging the reader out; failed
+  search, shard, or stats fetches never poison in-memory caches and remain
+  retryable; WebP card thumbnails that fail to decode automatically drop
+  their `<source>` and fall back to the original image (preserving the
+  blurhash placeholder on final failure); and post-login redirects
+  preserve `?query` and `#hash` fragments.
 
 ---
 

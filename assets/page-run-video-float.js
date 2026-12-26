@@ -145,6 +145,7 @@ function initRunVideoFloat() {
   }
 
   function pause() {
+    if (!frame?.contentWindow) return;
     let targetOrigin = '';
     try {
       targetOrigin = new URL(frame.src).origin;
@@ -152,19 +153,21 @@ function initRunVideoFloat() {
       return;
     }
     if (!targetOrigin || targetOrigin === 'null') return;
-    if (provider === 'youtube') {
-      frame.contentWindow.postMessage(
-        JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
-        targetOrigin
-      );
-    } else if (provider === 'vimeo') {
-      frame.contentWindow.postMessage({ method: 'pause' }, targetOrigin);
-    } else if (provider === 'dailymotion') {
-      frame.contentWindow.postMessage(
-        JSON.stringify({ method: 'pause' }),
-        targetOrigin
-      );
-    }
+    try {
+      if (provider === 'youtube') {
+        frame.contentWindow.postMessage(
+          JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
+          targetOrigin
+        );
+      } else if (provider === 'vimeo') {
+        frame.contentWindow.postMessage({ method: 'pause' }, targetOrigin);
+      } else if (provider === 'dailymotion') {
+        frame.contentWindow.postMessage(
+          JSON.stringify({ method: 'pause' }),
+          targetOrigin
+        );
+      }
+    } catch (_e) {}
   }
 
   function showFloat() {
@@ -228,6 +231,7 @@ function initRunVideoFloat() {
         return /playing|play/i.test(data);
       }
     }
+    if (!data || typeof data !== 'object') return false;
     return (
       data.event === 'play' ||
       data.event === 'playing' ||
@@ -239,19 +243,27 @@ function initRunVideoFloat() {
   }
 
   function subscribeToProviderEvents() {
+    if (!frame?.contentWindow) return;
     // the encode selector may have put another platform's video in the frame
     provider = providerFor(frame.src);
-    if (provider === 'youtube') {
-      frame.contentWindow.postMessage(
-        JSON.stringify({ event: 'listening', id: 'run-player' }),
-        '*'
-      );
-    } else if (provider === 'vimeo') {
-      frame.contentWindow.postMessage(
-        { method: 'addEventListener', value: 'play' },
-        '*'
-      );
-    }
+    let targetOrigin = '*';
+    try {
+      const parsed = new URL(frame.src).origin;
+      if (parsed && parsed !== 'null') targetOrigin = parsed;
+    } catch (_e) {}
+    try {
+      if (provider === 'youtube') {
+        frame.contentWindow.postMessage(
+          JSON.stringify({ event: 'listening', id: 'run-player' }),
+          targetOrigin
+        );
+      } else if (provider === 'vimeo') {
+        frame.contentWindow.postMessage(
+          { method: 'addEventListener', value: 'play' },
+          targetOrigin
+        );
+      }
+    } catch (_e) {}
   }
 
   function activateFallback() {

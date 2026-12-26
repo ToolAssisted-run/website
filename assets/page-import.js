@@ -10,6 +10,7 @@ import {
   waitBuilt,
   busy,
   unreadable,
+  fetchWithTimeout,
 } from './app.js';
 
 // /import/ page: disclaimer -> auto-scan -> import with progress bar + log
@@ -27,22 +28,27 @@ if (impMsg && api) {
   var NL = String.fromCharCode(10);
   function importPost(path, fd, btn) {
     busy(btn, true);
-    return fetch(api + path, {
-      method: 'POST',
-      credentials: 'include',
-      body: fd || undefined,
-    })
+    return fetchWithTimeout(
+      api + path,
+      {
+        method: 'POST',
+        credentials: 'include',
+        body: fd || undefined,
+      },
+      60000
+    )
       .then(function (r) {
         return r.json().catch(function () {
           return { ok: false, error: unreadable(r) };
         });
       })
-      .catch(function () {
-        return {
-          ok: false,
-          error: 'network error; the archivist may be unreachable',
-        };
-      })
+      .catch((err) => ({
+        ok: false,
+        error:
+          err?.name === 'AbortError'
+            ? 'request timed out waiting for the archivist; reload to check progress'
+            : 'network error; the archivist may be unreachable',
+      }))
       .then(function (r) {
         busy(btn, false);
         return r;
@@ -226,6 +232,9 @@ if (impMsg && api) {
           );
           impMsg.hidden = false;
           busy(runBtn, false);
+          boxes.forEach((b) => {
+            b.box.disabled = false;
+          });
           return;
         }
         r.imported.forEach(function (id) {

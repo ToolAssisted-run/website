@@ -1,7 +1,7 @@
 // toolAssisted.run — the landing page: the run grids (the lists and Random
 // picks) and the Bluesky feed in the News & Events column. Moved out of
 // app.js: these (.homegrid, #bskyfeed) exist only on the home page.
-import { escapeHtml, rel, initBlurhashes } from './app.js';
+import { escapeHtml, rel, initBlurhashes, fetchWithTimeout } from './app.js';
 
 // ---- the run grids: Freshly archived, Most liked, Most viewed, Random picks ----
 // Each is a grid four across (two on a phone) that starts with a few rows.
@@ -120,32 +120,37 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
   var deck = [];
   var tile = grid.querySelector('.moretile');
 
-  // the next file's cards onto the queue (Random picks' shuffled); a file
-  // that does not arrive ends the fetching, so an offline reader is not sent
-  // round them all
+  // the next file's cards onto the queue (Random picks' shuffled); on a
+  // transient network/server blip, put the shard back so clicking the More
+  // tile again retries instead of permanently removing the tile.
+  let lastFetchFailed = false;
   function fetchShard() {
-    var shard = shards.shift();
-    return fetch(
-      rel +
-        base +
-        shard +
-        '.json?v=' +
-        encodeURIComponent(grid.dataset.shardStamp || '')
+    const shard = shards.shift();
+    lastFetchFailed = false;
+    return fetchWithTimeout(
+      `${rel}${base}${shard}.json?v=${encodeURIComponent(grid.dataset.shardStamp || '')}`,
+      {},
+      8000
     )
-      .then(function (resp) {
-        return resp.ok ? resp.json() : null;
+      .then((resp) => {
+        if (!resp?.ok) throw new Error(`HTTP ${resp ? resp.status : 0}`);
+        return resp.json();
       })
-      .then(function (list) {
-        var cards = Array.isArray(list) ? cardsOf(list.join('')) : [];
-        if (!cards.length) shards = [];
+      .then((list) => {
+        let cards = Array.isArray(list) ? cardsOf(list.join('')) : [];
+        if (!cards.length) {
+          shards = [];
+          return;
+        }
         if (picks) {
           deck = deck.concat(cards);
           cards = shuffled(cards);
         }
         queue = queue.concat(cards);
       })
-      .catch(function () {
-        shards = [];
+      .catch(() => {
+        lastFetchFailed = true;
+        shards.unshift(shard);
       });
   }
 
@@ -155,23 +160,24 @@ document.querySelectorAll('.homegrid').forEach(function (grid) {
   function fill(n) {
     if (queue.length >= n) return Promise.resolve();
     if (shards.length)
-      return fetchShard().then(function () {
+      return fetchShard().then(() => {
+        if (lastFetchFailed) return Promise.resolve();
         return fill(n);
       });
     while (queue.length < n && deck.length)
-      queue = queue.concat(
-        shuffled(deck).map(function (card) {
-          return card.cloneNode(true);
-        })
-      );
+      queue = queue.concat(shuffled(deck).map((card) => card.cloneNode(true)));
     return Promise.resolve();
   }
 
-  // the tile shows the card that comes next, or goes once nothing does
+  // the tile shows the card that comes next, or stays as retry on transient
+  // error, or goes once nothing remains
   function paintTile() {
     if (!tile) return;
     if (queue.length) showUnder(tile, queue[0]);
-    else {
+    else if (lastFetchFailed && shards.length) {
+      const plus = tile.querySelector('.moreplus');
+      if (plus) plus.textContent = '↻';
+    } else {
       tile.remove();
       tile = null;
     }
@@ -344,10 +350,12 @@ if (feedBox) {
       escapeHtml(handle) +
       '</a>.</p>';
   };
-  fetch(
+  fetchWithTimeout(
     'https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=' +
       encodeURIComponent(handle) +
-      '&limit=10&filter=posts_no_replies'
+      '&limit=10&filter=posts_no_replies',
+    {},
+    8000
   )
     .then(function (r) {
       return r.ok ? r.json() : Promise.reject(r.status);

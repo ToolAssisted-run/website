@@ -1466,6 +1466,89 @@ console.log(JSON.stringify({ live1, calls1, live2, calls2 }));
                and any('assets/buildstamp.json' in u for u in wbres['calls2']),
                str(wbres))
 
+        # --- Wave 3 resilience checks: storage SecurityError, non-2xx /api/me,
+        # searchArchive non-poisoning, profileSlug accent folding, waitBuilt strict bool ---
+        res_test = td / 'resilience_test.mjs'
+        res_test.write_text(r"""
+global.window = {
+  TAR: { api: 'https://archivist.test', rel: '../', v: 'testv' },
+  TARApp: {},
+  addEventListener() {},
+};
+// Simulate a privacy-hardened browser where touching sessionStorage throws SecurityError.
+Object.defineProperty(global, 'sessionStorage', {
+  get() { throw new Error('SecurityError: storage blocked'); },
+  configurable: true,
+});
+global.location = { pathname: '/runs/M1/', search: '', hash: '', origin: 'https://toolassisted.run', href: 'https://toolassisted.run/runs/M1/' };
+global.document = {
+  readyState: 'complete',
+  body: { appendChild() {} },
+  documentElement: { setAttribute() {}, removeAttribute() {} },
+  getElementById() { return null; },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  createElement(tag) { return { tagName: tag.toUpperCase(), className: '', style: {}, dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, setAttribute() {}, addEventListener() {}, appendChild() {} }; },
+  addEventListener() {},
+};
+// /api/me returning HTTP 500 JSON must be classified as unreachable, NOT clean logged-out.
+global.fetch = () => Promise.resolve({
+  ok: false,
+  status: 500,
+  json: () => Promise.resolve({ ok: false, error: 'internal error' }),
+});
+
+const mod = await import(""" + json.dumps(module_url(assets_dir, 'app.js')) + r""");
+const me = await mod.mePromise;
+
+// searchArchive must not cache empty results on transient 500 errors.
+let searchCalls = 0;
+global.fetch = () => {
+  searchCalls += 1;
+  if (searchCalls === 1) {
+    return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ ok: false }) });
+  }
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, items: ['Alice'] }) });
+};
+const s1 = await mod.searchArchive('members', 'ali');
+const s2 = await mod.searchArchive('members', 'ali');
+
+// waitBuilt must NOT treat a truthy non-boolean live value (e.g. [44, false]) as live.
+const wbCalls = [];
+global.fetch = (url) => {
+  wbCalls.push(String(url));
+  if (String(url).includes('/api/build/wait')) {
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true, live: [44, false] }) });
+  }
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ serial: 44 }) });
+};
+const wbOk = await new Promise((resolve) => mod.waitBuilt(44, resolve));
+
+console.log(JSON.stringify({
+  meUnreachable: me.unreachable === true && me.loggedIn === false,
+  s1Len: s1.length,
+  s2Len: s2.length,
+  searchCalls,
+  slug: mod.profileSlug('Zoë Müller'),
+  wbOk,
+  wbFellBack: wbCalls.some((u) => u.includes('assets/buildstamp.json')),
+}));
+""", encoding='utf-8')
+        rr = subprocess.run([node, str(res_test)], capture_output=True, text=True,
+                            encoding='utf-8', errors='replace', timeout=30)
+        ck('frontend resilience checks run cleanly when sessionStorage throws SecurityError',
+           rr.returncode == 0, rr.stderr[-300:])
+        if rr.returncode == 0:
+            rres = json.loads(rr.stdout.strip().splitlines()[-1])
+            ck('mePromise classifies HTTP 500 JSON as unreachable rather than logged-out',
+               rres['meUnreachable'] is True, str(rres))
+            ck('searchArchive does not poison cache on HTTP 500 and retries cleanly',
+               rres['s1Len'] == 0 and rres['s2Len'] == 1 and rres['searchCalls'] == 2, str(rres))
+            ck('profileSlug folds accented usernames matching Python generator',
+               rres['slug'] == 'zoe-muller', str(rres))
+            ck('waitBuilt requires strict boolean live=true before skipping buildstamp fallback',
+               rres['wbOk'] is True and rres['wbFellBack'] is True, str(rres))
+
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)
 

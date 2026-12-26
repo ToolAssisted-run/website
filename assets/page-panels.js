@@ -14,6 +14,7 @@ import {
   searchArchive,
   armPicker,
   armMultiPick,
+  parseJsonEl,
 } from './app.js';
 
 // ---- open name claims, wherever they are answered ----
@@ -102,8 +103,8 @@ function mountClaimsBoard(ids, msg) {
 
 // ---- founder panel ----
 var founderPanelEl = document.getElementById('fpaneldata');
-if (founderPanelEl) {
-  var founderData = JSON.parse(founderPanelEl.textContent);
+var founderData = founderPanelEl ? parseJsonEl(founderPanelEl, null) : null;
+if (founderPanelEl && founderData) {
   mePromise.then(function (d) {
     var gate = document.getElementById('fpanel-gate');
     if (d.unreachable) {
@@ -201,8 +202,10 @@ armSystemForm(
 
 // ---- steering committee panel ----
 var committeePanelEl = document.getElementById('cpaneldata');
-if (committeePanelEl) {
-  var committeeData = JSON.parse(committeePanelEl.textContent);
+var committeeData = committeePanelEl
+  ? parseJsonEl(committeePanelEl, null)
+  : null;
+if (committeePanelEl && committeeData) {
   mePromise.then(function (d) {
     var gate = document.getElementById('cpanel-gate');
     if (d.unreachable) {
@@ -381,8 +384,8 @@ if (committeePanelEl) {
 
 // ---- expert panel ----
 var expertPanelEl = document.getElementById('paneldata');
-if (expertPanelEl) {
-  var panelData = JSON.parse(expertPanelEl.textContent);
+var panelData = expertPanelEl ? parseJsonEl(expertPanelEl, null) : null;
+if (expertPanelEl && panelData) {
   mePromise.then(function (d) {
     var gate = document.getElementById('panel-gate');
     if (d.unreachable) {

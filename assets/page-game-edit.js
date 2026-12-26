@@ -16,6 +16,7 @@ import {
   escapeHtml,
   waitBuilt,
   broadcastArchive,
+  parseJsonEl,
 } from './app.js';
 
 // ---- the game editor (covering experts): one local draft, one Save ----
@@ -52,8 +53,8 @@ function slugify(s) {
 }
 
 var gameEditEl = document.getElementById('gameeditdata');
-if (gameEditEl) {
-  var gameEditData = JSON.parse(gameEditEl.textContent);
+var gameEditData = gameEditEl ? parseJsonEl(gameEditEl, null) : null;
+if (gameEditEl && gameEditData) {
   mePromise.then(function (d) {
     var gate = document.getElementById('ge-gate');
     if (d.unreachable) {
@@ -679,7 +680,16 @@ if (gameEditEl) {
       metricsRoot.innerHTML = byId('med-skeleton').innerHTML;
       var metricsBox = metricsRoot.firstElementChild;
       body.appendChild(metricsBox);
-      var metricsEd = initMetricsEd(metricsBox, JSON.parse(c.metrics || '[]'));
+      var metricsEd = initMetricsEd(
+        metricsBox,
+        (() => {
+          try {
+            return JSON.parse(c.metrics || '[]');
+          } catch (_e) {
+            return [];
+          }
+        })()
+      );
       c.metricsEd = metricsEd;
       // the baseline takes the editor's own spelling of the same metrics,
       // so an untouched category never reads as changed
@@ -1765,6 +1775,7 @@ if (gameEditEl) {
         return;
       }
       msg.hidden = true;
+      saveBtn.disabled = true;
       const hasThumb = ops.some((op) => op.needsThumb);
       const thumbReady = hasThumb ? prepareThumbnail() : Promise.resolve(null);
       thumbReady
@@ -1783,8 +1794,8 @@ if (gameEditEl) {
         .then((res) => {
           setLastBtn(saveBtn);
           if (!res.ok || !res.j?.ok) {
+            saveBtn.disabled = false;
             note(msg, res.j?.error || 'something went wrong', false);
-            renderCards();
             return;
           }
           const results = res.j.results || [];

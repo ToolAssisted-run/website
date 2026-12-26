@@ -11,6 +11,8 @@ import {
   post,
   initMetricsEd,
   broadcastArchive,
+  parseJsonEl,
+  fetchWithTimeout,
 } from './app.js';
 
 // the create-game / create-category form: gated on login, one press at a time
@@ -30,21 +32,31 @@ function wireCreateForm(form, loginEl, msgEl, endpoint, done) {
     }
     form.hidden = false;
     initMetricsEd(form.querySelector('.metriced'));
-    var inFlight = false;
-    form.addEventListener('submit', function (ev) {
+    let inFlight = false;
+    let formDirty = false;
+    form.addEventListener('input', (ev) => {
+      if (!ev || ev.isTrusted !== false) formDirty = true;
+    });
+    window.addEventListener('beforeunload', (ev) => {
+      if (!formDirty || form.hidden) return;
+      ev.preventDefault();
+      ev.returnValue = '';
+    });
+    form.addEventListener('submit', (ev) => {
       ev.preventDefault();
       if (inFlight) return;
       inFlight = true;
-      var btn = form.querySelector('button.btn:not(.quiet):not(.mmove)');
+      const btn = form.querySelector('button.btn:not(.quiet):not(.mmove)');
       if (btn) btn.disabled = true;
       note(msgEl, 'Creating…', true);
-      post(endpoint, new FormData(form), btn).then(function (res) {
+      post(endpoint, new FormData(form), btn).then((res) => {
         inFlight = false;
         if (btn) btn.disabled = false;
-        if (res.ok && res.j.ok) {
+        if (res.ok && res.j?.ok) {
+          formDirty = false;
           form.hidden = true;
           done(res.j);
-        } else note(msgEl, res.j.error || 'something went wrong', false);
+        } else note(msgEl, res.j?.error || 'something went wrong', false);
       });
     });
   });
@@ -90,9 +102,7 @@ if (createGameForm) {
 // ---- create-category page ----
 var createCatForm = document.getElementById('createcatform');
 if (createCatForm) {
-  var catGameTitles = JSON.parse(
-    document.getElementById('ccgamedata').textContent
-  );
+  var catGameTitles = parseJsonEl('ccgamedata', {});
   var catGameKey = null;
   try {
     catGameKey = new URLSearchParams(location.search).get('game');
@@ -133,7 +143,11 @@ if (createCatForm) {
     // the game's categories, to offer "subcategory of"; a subcategory has
     // no metrics of its own and may leave the rule to its category
     var parentSelect = document.getElementById('cc-parent');
-    fetch(api + '/api/categories?game=' + encodeURIComponent(catGameKey))
+    fetchWithTimeout(
+      api + '/api/categories?game=' + encodeURIComponent(catGameKey),
+      {},
+      8000
+    )
       .then(function (r) {
         return r.ok ? r.json() : null;
       })
