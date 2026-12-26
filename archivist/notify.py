@@ -147,7 +147,16 @@ _worker_started = {'v': False}
 _worker_start_lock = threading.Lock()
 _SPOOL_MAX = 500
 _SPOOL_MAX_AGE = 24 * 3600
-_DISCORD_MIN_INTERVAL = 0.6
+_DISCORD_BURST_LIMIT = 4
+_DISCORD_BURST_WINDOW = 2.0
+
+
+def _is_local_webhook(url):
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or '').lower()
+        return host in ('127.0.0.1', 'localhost', '::1')
+    except ValueError:
+        return False
 
 
 def _spool_read_locked():
@@ -247,13 +256,21 @@ def _post_webhook(webhook, entry):
 
 
 def _page_ready_nonblocking(url):
-    """Single non-blocking check whether a linked page is reachable."""
+    """Single bounded check whether a linked page is reachable."""
     if _local_page_ready(url):
         return True
     try:
+        import sitebuild
+        if sitebuild.enabled():
+            # Live origin serves directly from SITE_DIR/current; avoid blocking
+            # the spool worker on remote Cloudflare HEAD calls while waiting.
+            return False
+    except Exception:                                          # noqa: BLE001
+        pass
+    try:
         req = urllib.request.Request(url, method='HEAD',
                                      headers={'User-Agent': 'toolAssisted.run archivist'})
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with urllib.request.urlopen(req, timeout=3) as resp:
             return resp.status == 200
     except Exception:                                          # noqa: BLE001
         return False
@@ -261,7 +278,7 @@ def _page_ready_nonblocking(url):
 
 def _notify_worker():
     """Single paced worker thread draining the notification spool cleanly."""
-    last_post = 0.0
+    recent_posts = []
     while True:
         try:
             items = _spool_read()
@@ -296,14 +313,22 @@ def _notify_worker():
                         next_wake = min(next_wake, check_at)
                         continue
                 elif wait_for and deadline and now >= float(deadline):
-                    if not _page_ready_nonblocking(wait_for):
+                    if not _local_page_ready(wait_for):
                         LOG.warning('posting to discord with %s still unreachable', wait_for)
-                # Pace Discord webhook requests to stay below rate limits.
-                gap = _DISCORD_MIN_INTERVAL - (time.monotonic() - last_post)
-                if gap > 0:
-                    time.sleep(gap)
+                # Pace external Discord webhook bursts below Discord's 5 req/2s
+                # limit while letting short bursts (<=4) and local test mocks go immediately.
+                if not _is_local_webhook(webhook):
+                    mnow = time.monotonic()
+                    recent_posts[:] = [t for t in recent_posts if mnow - t < _DISCORD_BURST_WINDOW]
+                    if len(recent_posts) >= _DISCORD_BURST_LIMIT:
+                        sleep_s = _DISCORD_BURST_WINDOW - (mnow - recent_posts[0]) + 0.05
+                        if sleep_s > 0:
+                            time.sleep(sleep_s)
+                        mnow = time.monotonic()
+                        recent_posts[:] = [t for t in recent_posts if mnow - t < _DISCORD_BURST_WINDOW]
                 outcome, suggested_delay = _post_webhook(webhook, entry)
-                last_post = time.monotonic()
+                if not _is_local_webhook(webhook):
+                    recent_posts.append(time.monotonic())
                 acted = True
                 if outcome in ('ok', 'drop'):
                     _spool_drop(eid)
