@@ -1942,29 +1942,51 @@ archivist, module responsibilities). What matters designwise:
   was merged in (a two-parent commit whose tree is staging's; nothing left
   behind) and stays **frozen** so old forum links into it keep resolving.
 - **Deploying anything** = push to main or archive updates. CI (`deploy.yml`)
-  pins every third-party Action by 40-character commit SHA with least-privilege
-  job permissions, installs hash-locked dependencies from
-  `requirements-lock.txt`, and scopes concurrency to the `sync-vps` and
-  `deploy` jobs so archive content dispatches never cancel queued push test
-  runs. The `sync-vps` job runs ONLY after `scope`, `test`, and
-  `test-archivist` succeed on code pushes (never on archive-content dispatches
-  or scheduled rebuilds, since the VPS archivist already rebuilds locally on
-  every archive commit) and reaches the VPS through a forced-command SSH key
-  (`VPS_SYNC_KEY` secret) with a pinned ed25519 host key (overridable via
-  `VPS_KNOWN_HOSTS`) that can only ever run `/usr/local/bin/tar-site-sync`.
-  `tar-site-sync` serializes overlapping calls with `flock`, pulls the website
-  checkout at `/opt/archivist/website`, skips restarting only when HEAD matches
-  both the previous commit and the completed `.last-synced-sha` marker while
-  the service is active, installs hash-locked dependencies, installs nginx
-  configs with test and rollback, atomically updates managed `/usr/local/bin/`
-  scripts (`tar-site-sync`, `cloudflare-realip`, `ship-site-backups`), stops
-  the archivist cleanly (draining any write in flight on SIGTERM), installs
-  updated `archivist/*.py`, packages, and templates, brings `/opt/archivist/archive`
-  up to date **as the checkout's owner, never as root** (via `as_archive_owner`
-  with `runuser` and the owner's `HOME`; checking `archive_strays` and failing
-  the deploy if any entry is not owned by the service user), starts the
-  archivist, verifies direct package imports as the service user, and verifies
-  `http://127.0.0.1:8100/api/health` answers ok before recording
+  pins every third-party Action by 40-character commit SHA (Node 24 runtimes,
+  kept current monthly by `.github/dependabot.yml`) with least-privilege job
+  permissions and explicit job timeouts, pins Python 3.12 via
+  `actions/setup-python`, installs hash-locked Python dependencies from
+  `requirements-lock.txt` and hash-locked `puppeteer-core` via `npm ci`
+  (`tests/layout-deps/package-lock.json`), and scopes concurrency to the
+  deploy jobs (`mark-green`, `sync-vps`, and `deploy`) so archive content
+  dispatches never cancel queued push test runs. The `scope` job captures the
+  exact website SHA every downstream job tests and deploys; once `scope`,
+  `test`, and `test-archivist` pass on `main`, `mark-green` fast-forwards the
+  `pages-green` tag (never moving backwards) so archive-content dispatches and
+  six-hourly scheduled rebuilds deploy the last CI-verified website commit
+  rather than raw untested `main`. `deploy` monitors the GitHub Pages 1 GB
+  size ceiling (warning at 700 MB, refusing at 980 MB) and verifies Pages
+  publication independently of the VPS origin, while `notify-failure` alerts
+  the private `OPS_DISCORD_WEBHOOK_URL` channel on any CI failure. The
+  `sync-vps` job runs ONLY after `scope`, `test`, and `test-archivist` succeed
+  on code pushes (failing loudly if `VPS_SYNC_KEY` is missing, never on
+  archive-content dispatches or scheduled rebuilds, since the VPS archivist
+  already rebuilds locally on every archive commit) and reaches the VPS
+  (`vars.VPS_HOST`, defaulting to `179.237.98.196`) through a forced-command
+  SSH key with a pinned ed25519 host key (overridable via `VPS_KNOWN_HOSTS`)
+  that invokes `/usr/local/bin/tar-site-sync` with the tested SHA, then
+  verifies `https://toolassisted.run/` serves live chrome.
+  `tar-site-sync` serializes overlapping calls with `flock`, configures
+  `core.sshCommand` for both checkouts when missing, pulls the website
+  checkout at `/opt/archivist/website` (pinning to a validated 40-hex commit
+  SHA when supplied and refusing accidental downgrades unless `--force`),
+  skips restarting only when HEAD matches both the previous commit and the
+  completed `.last-synced-sha` marker while the service is active, installs
+  hash-locked dependencies with `--no-cache-dir` (aborting before stopping
+  the service if installation fails), installs nginx configs with test and
+  rollback, atomically updates managed `/usr/local/bin/` scripts (closing its
+  lock descriptor and re-executing itself when `tar-site-sync` changes),
+  snapshots the running `/opt/archivist` code behind an `EXIT` recovery trap,
+  stops the archivist cleanly (draining any write in flight on SIGTERM),
+  installs updated `archivist/*.py` (pruning deleted top-level `.py` files),
+  packages, and templates, reaps stale `.git/*.lock` files and brings
+  `/opt/archivist/archive` up to date **as the checkout's owner, never as
+  root** (via `as_archive_owner` with `runuser` and the owner's `HOME`;
+  checking `archive_strays` and failing the deploy if any entry is not owned
+  by the service user), starts the archivist, verifies direct package imports
+  as the service user, and verifies `http://127.0.0.1:8100/api/health` answers
+  ok (automatically rolling back to the previous code snapshot if startup
+  health fails, while still exiting non-zero for CI) before recording
   `.last-synced-sha`. Both checkouts pull over **SSH with read-only deploy
   keys** (`/opt/archivist/website_deploy_key` and `/opt/archivist/deploy_key`)
   set in each checkout's own `core.sshCommand`. **The SSH path is the only one

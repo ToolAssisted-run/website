@@ -1,8 +1,11 @@
 #!/bin/bash
 # The live origin's code and content deploy, run by CI (deploy.yml, job sync-vps)
 # through a forced-command SSH key after the full test suite has passed on main.
-# Pulls the website checkout, installs hash-locked dependencies, installs nginx
-# configs with test+rollback, stops the archivist cleanly before swapping code
+# Pulls the website checkout (pinning to a validated 40-hex commit SHA when
+# supplied), installs hash-locked dependencies (aborting before stopping the
+# service on failure), installs nginx configs with test+rollback, atomically
+# updates managed scripts (re-execing on self-update), stops the archivist
+# cleanly with an automatic code-rollback recovery trap before swapping code
 # and syncing the archive as its owner, restarts, and verifies /api/health.
 set -euo pipefail
 
@@ -15,11 +18,60 @@ flock -w 120 9
 # GIT_SSH_COMMAND in the environment, so one key never speaks for both repos.
 unset GIT_SSH_COMMAND
 
+# Optional exact commit SHA from $1 or $SSH_ORIGINAL_COMMAND ("sync <sha>" or "<sha>").
+target_sha=""
+force_rollback="${TAR_FORCE_ROLLBACK:-0}"
+for arg in "$@"; do
+    if [ "$arg" = "--force" ]; then
+        force_rollback=1
+    elif [[ "$arg" =~ ^(sync[[:space:]]+)?([0-9a-f]{40})$ ]]; then
+        target_sha="${BASH_REMATCH[2]}"
+    fi
+done
+if [ -z "$target_sha" ] && [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^(sync[[:space:]]+)?([0-9a-f]{40})$ ]]; then
+    target_sha="${BASH_REMATCH[2]}"
+fi
+
 archive=/opt/archivist/archive
 archive_owner=root
 if [ -d "$archive" ]; then
     archive_owner=$(stat -c %U "$archive")
 fi
+
+nginx_rollback=""
+code_backup=""
+staged_tmp=""
+archivist_stopped=0
+
+restore_archivist_code() {
+    [ -n "$code_backup" ] && [ -d "$code_backup" ] || return 0
+    rm -f /opt/archivist/*.py
+    if compgen -G "$code_backup/*.py" >/dev/null; then
+        cp -a "$code_backup"/*.py /opt/archivist/
+    fi
+    local d base
+    for d in "$code_backup"/*/; do
+        [ -d "$d" ] || continue
+        base=$(basename "$d")
+        rm -rf "/opt/archivist/$base"
+        cp -a "$d" "/opt/archivist/$base"
+    done
+}
+
+cleanup_on_exit() {
+    local rc=$?
+    if [ "$archivist_stopped" -eq 1 ]; then
+        echo "sync: interrupted while archivist was stopped; restoring previous code and starting service" >&2
+        restore_archivist_code || true
+        local svc=archivist
+        systemctl start "$svc" || true
+    fi
+    [ -n "$nginx_rollback" ] && rm -rf "$nginx_rollback" || true
+    [ -n "$code_backup" ] && rm -rf "$code_backup" || true
+    [ -n "$staged_tmp" ] && rm -rf "$staged_tmp" || true
+    exit "$rc"
+}
+trap cleanup_on_exit EXIT
 
 as_archive_owner() {
     if [ "$archive_owner" = root ]; then
@@ -48,6 +100,13 @@ archive_strays() {
     return 1
 }
 
+website=/opt/archivist/website
+if [ -d "$website/.git" ] && [ -f /opt/archivist/website_deploy_key ] \
+   && ! git -C "$website" config --local --get core.sshCommand >/dev/null; then
+    git -C "$website" config --local core.sshCommand \
+        'ssh -i /opt/archivist/website_deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new'
+fi
+
 if [ -d "$archive/.git" ] && [ -f /opt/archivist/deploy_key ] \
    && ! as_archive_owner git -C "$archive" config --local --get core.sshCommand >/dev/null; then
     as_archive_owner git -C "$archive" config --local core.sshCommand \
@@ -56,16 +115,34 @@ fi
 
 archive_failed=0
 
-# 1. Update website checkout. Skip restart only when HEAD did not move, the
-# last deploy finished cleanly at this exact SHA, and archivist is active.
-cd /opt/archivist/website
+# 1. Update website checkout to the exact CI-tested SHA when provided (refusing
+# accidental downgrades unless --force is given), else origin/main. Skip restart
+# only when HEAD did not move, the last deploy finished cleanly at this exact
+# SHA, and archivist is active.
+cd "$website"
 code_before=$(git rev-parse HEAD 2>/dev/null || echo none)
-git fetch -q origin
-git reset -q --hard origin/main
-git clean -qfd
-code_after=$(git rev-parse HEAD)
 sync_marker=/opt/archivist/.last-synced-sha
 last_synced=$(cat "$sync_marker" 2>/dev/null || echo none)
+git fetch -q origin
+if [ -n "$target_sha" ]; then
+    if ! git cat-file -e "${target_sha}^{commit}" 2>/dev/null; then
+        echo "sync: requested commit $target_sha not found on origin" >&2
+        exit 1
+    fi
+    if [ "$force_rollback" -eq 0 ] \
+       && [ "$last_synced" = "$code_before" ] \
+       && [ "$target_sha" != "$code_before" ] \
+       && git cat-file -e "${code_before}^{commit}" 2>/dev/null \
+       && git merge-base --is-ancestor "$target_sha" "$code_before"; then
+        echo "sync: live origin is already ahead at ${code_before:0:8} (requested ${target_sha:0:8}); refusing silent downgrade"
+        exit 0
+    fi
+    git reset -q --hard "$target_sha"
+else
+    git reset -q --hard origin/main
+fi
+git clean -qfd
+code_after=$(git rev-parse HEAD)
 if [ "$code_before" = "$code_after" ] && [ "$last_synced" = "$code_after" ] && systemctl is-active --quiet archivist; then
     if [ -d "$archive/.git" ]; then
         archive_strays || archive_failed=1
@@ -75,28 +152,37 @@ if [ "$code_before" = "$code_after" ] && [ "$last_synced" = "$code_after" ] && s
 fi
 
 # 2. Hash-locked Python dependencies (installed while service stays up to
-# minimize stop-to-start downtime). Only reinstall when requirements-lock.txt
-# changes or required imports fail.
+# minimize stop-to-start downtime). Abort before stopping archivist if a
+# dependency install fails.
+deps_failed=0
 if ! command -v pip3 >/dev/null 2>&1; then
+    apt-get update -qq || true
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-pip >/dev/null \
-        || echo "deps: python3-pip could not be installed" >&2
+        || { echo "deps: python3-pip could not be installed" >&2; deps_failed=1; }
 fi
 req_lock=/opt/archivist/website/requirements-lock.txt
 req_marker=/opt/archivist/.last-reqs-sha
 req_sha=$(sha256sum "$req_lock" 2>/dev/null | awk '{print $1}' || echo none)
 prev_req_sha=$(cat "$req_marker" 2>/dev/null || echo none)
-if [ "$req_sha" != "$prev_req_sha" ] \
-   || ! as_archive_owner /usr/bin/python3 -c 'import flask, waitress, jsonschema, PIL, numpy, markdown_it, mdit_py_plugins.attrs, linkify_it' 2>/dev/null; then
+if [ "$deps_failed" -eq 0 ] && { [ "$req_sha" != "$prev_req_sha" ] \
+   || ! as_archive_owner /usr/bin/python3 -c 'import flask, waitress, jsonschema, PIL, numpy, markdown_it, mdit_py_plugins.attrs, linkify_it' 2>/dev/null; }; then
     if [ -f "$req_lock" ]; then
-        if pip3 install --quiet --break-system-packages --ignore-installed --no-deps --require-hashes -r "$req_lock"; then
+        if pip3 install --quiet --no-cache-dir --break-system-packages --ignore-installed --no-deps --require-hashes -r "$req_lock"; then
             printf '%s\n' "$req_sha" > "$req_marker"
         else
             echo "deps: pip could not install hash-locked packages from requirements-lock.txt" >&2
+            deps_failed=1
         fi
     else
-        pip3 install --quiet --break-system-packages flask waitress jsonschema pillow numpy markdown-it-py mdit-py-plugins linkify-it-py \
-            || echo "deps: pip could not install the generator's packages" >&2
+        if ! pip3 install --quiet --no-cache-dir --break-system-packages flask waitress jsonschema pillow numpy markdown-it-py mdit-py-plugins linkify-it-py; then
+            echo "deps: pip could not install the generator's packages" >&2
+            deps_failed=1
+        fi
     fi
+fi
+if [ "$deps_failed" -ne 0 ]; then
+    echo "deps: aborting deploy before stopping archivist so the running service stays up" >&2
+    exit 1
 fi
 
 # 3. Install the nginx configuration atomically with test + rollback.
@@ -117,10 +203,10 @@ for name in "${!nginx_dst[@]}"; do
     fi
 done
 if [ ${#nginx_changed[@]} -gt 0 ]; then
-    rollback=$(mktemp -d /var/tmp/nginx-rollback.XXXXXX)
+    nginx_rollback=$(mktemp -d /var/tmp/nginx-rollback.XXXXXX)
     for name in "${nginx_changed[@]}"; do
         if [ -f "${nginx_dst[$name]}" ]; then
-            cp -a "${nginx_dst[$name]}" "$rollback/$name"
+            cp -a "${nginx_dst[$name]}" "$nginx_rollback/$name"
         fi
         install -m 644 -o root -g root "$nginx_src/$name" "${nginx_dst[$name]}"
     done
@@ -129,8 +215,8 @@ if [ ${#nginx_changed[@]} -gt 0 ]; then
         echo "nginx: installed ${nginx_changed[*]}, tested, reloaded"
     else
         for name in "${nginx_changed[@]}"; do
-            if [ -f "$rollback/$name" ]; then
-                cp -a "$rollback/$name" "${nginx_dst[$name]}"
+            if [ -f "$nginx_rollback/$name" ]; then
+                cp -a "$nginx_rollback/$name" "${nginx_dst[$name]}"
             else
                 rm -f "${nginx_dst[$name]}"
             fi
@@ -139,47 +225,83 @@ if [ ${#nginx_changed[@]} -gt 0 ]; then
         printf '%s\n' "$nginx_err" >&2
         nginx_failed=1
     fi
-    rm -rf "$rollback"
+    rm -rf "$nginx_rollback"
+    nginx_rollback=""
 fi
 
 # 4. Atomically update managed VPS scripts via rename (safe while running).
-for script_name in tar-site-sync cloudflare-realip ship-site-backups; do
+# If tar-site-sync itself changed, release the lock FD and re-exec the new
+# script so the rest of the deploy runs with the updated logic.
+self_updated=0
+for script_name in tar-site-sync cloudflare-realip ship-site-backups ship-discourse-backups tar-health-monitor; do
     src_script="/opt/archivist/website/infra/vps/$script_name"
     dst_script="/usr/local/bin/$script_name"
     if [ -f "$src_script" ] && ! cmp -s "$src_script" "$dst_script" 2>/dev/null; then
         tmp=$(mktemp "/usr/local/bin/.${script_name}.XXXXXX") || tmp=
         if [ -n "$tmp" ]; then
-            cat "$src_script" > "$tmp" && chmod 755 "$tmp" \
-                && mv -f "$tmp" "$dst_script" || rm -f "$tmp"
+            if cat "$src_script" > "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$dst_script"; then
+                [ "$script_name" = "tar-site-sync" ] && self_updated=1
+            else
+                rm -f "$tmp"
+            fi
         fi
     fi
 done
+if [ "$self_updated" -eq 1 ] && [ "${TAR_SYNC_REEXEC:-0}" = "0" ]; then
+    echo "sync: tar-site-sync updated itself; re-executing new version"
+    exec 9>&-
+    exec env TAR_SYNC_REEXEC=1 /usr/local/bin/tar-site-sync "$@"
+fi
+
+# Snapshot current archivist code so an error or failed health check can roll
+# back automatically without leaving the service down.
+code_backup=$(mktemp -d /var/tmp/archivist-rollback.XXXXXX)
+if compgen -G "/opt/archivist/*.py" >/dev/null; then
+    cp -a /opt/archivist/*.py "$code_backup/"
+fi
+for pkg_src in archivist/*/; do
+    [ -f "$pkg_src/__init__.py" ] || continue
+    pkg_name=$(basename "$pkg_src")
+    [ -d "/opt/archivist/$pkg_name" ] && cp -a "/opt/archivist/$pkg_name" "$code_backup/$pkg_name"
+done
+[ -d /opt/archivist/templates ] && cp -a /opt/archivist/templates "$code_backup/templates"
 
 # 5. Stop the service cleanly (draining any write in flight), then install
 # updated Python modules and bring the archive up to date while nothing writes
 # to either, then start again.
+archivist_stopped=1
 systemctl stop archivist
 
 cp archivist/*.py /opt/archivist/ && chmod 644 /opt/archivist/*.py
+for installed_py in /opt/archivist/*.py; do
+    [ -f "$installed_py" ] || continue
+    base_py=$(basename "$installed_py")
+    if [ ! -f "archivist/$base_py" ]; then
+        rm -f "$installed_py"
+    fi
+done
 for package in archivist/*/; do
     [ -f "$package/__init__.py" ] || continue
     name=$(basename "$package")
-    staged=$(mktemp -d "/opt/archivist/.${name}.XXXXXX")
-    cp -R "$package/." "$staged/"
-    chmod -R u=rwX,go=rX "$staged"
+    staged_tmp=$(mktemp -d "/opt/archivist/.${name}.XXXXXX")
+    cp -R "$package/." "$staged_tmp/"
+    chmod -R u=rwX,go=rX "$staged_tmp"
     rm -rf "/opt/archivist/$name"
-    mv "$staged" "/opt/archivist/$name"
+    mv "$staged_tmp" "/opt/archivist/$name"
+    staged_tmp=""
     if [ ! -f "archivist/$name.py" ]; then
         rm -f "/opt/archivist/$name.py"
     fi
 done
-staged_templates=$(mktemp -d /opt/archivist/.templates.XXXXXX)
-cp -R archivist/templates/. "$staged_templates/"
-chmod -R u=rwX,go=rX "$staged_templates"
+staged_tmp=$(mktemp -d /opt/archivist/.templates.XXXXXX)
+cp -R archivist/templates/. "$staged_tmp/"
+chmod -R u=rwX,go=rX "$staged_tmp"
 rm -rf /opt/archivist/templates
-mv "$staged_templates" /opt/archivist/templates
+mv "$staged_tmp" /opt/archivist/templates
+staged_tmp=""
 
 if [ -d "$archive/.git" ]; then
+    as_archive_owner rm -f "$archive/.git/index.lock" "$archive/.git/HEAD.lock" "$archive/.git/shallow.lock" 2>/dev/null || true
     as_archive_owner git -C "$archive" rebase --abort 2>/dev/null || true
     as_archive_owner git -C "$archive" merge --abort 2>/dev/null || true
     if as_archive_owner git -C "$archive" fetch -q origin; then
@@ -196,15 +318,16 @@ if [ -d "$archive/.git" ]; then
     archive_strays || archive_failed=1
 fi
 systemctl start archivist
+archivist_stopped=0
 
-echo "synced website to $(cd /opt/archivist/website && git rev-parse --short HEAD): $(cd /opt/archivist/website && git log -1 --format=%s)"
+echo "synced website to $(cd "$website" && git rev-parse --short HEAD): $(cd "$website" && git log -1 --format=%s)"
 if [ -d "$archive/.git" ]; then
     echo "archive at $(as_archive_owner git -C "$archive" rev-parse --short HEAD): $(as_archive_owner git -C "$archive" log -1 --format=%s), pulled as $archive_owner"
 fi
 
 # 6. Verify generator & service imports as the service user, and confirm the
-# restarted archivist answers /api/health on loopback.
-deps_failed=0
+# restarted archivist answers /api/health on loopback (rolling back code
+# automatically if the new version fails health checks).
 if ! as_archive_owner /usr/bin/python3 -c 'import flask, waitress, jsonschema, PIL, numpy, markdown_it, mdit_py_plugins.attrs, linkify_it' 2>/dev/null; then
     echo "deps: the service/generator cannot import its packages as $archive_owner" >&2
     as_archive_owner /usr/bin/python3 -c 'import flask, waitress, jsonschema, PIL, numpy, markdown_it, mdit_py_plugins.attrs, linkify_it' 2>&1 | tail -1 >&2 || true
@@ -222,6 +345,13 @@ done
 if [ "$health_failed" -ne 0 ]; then
     echo "health: archivist did not answer ok on http://127.0.0.1:8100/api/health after restart" >&2
     systemctl status --no-pager --lines=15 archivist >&2 || true
+    if [ -n "$code_backup" ] && [ -d "$code_backup" ]; then
+        echo "health: rolling back /opt/archivist code to previous snapshot to keep live site serving" >&2
+        svc=archivist
+        systemctl stop "$svc" || true
+        restore_archivist_code || true
+        systemctl start "$svc" || true
+    fi
 fi
 
 if [ "$nginx_failed" -eq 0 ] && [ "$archive_failed" -eq 0 ] && [ "$deps_failed" -eq 0 ] && [ "$health_failed" -eq 0 ]; then

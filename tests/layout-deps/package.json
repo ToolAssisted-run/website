@@ -1,0 +1,8 @@
+{
+  "name": "toolassisted-layout-deps",
+  "private": true,
+  "description": "Pinned headless browser driver for tests/test_layout.py",
+  "dependencies": {
+    "puppeteer-core": "26.3.0"
+  }
+}

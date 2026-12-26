@@ -99,6 +99,43 @@ def main():
        any('/api/health' in l for l in code))
     ck('nginx -t stderr is captured before rollback',
        any('nginx_err=$(nginx -t 2>&1)' in l for l in code))
+    ck('deploy accepts an optional validated 40-hex commit SHA and refuses silent downgrades',
+       any('[0-9a-f]{40}' in l for l in code)
+       and any('merge-base --is-ancestor "$target_sha"' in l for l in code)
+       and any('git reset -q --hard "$target_sha"' in l for l in code))
+    ck('deploy configures website_deploy_key core.sshCommand when missing',
+       any('website_deploy_key' in l and 'core.sshCommand' in l for l in code)
+       or ('website_deploy_key' in text and 'core.sshCommand' in text))
+    ck('deploy installs cleanup and recovery trap for interrupted stops',
+       any('trap cleanup_on_exit EXIT' in l for l in code)
+       and any('restore_archivist_code' in l for l in code))
+    ck('deploy aborts before stopping archivist when pip dependencies fail',
+       any('aborting deploy before stopping archivist' in l for l in code))
+    ck('deploy cleans up stale deleted top-level .py files and stale git locks while stopped',
+       any('for installed_py in /opt/archivist/*.py' in l for l in code)
+       and any('.git/index.lock' in l for l in code))
+    ck('deploy re-execs itself on self-update after closing flock fd',
+       any('exec 9>&-' in l for l in code)
+       and any('TAR_SYNC_REEXEC=1' in l for l in code))
+    ck('deploy uses --no-cache-dir on pip3 install and refreshes apt before python3-pip',
+       any('--no-cache-dir' in l for l in code)
+       and any('apt-get update' in l for l in code))
+
+    # ---------- CI workflow longevity and untested-code gates ----------
+    wf = (REPO / '.github' / 'workflows' / 'deploy.yml').read_text(encoding='utf-8')
+    ck('CI pins Python 3.12 via actions/setup-python',
+       'actions/setup-python@' in wf and "python-version: '3.12'" in wf)
+    ck('CI runs Node 24 and locked npm ci for layout tests',
+       "node-version: '24'" in wf and 'npm ci --prefix website/tests/layout-deps' in wf)
+    ck('CI advances pages-green tag only on tested main runs and resolves it on content deploys',
+       'refs/tags/pages-green' in wf and 'mark-green:' in wf)
+    ck('CI passes exact tested SHA to sync-vps and fails when VPS_SYNC_KEY is missing',
+       'sync ${TARGET_SHA}' in wf and 'VPS_SYNC_KEY secret is missing' in wf)
+    ck('CI enforces built site size budget and reports failures to ops webhook',
+       'size_mb' in wf and 'OPS_DISCORD_WEBHOOK_URL' in wf)
+    ck('Dependabot keeps pinned GitHub Actions SHAs and layout deps fresh',
+       (REPO / '.github' / 'dependabot.yml').is_file()
+       and (REPO / 'tests' / 'layout-deps' / 'package-lock.json').is_file())
 
     # ---------- the generator's packages: hash-locked, installed, and checked ----------
     pip_lines = [l for l in code if re.search(r'\bpip3 install\b', l)]

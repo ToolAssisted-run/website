@@ -256,7 +256,7 @@ def find_chrome():
 def find_puppeteer():
     """puppeteer-core, from wherever npm put it."""
     here = pathlib.Path(__file__).resolve()
-    roots = [REPO, pathlib.Path.cwd(), here.parent]
+    roots = [here.parent / 'layout-deps', REPO, pathlib.Path.cwd(), here.parent]
     scratch = os.environ.get('SCRATCH_NODE_MODULES')
     if scratch:
         roots.insert(0, pathlib.Path(scratch))
@@ -368,9 +368,16 @@ def main():
         script.unlink(missing_ok=True)
         if proc.returncode == NO_BROWSER:
             # the runner could not start Chrome; say so loudly and skip the
-            # measurements rather than call the site broken
-            print('NOTE layout checks skipped: ' + proc.stderr.strip().splitlines()[-1]
-                  if proc.stderr.strip() else 'NOTE layout checks skipped: chrome would not start')
+            # measurements unless CI_REQUIRE_BROWSER=1 forces a hard gate
+            detail = (proc.stderr.strip().splitlines()[-1]
+                      if proc.stderr.strip() else 'chrome would not start')
+            if os.environ.get('GITHUB_ACTIONS'):
+                print(f'::warning title=Layout checks skipped::{detail}')
+            if os.environ.get('CI_REQUIRE_BROWSER') == '1':
+                ck('the browser drives the built site', False, detail)
+                print('---', len(failures), 'failures')
+                sys.exit(1)
+            print('NOTE layout checks skipped: ' + detail)
             print('---', len(failures), 'failures')
             sys.exit(1 if failures else 0)
         if proc.returncode != 0:
