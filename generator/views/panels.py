@@ -32,21 +32,22 @@ def users_with(role):
 # what the panel adds is knowing which of it is yours.
 # href is a page that exists or nothing at all: the whole site and a single
 # system have no page of their own, so they are named and not linked
+live_group_keys = {l['key'] for l in live_groups}
 panel_scopes = ([{'key': 'site', 'label': 'the whole site', 'href': ''}]
                 + [{'key': s, 'label': systems[s]['name'], 'href': ''}
                    for s in sorted(systems)]
                 + [{'key': 'group:' + gr['key'], 'label': gr['title'],
                     'href': (f'groups/{gr["key"]}/'
-                             if any(l['key'] == gr['key'] for l in live_groups) else '')}
+                             if gr['key'] in live_group_keys else '')}
                    for gr in groups]
                 + [{'key': k, 'label': g['title'], 'href': f'games/{g["slugpath"]}/'}
                    for k, g in sorted(games.items())])
+scope_href_by_key = {s['key']: s['href'] for s in panel_scopes}
 panel_data = {
     'roster': sorted(({'user': ev['user'], 'scope': ev.get('scope', ''),
                        'label': scope_words(ev.get('scope', '')),
                        'by': ev['by'], 'date': ev['date'],
-                       'href': next((s['href'] for s in panel_scopes
-                                     if s['key'] == ev.get('scope', '')), '')}
+                       'href': scope_href_by_key.get(ev.get('scope', ''), '')}
                       for (u, role, scope), ev in ROLES_NOW.items() if role == 'expert'),
                      key=lambda e: (e['user'].lower(), e['scope'])),
     'scopes': panel_scopes,
@@ -61,8 +62,9 @@ panel_data = {
 }
 # systems: every one for the correction form, and the empty ones alone for
 # the Committee's removal form, since a system holding a game is not removable
+systems_with_games = {g['system'] for g in games.values()}
 empty_systems = sorted((k, sy['name']) for k, sy in systems.items()
-                       if not any(g['system'] == k for g in games.values()))
+                       if k not in systems_with_games)
 all_systems = sorted(((k, sy['name']) for k, sy in systems.items()),
                      key=lambda kv: kv[1].lower())
 write_panel('expert', 'Expert panel', tpl('panels_expert.html', panel_data=panel_data,

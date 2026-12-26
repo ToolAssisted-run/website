@@ -32,6 +32,7 @@ import datetime
 LOG_WINDOW_DAYS = 7
 LOG_FLOOR = 25
 LOG_CEIL = 50
+_today_iso = datetime.date.today().isoformat()
 _cutoff = (datetime.date.today() - datetime.timedelta(days=LOG_WINDOW_DAYS)).isoformat()
 
 def log_window(entries, when, keep=None):
@@ -40,7 +41,8 @@ def log_window(entries, when, keep=None):
     for i, e in enumerate(entries):
         if len(shown) >= LOG_CEIL:
             break
-        if (keep and keep(e)) or i < LOG_FLOOR or (when(e) or '')[:10] >= _cutoff:
+        d = (when(e) or '')[:10]
+        if (keep and keep(e)) or i < LOG_FLOOR or (_cutoff <= d <= _today_iso):
             shown.append(e)
     return shown, len(entries)
 

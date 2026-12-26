@@ -438,7 +438,10 @@ def is_member(name):
     return bool(a and a.get('claimed'))
 
 def run_fps(r):
-    return (r.get('movie') or {}).get('fps') or systems[r['_game']['system']]['fps']
+    fps = (r.get('movie') or {}).get('fps')
+    if not fps or fps <= 0:
+        fps = (systems.get(r['_game']['system']) or {}).get('fps')
+    return fps if (isinstance(fps, (int, float)) and fps > 0) else 60.0
 
 def run_seconds(r):
     """How long the run takes, whatever kind it is: the stated duration is
@@ -452,7 +455,12 @@ def run_seconds(r):
 
 def parse_date(s):
     m = re.match(r'(\d{4})-(\d{2})-(\d{2})', s or '')
-    return datetime.date(*map(int, m.groups())) if m else None
+    if not m:
+        return None
+    try:
+        return datetime.date(*map(int, m.groups()))
+    except ValueError:
+        return None
 
 # ---- per-category metrics ----
 # A category option may define `metrics`: an ordered hierarchy of what it
@@ -522,8 +530,16 @@ def cat_label(r):
     if is_unclassified(r):
         return 'Unclassified'
     g = r['_game']
-    label = ' × '.join(next(o['label'] for o in d['options'] if o['key'] == r['category'][d['key']])
-                       for d in g['categories']['dimensions'])
+    cat = r.get('category') or {}
+    parts = []
+    for d in g['categories']['dimensions']:
+        val = cat.get(d['key'])
+        lbl = next((o['label'] for o in d['options'] if o['key'] == val), None)
+        if lbl is not None:
+            parts.append(lbl)
+        elif val:
+            parts.append(str(val))
+    label = ' × '.join(parts) or str(cat.get('goal') or 'Unclassified')
     sub = sub_of(r)
     return f'{label} · {sub["label"]}' if sub else label
 
@@ -597,7 +613,14 @@ def is_pending(r):
 _VISITS_FILE = pathlib.Path(os.environ.get('SITE_VISITS_FILE',
                                            str(ARCHIVE.parent / 'visits.json')))
 try:
-    _visits = json.loads(_VISITS_FILE.read_text())
+    _raw_visits = json.loads(_VISITS_FILE.read_text(encoding='utf-8'))
+    if not isinstance(_raw_visits, dict):
+        raise ValueError('visits root is not an object')
+    _visits = {
+        k: int(v) for k, v in _raw_visits.items()
+        if isinstance(k, str) and isinstance(v, (int, float))
+        and not isinstance(v, bool) and v >= 0
+    }
     visits_known = True
 except (OSError, ValueError):
     _visits = {}
@@ -760,11 +783,14 @@ def _act_kind(desc):
 
 def _recent_leaders(days):
     """Who earned the most tAr points, from any source, in the last `days`
-    days (ties share it)."""
+    days (ties share it). Bounded by TODAY so a future-dated entry can never
+    permanently hold a rolling medal."""
     since = (TODAY - datetime.timedelta(days=days)).isoformat()
+    until = TODAY.isoformat()
     tally = {}
     for p in points.values():
-        got = sum(a['pts'] for a in p['acts'] if (a['date'] or '')[:10] >= since)
+        got = sum(a['pts'] for a in p['acts']
+                  if since <= (a['date'] or '')[:10] <= until)
         if got > 0:
             tally[p['user'].lower()] = got
     if not tally:

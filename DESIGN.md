@@ -1432,14 +1432,24 @@ archivist, module responsibilities). What matters designwise:
   (`generator/worker.py`, spawned under `safe_subproc_env()`, auto-restarted
   when website code changes or on timeout/error, with one-shot `build.py`
   fallback) backed by content-addressed caches in `SITE_CACHE_DIR`
-  (`site/.cache`, outside the build output): git blob-OID keyed JSON/text
-  reading, incremental git arrival timestamps, hardlinked immutable media
-  (`/thumbs/`, `/shots/`), cached wall JPEGs (`compose_wall` runs in parallel
-  on misses), reference-tracked `notes_html` caching, compiled Jinja2
-  templates, and exact per-page input fingerprinting with hardlink reuse from
-  the previous build (`page_manifest.json`). Every build remains byte-for-byte
-  identical to a cold build (`tests/test_incremental_build.py` enforces this
-  via `golden_diff` across mutations). The generator is told where
+  (`site/.cache`, outside the build output): bounded-LRU git blob-OID keyed
+  JSON/text reading (with per-build active-OID sweeping so superseded edits
+  never accumulate in worker RAM), incremental git arrival timestamps,
+  deterministically optimized & hardlinked immutable media (`/thumbs/`
+  progressive JPEGs capped at 800×450 alongside 480×270 WebP card variants,
+  `/shots/` JPEGs capped at 1280×1280, preserving exact URLs while extending
+  GitHub Pages 1 GB runway past ~7,000 runs), cached wall JPEGs (`compose_wall`
+  runs in parallel on misses and tolerates corrupt/bomb images safely),
+  reference-tracked `notes_html` caching, compiled Jinja2 templates, periodic
+  `st_nlink == 1` disk cache garbage collection across `media/`, `cardthumbs/`,
+  `walls/`, and `blurhash.json`, and exact per-page input fingerprinting with
+  hardlink reuse from the previous build (`page_manifest.json`). Sitemaps
+  automatically switch to a chunked `<sitemapindex>` above 25,000 URLs,
+  `assets/news.json` caps at 50 events per member, home shelf expansion caps at
+  840 cards before `/browse/` takes over, and renamed members (`claimedBy`)
+  keep forwarding stubs at `/authors/<old>/` and `/authors/<old>/logs/`. Every
+  build remains byte-for-byte identical to a cold build (`tests/test_incremental_build.py`
+  enforces this via `golden_diff` across mutations). The generator is told where
   `visits.json` and `BLURHASH_CACHE_PATH` (`site/.cache/blurhash.json`) live.
   A burst of commits coalesces into one rebuild, callers can wait on a
   specific archive serial via `sitebuild.wait_for_serial()` (waking early if a

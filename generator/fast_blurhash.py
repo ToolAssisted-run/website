@@ -224,6 +224,8 @@ _DISK_CACHE_LOADED = False
 _DISK_CACHE_LOADED_PATH: str | None = None
 _DISK_CACHE_DIRTY = False
 _STAT_CACHE: dict[tuple[str, int, int], str] = {}
+_MAX_STAT_CACHE = 16000
+_MAX_DATA_URL_CACHE = 16000
 
 
 def _active_cache_path() -> pathlib.Path:
@@ -246,9 +248,24 @@ def load_disk_cache():
             try:
                 data = json.loads(p.read_text("utf-8"))
                 if isinstance(data, dict):
-                    _DISK_CACHE.update(data)
+                    for k, v in data.items():
+                        if isinstance(k, str) and isinstance(v, dict):
+                            _DISK_CACHE[k] = v
             except Exception:
                 pass
+
+
+def prune_disk_cache(active_chashes: set[str]):
+    """Drop stale content hashes no longer referenced by the current archive."""
+    global _DISK_CACHE_DIRTY
+    if not active_chashes or not _DISK_CACHE:
+        return
+    # Only prune when stale entries exceed 20% of active hashes to avoid churn.
+    stale = [k for k in _DISK_CACHE if k not in active_chashes]
+    if len(stale) > max(64, len(active_chashes) // 5):
+        for k in stale:
+            _DISK_CACHE.pop(k, None)
+        _DISK_CACHE_DIRTY = True
 
 
 def save_disk_cache():
@@ -260,6 +277,7 @@ def save_disk_cache():
     active = _active_cache_path()
     blob = json.dumps(_DISK_CACHE, separators=(",", ":"))
     targets = [active] if os.environ.get("BLURHASH_CACHE_PATH", "").strip() else [active, USER_CACHE_PATH, SYSTEM_CACHE_PATH]
+    saved = False
     for p in targets:
         if p is None:
             continue
@@ -270,8 +288,14 @@ def save_disk_cache():
             tmp_path = pathlib.Path(tmp_name)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(blob)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
             os.replace(tmp_path, p)
             tmp_path = None
+            saved = True
             break
         except Exception:
             if tmp_path is not None:
@@ -279,7 +303,8 @@ def save_disk_cache():
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-    _DISK_CACHE_DIRTY = False
+    if saved:
+        _DISK_CACHE_DIRTY = False
 
 
 atexit.register(save_disk_cache)
@@ -296,6 +321,9 @@ def get_file_content_hash(path: pathlib.Path | str) -> str | None:
             return cached
         with open(pstr, "rb") as fh:
             h = hashlib.blake2b(fh.read(), digest_size=16).hexdigest()
+        if len(_STAT_CACHE) >= _MAX_STAT_CACHE:
+            for k in list(_STAT_CACHE)[:_MAX_STAT_CACHE // 2]:
+                _STAT_CACHE.pop(k, None)
         _STAT_CACHE[stat_key] = h
         return h
     except OSError:
@@ -305,35 +333,45 @@ def get_file_content_hash(path: pathlib.Path | str) -> str | None:
 def get_blurhash_and_data_url(path, x_comp: int = 4, y_comp: int = 3,
                               chash_hint: str | None = None) -> tuple[str | None, str | None, str | None]:
     """Return (blurhash, data_url, chash) in one lookup, avoiding duplicate stat/hash calls."""
+    global _DISK_CACHE_DIRTY
     try:
         load_disk_cache()
         chash = chash_hint
         if chash and chash in _DISK_CACHE:
             entry = _DISK_CACHE[chash]
-            bh = entry.get("bh")
-            durl = entry.get("durl")
-            if bh and durl:
-                return bh, durl, chash
+            if isinstance(entry, dict):
+                bh = entry.get("bh")
+                durl = entry.get("durl")
+                if isinstance(bh, str) and isinstance(durl, str) and bh and durl:
+                    return bh, durl, chash
+            else:
+                _DISK_CACHE.pop(chash, None)
+                _DISK_CACHE_DIRTY = True
         if not chash:
             chash = get_file_content_hash(path)
         if chash and chash in _DISK_CACHE:
             entry = _DISK_CACHE[chash]
-            bh = entry.get("bh")
-            durl = entry.get("durl")
-            if bh and durl:
-                return bh, durl, chash
-            if bh and not durl:
-                durl = blurhash_to_data_url(bh)
-                if durl:
-                    global _DISK_CACHE_DIRTY
-                    entry["durl"] = durl
-                    _DISK_CACHE_DIRTY = True
-                return bh, durl, chash
+            if not isinstance(entry, dict):
+                _DISK_CACHE.pop(chash, None)
+                _DISK_CACHE_DIRTY = True
+            else:
+                bh = entry.get("bh")
+                durl = entry.get("durl")
+                if isinstance(bh, str) and isinstance(durl, str) and bh and durl:
+                    return bh, durl, chash
+                if isinstance(bh, str) and bh and not durl:
+                    durl = blurhash_to_data_url(bh)
+                    if durl:
+                        entry["durl"] = durl
+                        _DISK_CACHE_DIRTY = True
+                    return bh, durl, chash
+                _DISK_CACHE.pop(chash, None)
+                _DISK_CACHE_DIRTY = True
         bh = encode_blurhash_file(path, x_comp, y_comp, _chash=chash)
         if not bh:
             return None, None, chash
         entry = _DISK_CACHE.get(chash) if chash else None
-        durl = entry.get("durl") if entry else blurhash_to_data_url(bh)
+        durl = entry.get("durl") if isinstance(entry, dict) else blurhash_to_data_url(bh)
         return bh, durl, chash
     except Exception:
         return None, None, None
@@ -346,8 +384,9 @@ def encode_blurhash_file(path, x_comp: int = 4, y_comp: int = 3, _chash: str | N
         chash = _chash or get_file_content_hash(path)
         if chash and chash in _DISK_CACHE:
             entry = _DISK_CACHE[chash]
-            if "bh" in entry:
+            if isinstance(entry, dict) and isinstance(entry.get("bh"), str):
                 return entry["bh"]
+            _DISK_CACHE.pop(chash, None)
 
         if not HAS_PIL:
             return None
@@ -443,6 +482,9 @@ def blurhash_to_data_url(bh: str | None, width: int = 16, height: int = 9) -> st
     cache_key = (bh, width, height)
     if cache_key in _DATA_URL_CACHE:
         return _DATA_URL_CACHE[cache_key]
+    if len(_DATA_URL_CACHE) >= _MAX_DATA_URL_CACHE:
+        for k in list(_DATA_URL_CACHE)[:_MAX_DATA_URL_CACHE // 2]:
+            _DATA_URL_CACHE.pop(k, None)
 
     try:
         size_flag = decode_83(bh[0])

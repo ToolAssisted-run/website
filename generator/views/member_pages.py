@@ -8,6 +8,7 @@ from model import (
     ROLE_LABEL,
     SOURCE_WORDS,
     SOURCES,
+    author_alias,
     author_news,
     author_stats,
     authors,
@@ -45,11 +46,13 @@ from render import (
 )
 
 # the client-side data feeds beside the pages (names for pickers, the news
-# dates for the avatar dot, per-member stats for the menu)
+# dates for the avatar dot, per-member stats for the menu). news.json is
+# capped to the latest 50 events per member (matching profile news) so
+# logged-in page loads never grow unbounded over years.
 (OUT / 'assets' / 'authornames.json').write_text(json.dumps(
     sorted((a['username'] for a in authors.values()), key=str.lower)), encoding='utf-8')
 (OUT / 'assets' / 'news.json').write_text(json.dumps(
-    {u: [e['date'] for e in lst] for u, lst in author_news.items()}), encoding='utf-8')
+    {u: [e['date'] for e in lst[:50]] for u, lst in author_news.items()}), encoding='utf-8')
 (OUT / 'assets' / 'authorstats.json').write_text(json.dumps(author_stats), encoding='utf-8')
 
 NEWS_ICON = {'reproduced': '↻', 'verified': '✓', 'liked': '★', 'commented': '💬'}
@@ -354,6 +357,28 @@ for uname, a in authors.items():
 
     write_page_cached(rel_out, mem_fp, seo_path, _build_member)
     render_member_log(uname, a, author_stats[uname], role_rows)
+
+# Renamed members (approved name claims via claimedBy): forward old profile
+# and log URLs so bookmarks and forum links never 404 after a claim.
+live_member_slugs = {profile_slug(u) for u in authors}
+for old_name, new_key in sorted(author_alias.items()):
+    if new_key not in authors:
+        continue
+    old_slug = profile_slug(old_name)
+    new_slug = profile_slug(new_key)
+    if old_slug == new_slug or old_slug in live_member_slugs:
+        continue
+    canon_user = authors[new_key]['username']
+    for sub_path, rel in (('', '../../'), ('logs/', '../../../')):
+        target = f'authors/{new_slug}/{sub_path}'
+        od = OUT / 'authors' / old_slug / sub_path
+        od.mkdir(parents=True, exist_ok=True)
+        (od / 'index.html').write_text(page(
+            f'Moved: {canon_user}',
+            tpl('member_pages_moved.html', rel=rel, target=target, username=canon_user),
+            rel, '', 'Members',
+            head_extra=tpl('game_pages_moved_head.html', rel=rel, target=target),
+            seo={'path': target, 'noindex': True}), encoding='utf-8')
 
 # withdrawn runs still get a page: an honest tombstone, not a 404
 for r in withdrawn_runs:

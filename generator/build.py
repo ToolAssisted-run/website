@@ -19,6 +19,7 @@ Usage: build.py [archive_dir] [out_dir]
 import datetime
 import gzip
 import json
+import os
 import pathlib
 import re as _re
 import shutil
@@ -138,32 +139,59 @@ print(f'built -> {OUT} (pages: {_st["reused"]} reused, {_st["rendered"]} rendere
 # ---------------- search engines: sitemap and robots ----------------
 # Every public content page, with the day it last changed; tooling pages
 # (submit, panels, editors, mocks) carry noindex and stay out of the map.
+# Automatically switches to a <sitemapindex> + chunked /sitemaps/sitemap-N.xml
+# well below the 50,000-URL protocol cap as the archive grows over years.
 from render import INDEXED_PAGES
 SITE = 'https://toolassisted.run'
 _skip = _re.compile(r'^(submit|claim|import|expert|founder|committee|create-game|'
                     r'create-category|mock)/|/edit/$')
 _entries = sorted(p for p in INDEXED_PAGES if not _skip.search(p))
 _today = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
-(OUT / 'sitemap.xml').write_text(
-    '<?xml version="1.0" encoding="UTF-8"?>\n'
-    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-    + ''.join(f'<url><loc>{SITE}/{_e}</loc><lastmod>{_today}</lastmod></url>\n' for _e in _entries)
-    + '</urlset>\n', encoding='utf-8')
+_SITEMAP_MAX_URLS = max(1, int(os.environ.get('SITEMAP_MAX_URLS', '25000')))
+_sitemap_files = [OUT / 'sitemap.xml']
+if len(_entries) <= _SITEMAP_MAX_URLS:
+    (OUT / 'sitemap.xml').write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + ''.join(f'<url><loc>{SITE}/{_e}</loc><lastmod>{_today}</lastmod></url>\n' for _e in _entries)
+        + '</urlset>\n', encoding='utf-8')
+else:
+    _sm_dir = OUT / 'sitemaps'
+    _sm_dir.mkdir(exist_ok=True)
+    _idx_rows = []
+    for _i in range(0, len(_entries), _SITEMAP_MAX_URLS):
+        _part = (_i // _SITEMAP_MAX_URLS) + 1
+        _chunk = _entries[_i:_i + _SITEMAP_MAX_URLS]
+        _sf = _sm_dir / f'sitemap-{_part}.xml'
+        _sf.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+            + ''.join(f'<url><loc>{SITE}/{_e}</loc><lastmod>{_today}</lastmod></url>\n' for _e in _chunk)
+            + '</urlset>\n', encoding='utf-8')
+        _sitemap_files.append(_sf)
+        _idx_rows.append(
+            f'<sitemap><loc>{SITE}/sitemaps/sitemap-{_part}.xml</loc>'
+            f'<lastmod>{_today}</lastmod></sitemap>\n')
+    (OUT / 'sitemap.xml').write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + ''.join(_idx_rows)
+        + '</sitemapindex>\n', encoding='utf-8')
 (OUT / 'robots.txt').write_text(
     'User-agent: *\nAllow: /\n'
     + ''.join(f'Disallow: /{_d}/\n' for _d in ('submit', 'claim', 'import', 'expert', 'founder',
                                                  'committee', 'create-game', 'create-category', 'mock'))
     + 'Disallow: /games/*/edit/\n'
     + f'Sitemap: {SITE}/sitemap.xml\n', encoding='utf-8')
-print(f'sitemap: {len(_entries)} urls')
+print(f'sitemap: {len(_entries)} urls' + (f' ({len(_sitemap_files) - 1} chunks)' if len(_sitemap_files) > 1 else ''))
 
 # Precompress text assets at level 9 (mtime=0 for byte-deterministic builds)
 # so nginx's `gzip_static on` serves them at zero per-request CPU cost.
-_GZ_EXTS = {'.css', '.js', '.json', '.svg'}
-for _p in list((OUT / 'assets').iterdir()) + [OUT / 'sitemap.xml']:
+_GZ_EXTS = {'.css', '.js', '.json', '.svg', '.xml'}
+for _p in list((OUT / 'assets').iterdir()) + _sitemap_files:
     if not _p.is_file() or _p.name == 'buildstamp.json':
         continue
-    if _p.suffix not in _GZ_EXTS and _p.name != 'sitemap.xml':
+    if _p.suffix not in _GZ_EXTS:
         continue
     _raw = _p.read_bytes()
     if len(_raw) >= 256:

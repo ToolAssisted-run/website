@@ -301,7 +301,7 @@ for key, g in games.items():
 for old, key in sorted(moved_game_keys.items()):
     if old in games or key not in games:
         continue
-    for sub_path, rel in (('', '../../../'), ('logs/', '../../../../')):
+    for sub_path, rel in (('', '../../../'), ('logs/', '../../../../'), ('edit/', '../../../../')):
         target = f'games/{key}/{sub_path}'
         od = OUT / 'games' / old / sub_path
         od.mkdir(parents=True, exist_ok=True)

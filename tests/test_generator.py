@@ -254,6 +254,36 @@ def main():
            (out / 'authors/zoefold/index.html').exists()
            and 'M900007' in rd0('authors/zoefold/index.html')
            and 'authors/zoefold/"' in rd0('runs/M900007/index.html'))
+        ck('a moved game edit address forwards too',
+           'url=../../../../games/nes/moved-here/edit/"' in rd0('games/nes/moved-from/edit/index.html'))
+        ck('a renamed member old address forwards to their claimed profile',
+           'url=../../authors/newstar/"' in rd0('authors/oldtimer/index.html')
+           and 'noindex' in rd0('authors/oldtimer/index.html'))
+        ck('and so does their old member log page',
+           'url=../../../authors/newstar/logs/"' in rd0('authors/oldtimer/logs/index.html'))
+
+        # Resilience: corrupt visits.json, impossible calendar date, and chunked
+        # <sitemapindex> (well below 50,000-URL protocol cap) must all build cleanly.
+        import os
+        bad_visits = pathlib.Path(td) / 'bad-visits.json'
+        bad_visits.write_text('["not-a-dict"]', encoding='utf-8')
+        tiny_arch = mkarchive.make_archive(pathlib.Path(td) / 'tiny-chunk', [
+            mkarchive.run_spec('M900099', frames=4200, authors=['Ada'],
+                               submitted='2026-02-30T00:00:00Z', completed='2026-02-30'),
+            mkarchive.run_spec('M900098', frames=4300, authors=['Bo']),
+        ])
+        out_chunk = pathlib.Path(td) / 'out-chunk'
+        env_chunk = dict(os.environ, SITE_VISITS_FILE=str(bad_visits), SITEMAP_MAX_URLS='5')
+        rc = subprocess.run([sys.executable, str(REPO / 'generator/build.py'),
+                             str(tiny_arch), str(out_chunk)],
+                            capture_output=True, text=True, env=env_chunk)
+        ck('corrupt visits.json + impossible date build cleanly without crashing',
+           rc.returncode == 0)
+        sidx = (out_chunk / 'sitemap.xml').read_text(encoding='utf-8') if (out_chunk / 'sitemap.xml').is_file() else ''
+        ck('oversized sitemaps automatically split into <sitemapindex> chunks',
+           '<sitemapindex' in sidx and '/sitemaps/sitemap-1.xml' in sidx
+           and (out_chunk / 'sitemaps' / 'sitemap-1.xml').is_file()
+           and (out_chunk / 'sitemaps' / 'sitemap-1.xml.gz').is_file())
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)

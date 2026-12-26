@@ -33,6 +33,7 @@ def viewed_selection(all_runs, slots=None):
 
 HOME_START = 8       # slots each list grid starts with: two rows of four, four of two on a phone
 SHELF_CHUNK = 84     # cards in one file of a list, read in order as its more tile is pressed
+SHELF_MAX_REST = SHELF_CHUNK * 10  # cap home expansion at 840 cards; browse/ carries the full archive
 PICKS_SHOWN = 32     # slots Random picks starts with: eight rows of four, sixteen of two on a phone
 PICKS_SHARD = 72     # cards in one shard file the browser draws them from: the first hand and more
 
@@ -146,7 +147,7 @@ def home_shelf(key, title, sort, full):
     if len(full) <= HOME_START:
         cards, nxt, rest = full, None, []
     else:
-        cards, nxt, rest = full[:HOME_START - 1], full[HOME_START - 1], full[HOME_START - 1:]
+        cards, nxt, rest = full[:HOME_START - 1], full[HOME_START - 1], full[HOME_START - 1:HOME_START - 1 + SHELF_MAX_REST]
     files, stamp = write_shelf_files(key, rest) if rest else (0, '')
     return {'key': key, 'title': title, 'href': f'browse/?sort={sort}', 'cards': cards,
             'next': nxt, 'files': files, 'stamp': stamp}

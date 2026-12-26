@@ -84,8 +84,9 @@ HELPERS = dict(stars_of=stars_of, views_of=views_of, runs_of=runs_of,
 def crumb(name): return tpl('games_crumb.html', title=name).rstrip()
 
 # ---- games index ----
+visible_games = {k: g for k, g in games.items() if not g.get('removed') and not g.get('rejected')}
 by_sys = {}
-for key, g in games.items():
+for key, g in visible_games.items():
     by_sys.setdefault(g['system'], []).append(g)
 
 def _game_card_sig(g):
@@ -390,9 +391,9 @@ if live_groups:
         render_group_log(gr, ggames, grunts, group_experts, site_experts, bool(gr.get('synthetic')))
 
 
-# the list view: every game alphabetically, with the groups that hold it
+# the list view: every visible game alphabetically, with the groups that hold it
 list_games = [(g, [gr for gr in groups_by_game.get(g['key'], []) if has_page(gr)])
-              for g in sorted(games.values(), key=lambda g: g['title'].lower())]
+              for g in sorted(visible_games.values(), key=lambda g: g['title'].lower())]
 site_experts_now = sorted({e['user'].lower() for e in experts_reg if e['scope'] == 'site'})
 body = tpl('games_index.html', by_sys=by_sys,
            sys_keys=sorted(by_sys, key=lambda k: systems[k]['name']),
@@ -401,7 +402,7 @@ body = tpl('games_index.html', by_sys=by_sys,
 (OUT / 'games' / 'index.html').write_text(page(
     'Games with TAS runs', body, '../', '', 'Games',
     seo={'path': 'games/',
-         'description': (f'{len(games)} games across {len(by_sys)} systems with tool-assisted '
+         'description': (f'{len(visible_games)} games across {len(by_sys)} systems with tool-assisted '
                          f'speedruns on toolAssisted.run, by system, by game group, and as a list.'),
          'ld': [breadcrumb_ld([('Games', 'games/')])]},
      scripts=['page-library.js']), encoding='utf-8')

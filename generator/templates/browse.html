@@ -143,7 +143,8 @@ function render(resetPage){
     if (sys && r.sys !== sys) return false;
     if (tool && r.tool !== tool) return false;
     if (grp && (!r.groups || r.groups.indexOf(grp) === -1)) return false;
-    if (st === 'ranked' && (r.state === 'pending')) return false;
+    if (st === 'verified' && r.state !== 'verified' && r.state !== 'imported') return false;
+    if (st === 'ranked' && r.state === 'pending') return false;
     if (st && st !== 'ranked' && st !== 'verified' && r.state !== st) return false;
     if (needle){
       if (r._hay.indexOf(needle) === -1) return false;

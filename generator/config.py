@@ -56,7 +56,8 @@ def site_commit():
     try:
         return subprocess.run(['git', 'rev-parse', '--short', 'HEAD'],
                               cwd=pathlib.Path(__file__).resolve().parent,
-                              capture_output=True, text=True, check=True).stdout.strip()
+                              capture_output=True, text=True, check=True,
+                              timeout=10).stdout.strip()
     except Exception:
         return None
 

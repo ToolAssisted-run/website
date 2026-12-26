@@ -201,10 +201,14 @@ def release_text(released):
         return ''
     if len(parts) == 1:
         return parts[0]
-    month = MONTHS[int(parts[1]) - 1] if 1 <= int(parts[1]) <= 12 else parts[1]
-    if len(parts) == 2:
-        return f'{month} {parts[0]}'
-    return f'{int(parts[2])} {month} {parts[0]}'
+    try:
+        mi = int(parts[1])
+        month = MONTHS[mi - 1] if 1 <= mi <= 12 else parts[1]
+        if len(parts) == 2:
+            return f'{month} {parts[0]}'
+        return f'{int(parts[2])} {month} {parts[0]}'
+    except (ValueError, IndexError):
+        return released or ''
 
 def clock(frames, fps):
     total = frames / fps
@@ -572,20 +576,27 @@ def shot_url(r, rel_path):
         return f'{ARCHIVE_RAW}/games/{r["_game"]["key"]}/runs/{r["id"]}/{urllib.parse.quote(str(rel_path), safe="/")}'
     safe = re.sub(r'[^A-Za-z0-9._-]+', '-', rel_path)
     name = f'{r["id"]}-{safe}'
-    buildcache.link_or_copy_media(src, OUT / 'shots' / name)
+    buildcache.link_or_copy_media(src, OUT / 'shots' / name, profile='shot')
     SHIPPED_SHOTS[key] = name
     return f'/shots/{name}'
 
 def ship_thumbnails():
     """Ship every run thumbnail, alternate encode thumbnail, game face, and
     reproduction screenshot into the build (hardlinked from immutable cache
-    when available, otherwise copied), along with cached 480x270 WebP card
-    variants for fast shelf/grid loading. Upfront shot shipping keeps
-    shot_url() pure so incremental builds can hardlink unchanged run pages."""
+    when available, otherwise deterministically optimized/copied in parallel),
+    along with cached 480x270 WebP card variants for fast shelf/grid loading.
+    Upfront shot shipping keeps shot_url() pure so incremental builds can
+    hardlink unchanged run pages."""
     dest = OUT / 'thumbs'
     dest.mkdir(parents=True, exist_ok=True)
+    media_jobs = []
     webp_jobs = []
     seen_webp = set()
+
+    def _queue_media(src, dst_path, rel_arch, profile):
+        linked, cache_name = buildcache.try_link_media(src, dst_path, rel_arch, profile=profile)
+        if not linked:
+            media_jobs.append((src, dst_path, cache_name, profile))
 
     def _queue_webp(src, shipped_name, rel_arch):
         if shipped_name in seen_webp:
@@ -608,7 +619,7 @@ def ship_thumbnails():
         if src is None:
             continue
         name = f"{r['id']}{pathlib.Path(t).suffix.lower()}"
-        buildcache.link_or_copy_media(src, dest / name, rel_arch)
+        _queue_media(src, dest / name, rel_arch, 'thumb')
         SHIPPED_THUMBS[r['id']] = name
         _queue_webp(src, name, rel_arch)
     # the selector thumbnails of a run's alternate encodes, beside the run's own
@@ -622,7 +633,7 @@ def ship_thumbnails():
             if src is None:
                 continue
             name = f"{r['id']}-{t.lower()}"
-            buildcache.link_or_copy_media(src, dest / name, rel_arch)
+            _queue_media(src, dest / name, rel_arch, 'thumb')
             SHIPPED_ALT_THUMBS[(r['id'], t)] = name
             _queue_webp(src, name, rel_arch)
     # a game an expert gave its own face to
@@ -635,27 +646,9 @@ def ship_thumbnails():
         if src is None:
             continue
         name = f"g-{g_['key'].replace('/', '-')}{pathlib.Path(t).suffix.lower()}"
-        buildcache.link_or_copy_media(src, dest / name, rel_arch)
+        _queue_media(src, dest / name, rel_arch, 'thumb')
         SHIPPED_GAME_THUMBS[g_['key']] = name
         _queue_webp(src, name, rel_arch)
-
-    if webp_jobs:
-        if len(webp_jobs) <= 2:
-            for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs:
-                if buildcache.write_card_webp(src, webp_dst, cache_key):
-                    SHIPPED_CARD_THUMBS[shipped_name] = webp_name
-        else:
-            workers = min(8, os.cpu_count() or 4)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                futs = [
-                    (pool.submit(buildcache.write_card_webp, src, webp_dst, cache_key),
-                     shipped_name, webp_name)
-                    for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs
-                ]
-                for fut, shipped_name, webp_name in futs:
-                    if fut.result():
-                        SHIPPED_CARD_THUMBS[shipped_name] = webp_name
-        buildcache.record_webp_misses(len(webp_jobs))
 
     # proof screenshots for non-imported runs (live and invalidated), upfront
     shots_dest = OUT / 'shots'
@@ -675,8 +668,36 @@ def ship_thumbnails():
                 continue
             safe = re.sub(r'[^A-Za-z0-9._-]+', '-', rel_path)
             name = f'{r["id"]}-{safe}'
-            buildcache.link_or_copy_media(src, shots_dest / name, rel_arch)
+            _queue_media(src, shots_dest / name, rel_arch, 'shot')
             SHIPPED_SHOTS[key] = name
+
+    total_jobs = len(media_jobs) + len(webp_jobs)
+    if total_jobs:
+        if total_jobs <= 2:
+            for src, dst_path, cache_name, profile in media_jobs:
+                buildcache.write_optimized_media(src, dst_path, cache_name, profile=profile)
+            for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs:
+                if buildcache.write_card_webp(src, webp_dst, cache_key):
+                    SHIPPED_CARD_THUMBS[shipped_name] = webp_name
+        else:
+            workers = min(8, os.cpu_count() or 4)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                mfuts = [
+                    pool.submit(buildcache.write_optimized_media, src, dst_path, cache_name, profile)
+                    for src, dst_path, cache_name, profile in media_jobs
+                ]
+                wfuts = [
+                    (pool.submit(buildcache.write_card_webp, src, webp_dst, cache_key),
+                     shipped_name, webp_name)
+                    for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs
+                ]
+                for fut in mfuts:
+                    fut.result()
+                for fut, shipped_name, webp_name in wfuts:
+                    if fut.result():
+                        SHIPPED_CARD_THUMBS[shipped_name] = webp_name
+        if webp_jobs:
+            buildcache.record_webp_misses(len(webp_jobs))
 
 def main_alternate(r):
     """The alternate encode marked main, when the page can show it: on a
@@ -1047,7 +1068,9 @@ def _fit_wall_tile(src_path):
     try:
         with Image.open(src_path) as im:
             return ImageOps.fit(im.convert('RGB'), WALL_TILE, Image.Resampling.LANCZOS)
-    except OSError:
+    except Exception:
+        # Catch DecompressionBombError, ValueError, SyntaxError, and OSError so
+        # one malformed or oversized thumbnail can never halt site builds.
         return None
 
 

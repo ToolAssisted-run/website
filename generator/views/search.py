@@ -22,15 +22,29 @@ from model import (
 from render import page, primary_metric_html, tpl
 
 # ---- Build compact search index dataset ----
+# Pre-group visible games and runs in O(N) to avoid quadratic scans as the archive grows.
+visible_games = {k: g for k, g in games.items() if not g.get('removed') and not g.get('rejected')}
+games_by_sys = {}
+for g in visible_games.values():
+    games_by_sys.setdefault(g['system'], []).append(g)
+
+runs_by_sys = {}
+runs_by_group = {}
+for r in runs:
+    gkey = r['_game']['key']
+    runs_by_sys.setdefault(r['_game']['system'], []).append(r)
+    for g_ in groups_by_game.get(gkey, []):
+        runs_by_group.setdefault(g_['key'], []).append(r)
+
 # 1. Games: match title and group title
 s_games = []
-for g in games.values():
+for g in visible_games.values():
     grps = [gr['title'] for gr in groups_by_game.get(g['key'], []) if has_page(gr)]
     s_games.append({
         'k': g['key'],
         't': g['title'],
         's': g['system'],
-        'sn': systems[g['system']]['name'],
+        'sn': (systems.get(g['system']) or {}).get('name', g['system'].upper()),
         'g': grps,
     })
 
@@ -39,8 +53,8 @@ s_groups = []
 for gr in groups:
     if gr.get('synthetic'):
         continue
-    member_titles = [games[gk]['title'] for gk in gr.get('games', []) if gk in games]
-    gr_runs = [r for r in runs if any(g_['key'] == gr['key'] for g_ in groups_by_game.get(r['_game']['key'], []))]
+    member_titles = [visible_games[gk]['title'] for gk in gr.get('games', []) if gk in visible_games]
+    gr_runs = runs_by_group.get(gr['key'], ())
     s_groups.append({
         'k': gr['key'],
         't': gr['title'],
@@ -53,13 +67,11 @@ for gr in groups:
 # 3. Systems: match title or slug
 s_systems = []
 for k, v in sorted(systems.items()):
-    sys_games = [g for g in games.values() if g['system'] == k]
-    sys_runs = [r for r in runs if r['_game']['system'] == k]
     s_systems.append({
         'k': k,
         'n': v['name'],
-        'gc': len(sys_games),
-        'rc': len(sys_runs),
+        'gc': len(games_by_sys.get(k, ())),
+        'rc': len(runs_by_sys.get(k, ())),
     })
 
 # 4. Authors: match username only
@@ -70,7 +82,7 @@ for uname, a in authors.items():
         'u': a['username'],
         'p': profile_slug(uname),
         'r': st.get('runs', 0),
-        's': st.get('author', 0),
+        's': st.get('likes', 0),
     })
 
 # 5. Runs: exactly as browse (title, cat, author username, run ID, metric)
@@ -85,7 +97,7 @@ for r in runs:
         'id': r['id'],
         't': g['title'],
         's': g['system'],
-        'sn': systems[g['system']]['name'],
+        'sn': (systems.get(g['system']) or {}).get('name', g['system'].upper()),
         'c': cat_label(r),
         'a': [a['user'] for a in r['authors']],
         'm': run_metric_defs(r)[0]['label'],
