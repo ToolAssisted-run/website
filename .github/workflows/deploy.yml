@@ -456,7 +456,7 @@ jobs:
       # refuses with "Multiple artifacts named github-pages", which looks like
       # a new fault and is really the retry.
       - name: Upload the built site
-        uses: actions/upload-pages-artifact@184611a949513b20261dfa428290541c8711cfdf  # v5.0.1
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
         with:
           path: site-build
 
