@@ -2,13 +2,13 @@
 Chimera core runs, one row each, with a filter over the whole row. Built by
 views/games_index.py; the cores come from generator/cores.json. #}
 <header class="ghead"><div>
-<div class="chips"><span class="chip">{{ n_archived }} systems</span></div>
+<div class="chips"><span class="chip">{{ n_archived }} system{{ 's' if n_archived != 1 else '' }}</span></div>
 <h1>Systems</h1>
 <p class="authline">Every system in the archive, the Chimera cores that run it, and
 the other tools its runs were made with. A system no run has reached yet is
 listed too, so you can see what a core would open.</p></div></header>
 <div class="filters">
-<input id="syq" type="search" placeholder="Find a system, a key, a core or a tool…" autocomplete="off">
+<input id="syq" type="search" aria-label="Filter systems" placeholder="Find a system, a key, a core or a tool…" autocomplete="off">
 <span id="sycount" class="bcount"></span></div>
 <div class="tblwrap"><table class="systable"><thead><tr><th>System</th><th>Key</th>
 <th>Chimera cores</th><th>Other tools in its runs</th><th class="num">Games</th><th class="num">Runs</th></tr></thead>

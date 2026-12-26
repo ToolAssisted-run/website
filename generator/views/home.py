@@ -168,9 +168,12 @@ _wall = compose_wall(wall_slice(wall_order(), 0, WALL_COLS * HOME_WALL_ROWS),
                      HOME_WALL_ROWS, 'assets/herowall.jpg')
 _frames, _rerecords = movie_totals(runs)
 
+_visible_games = sum(1 for g in games.values() if not g.get('removed') and not g.get('rejected'))
+
 body = tpl('home.html',
            total_likes=sum(nlikes(r) for r in runs),
            total_views=sum(nvisits(r) for r in runs),
+           visible_games_count=_visible_games,
            shelves=_shelves,
            picks=_pool[:PICKS_SHOWN], picks_shown=PICKS_SHOWN,
            picks_shards=_shards, picks_stamp=_shard_stamp,
@@ -184,7 +187,7 @@ body = tpl('home.html',
          'ld': [{'@context': 'https://schema.org', '@type': 'WebSite',
                  'name': 'toolAssisted.run', 'url': SITE_URL + '/',
                  'potentialAction': {'@type': 'SearchAction',
-                                     'target': SITE_URL + '/browse/?q={search_term_string}',
+                                     'target': SITE_URL + '/search/?q={search_term_string}',
                                      'query-input': 'required name=search_term_string'}},
                 {'@context': 'https://schema.org', '@type': 'Organization',
                  'name': 'toolAssisted.run', 'url': SITE_URL + '/',

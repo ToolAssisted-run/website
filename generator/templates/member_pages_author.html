@@ -27,7 +27,7 @@
 {{ run_date_cell(r) }}
 <td class="ctr">{{ tick(st2[0]) }}</td><td class="ctr">{{ tick(st2[1]) }}</td></tr>
 {% endfor %}</tbody></table></div></details></section>
-<section id="points"><details class="secfold" open><summary><h2>tAr points · {{ '{:,}'.format(cpts) }}{{ badge_chip(cpts) }}{{ medals(a.username) }}</h2></summary>
+<section id="points"><details class="secfold" open><summary><h2>tAr points · {{ '{:,}'.format(cpts) }}{{ medals(a.username) }}</h2></summary>
 {% if acts %}
 <p class="statline muted">{% for words, n in breakdown %}{{ '{:,}'.format(n) }} from {{ words }}{{ ' · ' if not loop.last }}{% endfor %}. <a href="../../contribute/#points">How tAr points work</a>.</p>
 <div class="tblwrap" data-pagesize-key="author-acts" data-item-label="entry"><table class="sortable"><thead><tr><th class="sort-desc">Date</th><th>What</th><th>Where</th><th class="num">tAr points</th></tr></thead>

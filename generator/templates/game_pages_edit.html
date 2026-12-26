@@ -7,7 +7,7 @@
 <header class="ghead"><div>
 <div class="chips"><span class="chip">{{ systems[g['system']]['name'] }}</span></div>
 <h1>Edit {{ g['title'] }}</h1>
-<p class="authline">Everything a covering expert, or an editor, may change about this game.
+<p class="authline">Everything a covering expert may change about this game.
 Nothing is written until you press Save at the bottom; then every change is logged in the open
 with your name, the old value, the new, and your reason.</p></div>
 <div class="hbtns"><a class="btn quiet" href="../">Back to the game</a></div></header>
@@ -48,7 +48,7 @@ with your name, the old value, the new, and your reason.</p></div>
 </div>
 </section>
 <section><h2>Properties</h2>
-<p class="rules fullw">Facts about the game itself (#44). Empty means not stated.</p>
+<p class="rules fullw">Facts about the game itself. Empty means not stated.</p>
 <div class="actform">
 <label>Release date <input id="ge-released" maxlength="10" pattern="\d{4}(-\d{2}(-\d{2})?)?" placeholder="YYYY, YYYY-MM or YYYY-MM-DD" value="{{ g.get('released', '') }}"></label>
 <label class="check"><input type="checkbox" id="ge-unofficial"{% if g.get('unofficial') %} checked{% endif %}> <span><b>Unofficial</b> <span class="checkhint">· a ROM hack, mod, fangame or other unofficial release</span></span></label>

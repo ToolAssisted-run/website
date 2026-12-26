@@ -1,2 +1,2 @@
 {# Breadcrumb of the create pages: "Games / <game?> / <leaf>". The game link is filled client-side when a game query is present. #}
-<a href="../games/">Games</a> / <a id="cc-crumb-game"></a>{% if leaf %} / {{ leaf }}{% endif %}
+<a href="../games/">Games</a><span id="cc-crumb-game-wrap" hidden> / <a id="cc-crumb-game"></a></span>{% if leaf %} / {{ leaf }}{% endif %}

@@ -2,7 +2,7 @@
    the expert menu (move games in, delete the group). #}
 {% from '_game_cards.html' import game_card, records_table, library_controls with context %}
 <header class="ghead"><div>
-<div class="chips"><span class="chip">{{ ggames|length }} games</span>
+<div class="chips"><span class="chip">{{ ggames|length }} game{{ 's' if ggames|length != 1 else '' }}</span>
 <span class="chip">{{ grunts|length }} run{{ 's' if grunts|length != 1 else '' }}</span>
 <span class="chip starchip"><span class="starglyph">★</span> {{ stars_of(grunts) }}</span></div>
 <h1>{{ gr['title'] }}</h1>
@@ -37,7 +37,7 @@
 <p class="rules">Tick any games and they move into this group, each leaving whatever group held it; a game belongs to one group. A brand-new game is made on the create page instead.</p>
 <input type="hidden" name="group" value="{{ gr['key'] }}">
 <input type="hidden" name="move">
-<input class="gmfilter" type="search" placeholder="Type to filter games…">
+<input class="gmfilter" type="search" aria-label="Filter games" placeholder="Type to filter games…">
 <div class="gmovelist"></div>
 <button class="btn">Move here</button></form></details>
 <details class="actform"><summary>Delete this group</summary>

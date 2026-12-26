@@ -1,8 +1,10 @@
 """View: sitelog (renders on import; see views/__init__)."""
-import json
+import datetime
+import buildcache
 from config import (
     ARCHIVE,
     OUT,
+    TODAY,
 )
 from model import (
     ROLE_LABEL,
@@ -20,7 +22,6 @@ from model import (
     withdrawn_runs,
 )
 from render import page, tpl
-import datetime
 
 # ---- the page cap (the archive is the log; the page is a window) ----
 # Every event stays in the archive forever (edits.json, deletions.json,
@@ -32,8 +33,8 @@ import datetime
 LOG_WINDOW_DAYS = 7
 LOG_FLOOR = 25
 LOG_CEIL = 50
-_today_iso = datetime.date.today().isoformat()
-_cutoff = (datetime.date.today() - datetime.timedelta(days=LOG_WINDOW_DAYS)).isoformat()
+_today_iso = TODAY.isoformat()
+_cutoff = (TODAY - datetime.timedelta(days=LOG_WINDOW_DAYS)).isoformat()
 
 def log_window(entries, when, keep=None):
     """(shown, total): the recent window of an already newest-first list."""
@@ -53,7 +54,7 @@ for r in runs:
     for kind in ('reproductions', 'verifications'):
         for a in r.get(kind, []):
             inv = a.get('invalidated')
-            if inv and inv.get('by') != 'case' and inv['by'].lower() != a['user'].lower():
+            if inv and inv.get('by') != 'case' and inv.get('cause') != 'edit' and inv['by'].lower() != a['user'].lower():
                 mod_entries.append((inv.get('at') or inv.get('date', ''), inv['by'], kind[:-1], a['user'],
                                     inv.get('reason', ''), r))
 mod_entries.sort(key=lambda e: e[0], reverse=True)
@@ -120,9 +121,9 @@ CLAIM_CHIPS = {'open': ('pendchip', 'Open'), 'approved': ('verchip', 'Approved')
                'denied': ('', 'Denied')}
 claim_reqs = []
 if (ARCHIVE / 'claims.json').exists():
-    claim_reqs = json.loads((ARCHIVE / 'claims.json').read_text()).get('requests', [])
-claim_reqs = sorted(claim_reqs, key=lambda r: (r['status'] != 'open', r.get('at') or r['date']),
-                    reverse=True)
+    claim_reqs = buildcache.read_json(ARCHIVE / 'claims.json', 'claims.json').get('requests', [])
+claim_reqs = sorted(claim_reqs, key=lambda r: r.get('at') or r['date'], reverse=True)
+claim_reqs.sort(key=lambda r: r['status'] != 'open')
 
 # ---- edits: git carries the diff, this carries the account ----
 edits_desc = sorted(edit_events, key=lambda e: e.get('at') or e['date'], reverse=True)
@@ -130,7 +131,7 @@ edits_desc = sorted(edit_events, key=lambda e: e.get('at') or e['date'], reverse
 # ---- deletions: the log is all that remains, so it renders always ----
 del_events = []
 if (ARCHIVE / 'deletions.json').exists():
-    del_events = json.loads((ARCHIVE / 'deletions.json').read_text()).get('events', [])
+    del_events = buildcache.read_json(ARCHIVE / 'deletions.json', 'deletions.json').get('events', [])
 del_events.sort(key=lambda e: e.get('at') or e['date'], reverse=True)
 DEL_KIND = {'run': 'movie', 'game': 'game', 'group': 'group', 'member': 'member'}
 
@@ -145,8 +146,9 @@ all_removals = sorted(
          'group')
         for gr in groups + removed_groups + rejected_groups
         for r in gr.get('removalRequests', [])]),
-    key=lambda x: (x[0]['status'] != 'open', x[0].get('at') or x[0]['date']),
+    key=lambda x: x[0].get('at') or x[0]['date'],
     reverse=True)
+all_removals.sort(key=lambda x: x[0]['status'] != 'open')
 
 open_cases = [(r_, c) for r_ in runs for c in r_.get('cases', []) if c['status'] == 'open']
 

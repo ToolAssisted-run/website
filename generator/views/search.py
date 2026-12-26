@@ -19,7 +19,7 @@ from model import (
     runs,
     systems,
 )
-from render import page, primary_metric_html, tpl
+from render import page, primary_metric_text, tpl
 
 # ---- Build compact search index dataset ----
 # Pre-group visible games and runs in O(N) to avoid quadratic scans as the archive grows.
@@ -67,11 +67,13 @@ for gr in groups:
 # 3. Systems: match title or slug
 s_systems = []
 for k, v in sorted(systems.items()):
+    gc = len(games_by_sys.get(k, ()))
     s_systems.append({
         'k': k,
         'n': v['name'],
-        'gc': len(games_by_sys.get(k, ())),
+        'gc': gc,
         'rc': len(runs_by_sys.get(k, ())),
+        'pg': bool(gc),
     })
 
 # 4. Authors: match username only
@@ -93,6 +95,13 @@ for r in runs:
     st = ('imported' if rs == 'imported' else
           'unclassified' if is_unclassified(r) else
           'verified' if is_ranked(r) else 'pending')
+    mdef = run_metric_defs(r)[0]
+    mtxt = primary_metric_text(r)
+    munit = mdef.get('unit') or ''
+    if munit and mtxt.endswith(' ' + munit):
+        mval = mtxt[:-(len(munit) + 1)]
+    else:
+        mval, munit = mtxt, ''
     s_runs.append({
         'id': r['id'],
         't': g['title'],
@@ -100,8 +109,9 @@ for r in runs:
         'sn': (systems.get(g['system']) or {}).get('name', g['system'].upper()),
         'c': cat_label(r),
         'a': [a['user'] for a in r['authors']],
-        'm': run_metric_defs(r)[0]['label'],
-        'res': primary_metric_html(r),
+        'm': mdef['label'],
+        'res': mval,
+        'resUnit': munit,
         'stars': nlikes(r),
         'd': board_date(r),
         'st': 'verified' if st == 'imported' else st,

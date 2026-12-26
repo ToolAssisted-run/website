@@ -146,8 +146,8 @@ for other_uname, other_a in authors.items():
 
 def _run_brief(r):
     return [r['id'], r['_game']['key'], r['_game']['title'], r['_game']['system'],
-            r.get('category'), cat_label(r), board_date(r), r.get('submitted'),
-            primary_metric_html(r), eff_state(r), nlikes(r), r.get('withdrawn')]
+            r.get('category'), cat_label(r), board_date(r), bool((r.get('completed') or '').strip()),
+            r.get('submitted'), primary_metric_html(r), eff_state(r), nlikes(r), r.get('withdrawn')]
 
 
 def _edit_ref_sig(edits):

@@ -2,37 +2,37 @@
    control row, the view-switching script, and the site-expert group form. #}
 {% from '_game_cards.html' import system_card, group_card with context %}
 <header class="ghead"><div><h1>Games</h1>
-<p class="authline">{{ games|length }} games across <a href="../systems/">{{ by_sys|length }} systems</a>. Anyone can create a game;
+<p class="authline">{{ n_visible_games }} game{{ 's' if n_visible_games != 1 else '' }} across <a href="../systems/">{{ by_sys|length }} system{{ 's' if by_sys|length != 1 else '' }}</a>. Anyone can create a game;
 experts curate afterwards</p></div>
 <div class="hbtns"><a class="btn" href="../create-game/">Create a game</a></div></header>
 <div class="dimrow gcontrols">
 <span class="dimsub nogap" id="gsortrow"><span class="dimname">Sort</span>
-<button class="dimopt gsort on" data-mode="stars"><span class="starglyph">★</span> Stars</button>
+<button type="button" class="dimopt gsort on" data-mode="stars" aria-pressed="true"><span class="starglyph">★</span> Stars</button>
 {% if visits_known %}
-<button class="dimopt gsort" data-mode="views"><svg class="eyeic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></svg> Views</button>
+<button type="button" class="dimopt gsort" data-mode="views" aria-pressed="false"><svg class="eyeic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></svg> Views</button>
 {% endif %}
-<button class="dimopt gsort" data-mode="title">By title</button></span>
+<button type="button" class="dimopt gsort" data-mode="title" aria-pressed="false">By title</button></span>
 <span class="dimsub"><span class="dimname">View</span>
 {% if live_groups %}
-<button class="dimopt gview-btn" data-view="groups">Groups</button>
+<button type="button" class="dimopt gview-btn" data-view="groups" aria-pressed="false">Groups</button>
 {% endif %}
-<button class="dimopt gview-btn on" data-view="systems">Systems</button>
-<button class="dimopt gview-btn" data-view="list">List</button></span></div>
+<button type="button" class="dimopt gview-btn on" data-view="systems" aria-pressed="true">Systems</button>
+<button type="button" class="dimopt gview-btn" data-view="list" aria-pressed="false">List</button></span></div>
 {% if live_groups %}
 <div class="gview" id="v-groups" hidden><div class="grid">{% for gr in live_groups %}{{ group_card(gr) }}{% endfor %}</div>
 <div id="pag-groups" class="pag-wrap"></div>
-<p class="authline">{{ ngroups }} groups, and every game belongs to one.
+<p class="authline">{{ ngroups }} group{{ 's' if ngroups != 1 else '' }}, and every game belongs to one.
 Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
 {% endif %}
 <div class="gview" id="v-systems"><div class="grid">{% for skey in sys_keys %}{{ system_card(skey, by_sys[skey]) }}{% endfor %}</div>
 <div id="pag-systems" class="pag-wrap"></div>
-<p class="authline">{{ by_sys|length }} systems; every game lives on one.</p></div>
+<p class="authline">{{ by_sys|length }} system{{ 's' if by_sys|length != 1 else '' }}; every game lives on one.</p></div>
 <div class="gview" id="v-list" hidden><div class="tblwrap"><table class="rtab"><thead><tr>
-<th data-key="title" class="sorted" data-dir="▲">Game</th>
-<th data-key="sys">System</th><th data-key="grp">Group</th>
-<th class="num" data-key="runs" data-type="num">Runs</th>
-<th class="num" data-key="stars" data-type="num">Stars</th>
-{% if visits_known %}<th class="num" data-key="views" data-type="num">Views</th>{% endif %}</tr></thead>
+<th data-key="title" class="sorted" data-dir="▲" tabindex="0" aria-sort="ascending">Game</th>
+<th data-key="sys" tabindex="0">System</th><th data-key="grp" tabindex="0">Group</th>
+<th class="num" data-key="runs" data-type="num" tabindex="0">Runs</th>
+<th class="num" data-key="stars" data-type="num" tabindex="0">Stars</th>
+{% if visits_known %}<th class="num" data-key="views" data-type="num" tabindex="0">Views</th>{% endif %}</tr></thead>
 <tbody>
 {% for g, mine in list_games %}
 <tr data-row-href="{{ g['key'] }}/"
@@ -146,7 +146,7 @@ Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
   var asked = new URLSearchParams(location.search);
   var askedView = asked.get('view'), askedSort = asked.get('sort');
   if (askedView && document.getElementById('v-' + askedView)) view = askedView;
-  if (askedSort && document.querySelector('.gsort[data-mode="' + askedSort + '"]')) sortMode = askedSort;
+  if (askedSort && Array.prototype.some.call(document.querySelectorAll('.gsort'), function(b){ return b.dataset.mode === askedSort; })) sortMode = askedSort;
   function order(a, b){
     // Uncategorized is a holding pen, not a group: it stays last either way
     if ((a.dataset.last || 0) !== (b.dataset.last || 0))
@@ -167,7 +167,9 @@ Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
         .forEach(function(c){ grid.appendChild(c); });
     });
     document.querySelectorAll('.gsort').forEach(function(b){
-      b.classList.toggle('on', b.dataset.mode === sortMode);
+      var on = b.dataset.mode === sortMode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     updatePagination('groups');
     updatePagination('systems');
@@ -179,7 +181,7 @@ Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
     var lkey = 'title', lasc = true;
     var ths = ltab.querySelectorAll('th[data-key]');
     ths.forEach(function(th){
-      th.addEventListener('click', function(){
+      function sortByCol(){
         var k = th.dataset.key;
         if (lkey === k) lasc = !lasc;
         else { lkey = k; lasc = th.dataset.type !== 'num'; }
@@ -190,10 +192,15 @@ Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
                 : (x < y ? -1 : x > y ? 1 : 0);
           return lasc ? r : -r;
         }).forEach(function(rw){ tb.appendChild(rw); });
-        ths.forEach(function(t){ t.classList.remove('sorted'); t.removeAttribute('data-dir'); });
+        ths.forEach(function(t){ t.classList.remove('sorted'); t.removeAttribute('data-dir'); t.removeAttribute('aria-sort'); });
         th.classList.add('sorted');
         th.setAttribute('data-dir', lasc ? '▲' : '▼');
+        th.setAttribute('aria-sort', lasc ? 'ascending' : 'descending');
         updatePagination('list');
+      }
+      th.addEventListener('click', sortByCol);
+      th.addEventListener('keydown', function(ev){
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); sortByCol(); }
       });
     });
   }
@@ -206,7 +213,9 @@ Games that no group has claimed yet are gathered under "Uncategorized"</p></div>
     // has none of; a resize nudge repaints them once revealed
     window.dispatchEvent(new Event('resize'));
     document.querySelectorAll('.gview-btn').forEach(function(b){
-      b.classList.toggle('on', b.dataset.view === view);
+      var on = b.dataset.view === view;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     // the list is alphabetical by definition, so a sort control there is a lie
     var row = document.getElementById('gsortrow');

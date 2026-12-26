@@ -31,8 +31,11 @@ from render import (
     SITE_URL,
     SHIPPED_GAME_THUMBS,
     breadcrumb_ld,
+    card_thumb_webp,
     game_blurhash,
+    game_card_webp,
     game_data_url,
+    thumb_alt,
     page,
     thumb_blurhash,
     thumb_data_url,
@@ -89,6 +92,12 @@ by_sys = {}
 for key, g in visible_games.items():
     by_sys.setdefault(g['system'], []).append(g)
 
+def _abs_url(u):
+    if not u:
+        return None
+    return u if u.startswith(('http://', 'https://')) else SITE_URL + u
+
+
 def _game_card_sig(g):
     face = SHIPPED_GAME_THUMBS.get(g['key'])
     nt = newest_thumb(g)
@@ -96,8 +105,10 @@ def _game_card_sig(g):
         g['key'], g['title'], g['system'], bool(g.get('unofficial')), g.get('released'),
         len(g['runs']), stars_of(g['runs']), views_of(g['runs']) if visits_known else None,
         face,
-        (game_blurhash(g), game_data_url(g)) if face else None,
-        (nt['id'], thumb_url(nt), thumb_blurhash(nt), thumb_data_url(nt)) if (not face and nt) else None,
+        (game_blurhash(g), game_data_url(g), game_card_webp(g)) if face else None,
+        (nt['id'], thumb_url(nt), card_thumb_webp(nt), thumb_blurhash(nt),
+         thumb_data_url(nt), 'sexual' in nt.get('contentWarnings', []),
+         thumb_alt(nt)) if (not face and nt) else None,
     ]
 
 
@@ -263,14 +274,14 @@ for skey in sorted(by_sys):
                     emulatordata=emulators, **HELPERS)
         return page(
             f'{sname} TAS runs and leaderboards', sbody, '../../', crumb(sname), 'Games',
-            scripts=['page-core.js', 'page-system.js'],
+            scripts=['page-system.js'],
             styles=['page-system.css'],
             seo={'path': sys_seo,
                  'description': (f'Tool-assisted speedruns on {sname}: '
                                  f'{plural(len(sgames), "game")}, '
                                  f'{plural(len(sruns), "run")}, leaderboards, '
                                  f'encodes and movie files.'),
-                 'image': (SITE_URL + thumb_url(sbest)) if sbest else None,
+                 'image': _abs_url(thumb_url(sbest)) if sbest else None,
                  'ld': [breadcrumb_ld([('Games', 'games/'),
                                        (sname, sys_seo)])]})
 
@@ -316,8 +327,9 @@ def render_group_log(gr, ggames, grunts, group_experts, site_experts, synthetic)
                         gr_mods.append((inv.get('at') or inv.get('date', ''), inv['by'], kind, a['user'], inv.get('reason', ''), r_))
         gr_mods.sort(key=lambda e: e[0], reverse=True)
         gr_removals = sorted(gr.get('removalRequests', []),
-                             key=lambda x: (x.get('status') != 'open', x.get('at') or x.get('date', '')),
+                             key=lambda x: x.get('at') or x.get('date', ''),
                              reverse=True)
+        gr_removals.sort(key=lambda x: x.get('status') != 'open')
         totals = {
             'edits': len(gr_edits),
             'reports': len(gr_reports),
@@ -382,7 +394,7 @@ if live_groups:
                      'description': (f'{gr["title"]} tool-assisted speedruns across '
                                      f'{plural(gnsys, "system")}: {plural(len(ggames), "game")}, '
                                      f'{plural(len(grunts), "run")}, leaderboards and records.'),
-                     'image': (SITE_URL + thumb_url(gbest)) if gbest else None,
+                     'image': _abs_url(thumb_url(gbest)) if gbest else None,
                      'ld': [breadcrumb_ld([('Games', 'games/'),
                                            (gr['title'], grp_seo)])]},
                 scripts=['page-library.js'])
@@ -398,6 +410,7 @@ site_experts_now = sorted({e['user'].lower() for e in experts_reg if e['scope'] 
 body = tpl('games_index.html', by_sys=by_sys,
            sys_keys=sorted(by_sys, key=lambda k: systems[k]['name']),
            ngroups=sum(1 for gr in live_groups if not gr.get('synthetic')),
+           n_visible_games=len(visible_games),
            list_games=list_games, site_experts_now=site_experts_now, **HELPERS)
 (OUT / 'games' / 'index.html').write_text(page(
     'Games with TAS runs', body, '../', '', 'Games',

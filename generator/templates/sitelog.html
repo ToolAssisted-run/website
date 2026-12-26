@@ -88,12 +88,12 @@ worked out when they look, written into neither this archive nor anywhere else.<
 {% for rep, r_ in all_reports %}
 <div class="act" id="R{{ rep.id }}">
 <div class="acthead"><b><a href="#R{{ rep.id }}">R{{ rep.id }}</a></b> {{ status_chip(rep.status, REPORT_CHIPS) }}
-<span class="actmeta">{{ moment(rep.get('at') or rep.date) }} · by {{ rep.by }}</span></div>
+<span class="actmeta">{{ moment(rep.get('at') or rep.date) }} · by {{ member_chip(rep.by, '../../') }}</span></div>
 <p class="actnote">{{ REPORT_LABELS.get(rep.kind, rep.kind) }} ·
 {{ run_link(r_) }}
 {% if rep.get('details') %}: {{ inline(rep.get('details')) }}{% endif %}</p>
 {% if rep.status != 'open' %}
-<p class="statline">Resolution by expert {{ rep.get('resolvedBy') }} on {{ format_date(rep.get('resolvedAt')) }}: {{ inline(rep.get('resolution') or '') }}</p>
+<p class="statline">Resolution by expert {{ member_chip(rep.get('resolvedBy'), '../../') }} on {{ format_date(rep.get('resolvedAt')) }}: {{ inline(rep.get('resolution') or '') }}</p>
 {% endif %}
 </div>
 {% endfor %}
@@ -118,7 +118,7 @@ for what.</p>
 </tbody></table></div></section>
 {% else %}
 <section id="ratifications"><h2>Game and group decisions</h2>
-<p class="emptynote">Nothing has been ratified here yet. Games and group from the
+<p class="emptynote">Nothing has been ratified here yet. Games and groups from the
 seeding import arrived established and were ratified by nobody on this site.</p></section>
 {% endif %}
 {# ---- removal requests: asked in public, answered in public ---- #}
@@ -205,7 +205,7 @@ and asks the people who spoke to say so again.</p>
 <div class="tblwrap" data-pagesize-key="sitelog-cases" data-item-label="case"><table class="sortable paginated"><thead><tr><th class="sort-desc">Opened</th><th>Run</th><th>State</th></tr></thead>
 <tbody>
 {% for r_, c in open_cases %}
-<tr><td>{{ format_date(c.get('opened')) }}</td>
+<tr><td>{{ format_date(c.get('date') or c.get('opened')) }}</td>
 <td>{{ run_link(r_) }}</td>
 <td>case {{ c.id }} · {{ c.get('reaffirmations', [])|length }} of {{ c.verifiers|length }} verifiers
 have stood by their word</td></tr>
@@ -221,10 +221,10 @@ is appealable, and is logged here, in the open, permanently.</p>
 {% if mod_entries %}
 <div class="tblwrap" data-pagesize-key="sitelog-moderation" data-item-label="action"><table class="sortable paginated"><thead><tr><th class="sort-desc">Date</th><th>Expert</th><th>Action</th><th>Reason</th></tr></thead><tbody>
 {% for d, by, kind, target, reason, r_ in mod_entries %}
-<tr><td>{{ moment(d) }}</td><td>{{ by }}</td>
-<td>Invalidated a {{ kind }} by {{ target }} on
+<tr><td>{{ moment(d) }}</td><td>{{ member_chip(by, '../../') }}</td>
+<td>Invalidated a {{ kind }} by {{ member_chip(target, '../../') }} on
 {{ run_link(r_) }}</td>
-<td>{{ reason }}</td></tr>
+<td>{{ inline(reason, '../../') }}</td></tr>
 {% endfor %}
 </tbody></table></div>
 {% else %}

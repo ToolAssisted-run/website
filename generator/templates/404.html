@@ -7,6 +7,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Not found · toolAssisted.run</title>
+<script>try{var t=localStorage.getItem('tar-theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
 background:#EEF2F6;color:#0F172A;font:16px/1.6 Inter,system-ui,sans-serif;padding:24px}
@@ -15,9 +16,14 @@ h1{margin:0 0 6px;font:700 1.6rem/1.2 ui-monospace,monospace}
 p{margin:10px 0;color:#475569}
 a{color:#15803D;font-weight:600}
 code{font-family:ui-monospace,monospace;background:#EEF2F6;padding:1px 5px;border-radius:5px}
-@media (prefers-color-scheme:dark){body{background:#070D17;color:#F1F5F9}
-.box{background:#101A2C;border-color:#22334A}p{color:#94A3B8}a{color:#22C55E}
-code{background:#070D17}}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:#070D17;color:#F1F5F9}
+:root:not([data-theme="light"]) .box{background:#101A2C;border-color:#22334A}
+:root:not([data-theme="light"]) p{color:#94A3B8}:root:not([data-theme="light"]) a{color:#22C55E}
+:root:not([data-theme="light"]) code{background:#070D17}}
+:root[data-theme="dark"] body{background:#070D17;color:#F1F5F9}
+:root[data-theme="dark"] .box{background:#101A2C;border-color:#22334A}
+:root[data-theme="dark"] p{color:#94A3B8}:root[data-theme="dark"] a{color:#22C55E}
+:root[data-theme="dark"] code{background:#070D17}
 </style></head><body>
 <div class="box">
 <h1>404</h1>

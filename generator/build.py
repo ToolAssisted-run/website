@@ -57,15 +57,6 @@ if _mock.exists():
 # GitHub Pages reads the custom domain from the repository settings, but a
 # CNAME in the upload is what keeps it from ever being dropped by a deploy.
 (OUT / 'CNAME').write_text('toolassisted.run\n', encoding='utf-8')
-# the freshness beacon: Pages serves every page with max-age=600, so a
-# browser can show a 10-minute-old leaderboard while the site is long since
-# rebuilt. Each page knows the build it came from (window.TAR.v); the client
-# fetches this tiny file uncached and offers a refresh when they differ.
-(OUT / 'assets' / 'buildstamp.json').write_text(json.dumps(
-    {'v': SITE_COMMIT or 'dev',
-     'serial': ARCHIVE_SERIAL,
-     'built': datetime.datetime.now(datetime.timezone.utc)
-              .strftime('%Y-%m-%dT%H:%M:%SZ')}), encoding='utf-8')
 (OUT / 'runs').mkdir()
 (OUT / 'authors').mkdir()
 (OUT / 'policy').mkdir()
@@ -197,6 +188,13 @@ for _p in list((OUT / 'assets').iterdir()) + _sitemap_files:
     if len(_raw) >= 256:
         (_p.with_name(_p.name + '.gz')).write_bytes(
             gzip.compress(_raw, compresslevel=9, mtime=0))
+
+# Written last so an interrupted/SIGKILLed build never looks complete to _prune().
+(OUT / 'assets' / 'buildstamp.json').write_text(json.dumps(
+    {'v': SITE_COMMIT or 'dev',
+     'serial': ARCHIVE_SERIAL,
+     'built': datetime.datetime.now(datetime.timezone.utc)
+              .strftime('%Y-%m-%dT%H:%M:%SZ')}), encoding='utf-8')
 
 from fast_blurhash import save_disk_cache
 save_disk_cache()

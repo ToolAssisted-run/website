@@ -1,15 +1,15 @@
 {# The browse page: filter controls, the run table shell, and the client-side search / facets / sort script over an embedded index. #}
 <header class="ghead browse-head"><div><h1>Runs</h1></div></header>
 <div class="filters">
-<input id="bq" type="search" placeholder="Search game, category, author…">
-<select id="bsys"><option value="">All systems</option>{% for k, v in sys_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
-<select id="bgrp"><option value="">All game groups</option>{% for k, v in group_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
-<select id="btool"><option value="">All tools</option>{% for k, v in tool_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
-<select id="bst"><option value="">All statuses</option><option value="ranked">Ranked</option>
+<input id="bq" type="search" aria-label="Search runs" placeholder="Search game, category, author…">
+<select id="bsys" aria-label="Filter by system"><option value="">All systems</option>{% for k, v in sys_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
+<select id="bgrp" aria-label="Filter by game group"><option value="">All game groups</option>{% for k, v in group_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
+<select id="btool" aria-label="Filter by tool"><option value="">All tools</option>{% for k, v in tool_opts %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
+<select id="bst" aria-label="Filter by status"><option value="">All statuses</option><option value="ranked">Ranked</option>
 <option value="verified">Verified</option>
 <option value="pending">Pending</option>
 <option value="unclassified">Unclassified</option></select>
-<select id="bsort"><option value="date">Newest first</option>
+<select id="bsort" aria-label="Sort runs"><option value="date">Newest first</option>
 <option value="archived">Recently archived</option>
 <option value="stars">Most stars</option>
 {% if visits_known %}<option value="views">Most viewed</option>
@@ -35,10 +35,13 @@ if (params.get('q')) q.value = params.get('q');
 if (params.get('sys')) sysf.value = params.get('sys');
 if (params.get('grp')) grpf.value = params.get('grp');
 if (params.get('tool')) toolf.value = params.get('tool');
+var cleanSt = (params.get('st') || '').replace(/[^a-z]/g, '');
+if (cleanSt && stf.querySelector('option[value="' + cleanSt + '"]')) stf.value = cleanSt;
 // the order a link asks for (the home page's titles link here sorted as
 // their grids are), when the list offers it
-if (params.get('sort') && sortf.querySelector('option[value="' + params.get('sort').replace(/[^a-z]/g, '') + '"]'))
-  sortf.value = params.get('sort');
+var cleanSort = (params.get('sort') || '').replace(/[^a-z]/g, '');
+if (cleanSort && sortf.querySelector('option[value="' + cleanSort + '"]'))
+  sortf.value = cleanSort;
 var curPage = parseInt(params.get('p') || '1', 10);
 if (isNaN(curPage) || curPage < 1) curPage = 1;
 
@@ -85,6 +88,8 @@ function syncUrl(){
       else u.searchParams.delete('grp');
       if (toolf && toolf.value) u.searchParams.set('tool', toolf.value);
       else u.searchParams.delete('tool');
+      if (stf && stf.value) u.searchParams.set('st', stf.value);
+      else u.searchParams.delete('st');
       if (sortf.value !== 'date') u.searchParams.set('sort', sortf.value);
       else u.searchParams.delete('sort');
       history.replaceState(null, '', u.toString());
@@ -202,7 +207,6 @@ if (q) {
 }
 [sysf, grpf, toolf, stf, sortf].forEach(function(el){
   if (!el) return;
-  el.addEventListener('input', function(){ render(true); });
   el.addEventListener('change', function(){ render(true); });
 });
 render(false);

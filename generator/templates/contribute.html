@@ -83,8 +83,8 @@
     });
   }
 
-  window.tarRecap = window.tarRecap || [];
-  window.tarRecap.push(function(){ paint(true); });
+  window.tarRecap = window.tarRecap || {};
+  window.tarRecap['{{ scroll }}'] = function(){ paint(true); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ paint(false); });
   else paint(false);
 })();
@@ -129,7 +129,7 @@ unreproduced</b>, up to {{ '{:,}'.format(PT_REPRO_MAX) }}: the obscure long tail
 <details class="dimfold" id="{{ fid }}-fold">
 <summary><span class="dimname">{{ label }}</span><span class="dimcount" id="{{ fid }}-count"></span></summary>
 <div class="dimrow" id="{{ fid }}">
-{% for s in syslist %}<button class="dimopt sysopt" data-sys="{{ s }}">{{ systems[s]['name'] }}</button>{% endfor %}</div>
+{% for s in syslist %}<button type="button" class="dimopt sysopt" data-sys="{{ s }}" aria-pressed="true">{{ systems[s]['name'] }}</button>{% endfor %}</div>
 </details>
 <script>
 (function(){
@@ -143,7 +143,9 @@ unreproduced</b>, up to {{ '{:,}'.format(PT_REPRO_MAX) }}: the obscure long tail
   function apply(){
     var active = mine === null ? null : mine;
     btns.forEach(function(b){
-      b.classList.toggle('on', active === null || active.indexOf(b.dataset.sys) >= 0);
+      var on = active === null || active.indexOf(b.dataset.sys) >= 0;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     document.querySelectorAll('#{{ scroll }} tr[data-sys]').forEach(function(tr){
       var mine_ = active === null || active.indexOf(tr.dataset.sys) >= 0;
@@ -155,7 +157,9 @@ unreproduced</b>, up to {{ '{:,}'.format(PT_REPRO_MAX) }}: the obscure long tail
       : active.length + ' of ' + btns.length;
     var fold = document.getElementById('{{ fid }}-fold');
     if (fold && active !== null) fold.open = true;
-    (window.tarRecap || []).forEach(function(f){ f(); });
+    if (window.tarRecap && typeof window.tarRecap['{{ scroll }}'] === 'function') {
+      window.tarRecap['{{ scroll }}']();
+    }
   }
   btns.forEach(function(b){
     b.addEventListener('click', function(){

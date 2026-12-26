@@ -68,8 +68,9 @@
 
 {# ---- Roles and Identity ---- #}
 {% if a.get('claimMethod') == 'attested' and a.get('attestedBy') %}
+{% set att_when = a.get('claimedAtTime') or a.get('claimedAt') or a.get('attestedAt') %}
 <section id="identity"><h2>Identity</h2>
-<p class="statline"><b>Identity attestation:</b> Account claimed via attestation by {{ member_chip(a.attestedBy, rel) }}{% if a.get('attestedAt') %} on {{ moment(a.attestedAt) }}{% endif %}.</p>
+<p class="statline"><b>Identity attestation:</b> Account claimed via attestation by {{ member_chip(a.attestedBy, rel) }}{% if att_when %} on {{ moment(att_when) }}{% endif %}.</p>
 </section>
 {% endif %}
 
@@ -110,7 +111,7 @@
 <div class="acthead"><b><a href="#R{{ rep.id }}">R{{ rep.id }}</a></b> {{ status_chip(rep.status, REPORT_CHIPS) }}
 <span class="chip">{{ REPORT_LABELS.get(rep.kind, rep.kind) }}</span>
 <span class="actmeta">filed by {{ member_chip(rep.by, rel) }} · {{ format_date(rep.date) }} · {{ run_link(r_) }}</span></div>
-<p class="actnote">{{ inline(rep.details, rel) }}</p>
+{% if rep.get('details') %}<p class="actnote">{{ inline(rep.get('details'), rel) }}</p>{% endif %}
 {% if rep.get('resolvedBy') %}
 <p class="statline">Resolution by expert {{ member_chip(rep.get('resolvedBy'), rel) }} on {{ format_date(rep.get('resolvedAt')) }}: {{ inline(rep.get('resolution') or '', rel) }}</p>
 {% endif %}
@@ -175,10 +176,10 @@
 {% elif e.get('from') is not none or e.get('to') is not none %}
 <div class="diff-summary"><del class="diff-inline diff-del">{{ e.get('from') or '(empty)' }}</del> <span class="diff-arrow" aria-hidden="true">→</span> <ins class="diff-inline diff-add">{{ e.get('to') or '(empty)' }}</ins></div>
 {% else %}
-<span>{{ e.summary or '' }}</span>
+<span>{{ e.get('summary') or '' }}</span>
 {% endif %}
 </td>
-<td>{{ inline(e.reason or e.summary or '', rel) }}</td></tr>
+<td>{{ inline(e.get('reason') or e.get('summary') or '', rel) }}</td></tr>
 {% endfor %}
 </tbody></table></div></section>
 {% else %}
@@ -210,11 +211,11 @@
 <h3>Reports filed ({{ reports_by|length }})</h3>
 <div class="roster">
 {% for rep, r_ in reports_by %}
-<div class="act" id="R{{ rep.id }}">
-<div class="acthead"><b><a href="#R{{ rep.id }}">R{{ rep.id }}</a></b> {{ status_chip(rep.status, REPORT_CHIPS) }}
+<div class="act" id="R-by-{{ rep.id }}">
+<div class="acthead"><b><a href="#R-by-{{ rep.id }}">R{{ rep.id }}</a></b> {{ status_chip(rep.status, REPORT_CHIPS) }}
 <span class="chip">{{ REPORT_LABELS.get(rep.kind, rep.kind) }}</span>
 <span class="actmeta">{{ format_date(rep.date) }} · {{ run_link(r_) }}</span></div>
-<p class="actnote">{{ inline(rep.details, rel) }}</p>
+{% if rep.get('details') %}<p class="actnote">{{ inline(rep.get('details'), rel) }}</p>{% endif %}
 {% if rep.get('resolvedBy') %}
 <p class="statline">Resolution by expert {{ member_chip(rep.get('resolvedBy'), rel) }} on {{ format_date(rep.get('resolvedAt')) }}: {{ inline(rep.get('resolution') or '', rel) }}</p>
 {% endif %}
@@ -230,7 +231,7 @@
 <div class="acthead"><b>R{{ rep.id }}</b> {{ status_chip(rep.status, REPORT_CHIPS) }}
 <span class="chip">{{ REPORT_LABELS.get(rep.kind, rep.kind) }}</span>
 <span class="actmeta">filed by {{ member_chip(rep.by, rel) }} · {{ format_date(rep.date) }} · {{ run_link(r_) }}</span></div>
-<p class="actnote">{{ inline(rep.details, rel) }}</p>
+{% if rep.get('details') %}<p class="actnote">{{ inline(rep.get('details'), rel) }}</p>{% endif %}
 <p class="statline">Resolution on {{ format_date(rep.get('resolvedAt')) }}: {{ inline(rep.get('resolution') or '', rel) }}</p>
 </div>
 {% endfor %}
@@ -284,7 +285,7 @@
 <p class="authline">Members whose identity was attested by {{ a.username }}:</p>
 <div class="tblwrap" data-pagesize-key="member-log-attestations" data-item-label="member"><table class="sortable paginated"><thead><tr><th>Member</th><th class="sort-desc">Attested on</th></tr></thead><tbody>
 {% for other in attestations_by %}
-<tr><td>{{ member_chip(other.username, rel) }}</td><td>{{ moment(other.get('attestedAt') or other.get('joined', '')) }}</td></tr>
+<tr><td>{{ member_chip(other.username, rel) }}</td><td>{{ moment(other.get('claimedAtTime') or other.get('claimedAt') or other.get('attestedAt') or other.get('joined', '')) }}</td></tr>
 {% endfor %}
 </tbody></table></div>
 </section>

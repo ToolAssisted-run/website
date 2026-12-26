@@ -10,7 +10,8 @@ from render import page, tpl
 # a game is picked, so the page carries no payload that grows with the corpus
 gamedata = {key: f'{systems[g["system"]]["name"]} · {g["title"]}'
             for key, g in sorted(games.items(),
-                                 key=lambda kv: (kv[1]['system'], kv[1]['title']))}
+                                 key=lambda kv: (kv[1]['system'], kv[1]['title']))
+            if not g.get('removed') and not g.get('rejected')}
 authornames = sorted({**credited, **{k: a['username'] for k, a in authors.items()}}.values(),
                      key=str.lower)
 # the system selector's own list: every system, whether or not it holds a

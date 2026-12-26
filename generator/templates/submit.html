@@ -43,25 +43,25 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
     <button type="button" class="btn" id="s-newsystem-go">Add the system</button>
     <p class="msg" id="s-newsystem-msg" hidden></p>
   </div>
-  <label>Game</label>
+  <label for="s-gamesearch">Game</label>
   <div class="pickrow">
   <div class="gamepick" id="s-gamepick">
     <input class="gamesearch" id="s-gamesearch" placeholder="Type to find the game…" autocomplete="off">
     <div class="gamelist" id="s-gamelist" hidden></div>
     <input type="hidden" name="game" id="s-game">
   </div>
-  <span class="createq">Game not there? <a class="btn quiet" href="../create-game/" target="_blank">Create it</a></span>
+  <span class="createq">Game not there? <a class="btn quiet" href="../create-game/" target="_blank" rel="noopener">Create it</a></span>
   </div>
   <p class="statline" id="s-gamelocked" hidden>Submitting to <b id="s-gamelockname"></b> ·
   <a href="#" id="s-gameunlock">a different game?</a></p>
-  <label>Category</label>
+  <label for="s-goal">Category</label>
   <div class="pickrow">
   <select id="s-goal" name="goal"></select>
-  <span class="createq">Category not there? <a class="btn quiet" id="s-createcat" target="_blank" aria-disabled="true">Create it</a></span>
+  <span class="createq">Category not there? <a class="btn quiet" id="s-createcat" target="_blank" rel="noopener" aria-disabled="true">Create it</a></span>
   </div>
   {# shown only when the chosen category has subcategories #}
   <div id="s-subwrap" hidden>
-  <label>Subcategory</label>
+  <label for="s-sub">Subcategory</label>
   <select id="s-sub" name="sub"></select>
   </div>
   <div id="s-uncldesc" hidden>
@@ -77,7 +77,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   <h2 class="ptitle"><span class="pnum">2</span> The run</h2>
   <p class="pwaits">After you pick the game and its category</p>
   <div class="pbody">
-  <label>Verification encode link (required; verifiers judge the run from it. It is also
+  <label for="s-encode">Verification encode link (required; verifiers judge the run from it. It is also
   the main encode, the one the run page opens on and whose thumbnail stands for the run,
   unless you make an alternate below main). Accepted: {{ provider_names }}.</label>
   <input id="s-encode" name="encode" type="url" required placeholder="https://youtu.be/…">
@@ -147,7 +147,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   <div class="movierow"><input name="movie" type="file"><span class="bmark" id="s-moviemark"></span></div>
   <p class="rules fullw" id="s-movienote" hidden></p>
   </div>
-  <label id="s-emulabel">Tool used to produce the movie: name it precisely (emulator, emulator + core, game-specific tool, or other) with its version</label>
+  <label id="s-emulabel" for="s-emulator">Tool used to produce the movie: name it precisely (emulator, emulator + core, game-specific tool, or other) with its version</label>
   {# the question's controls share its first row: the presets, Manage presets
      (curators) and From movie; the chips, then the tool's own field, below #}
   <div class="emu-assist" id="s-emu-assist">
@@ -155,7 +155,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
       <select id="s-emu-preset" class="emu-preset-select" aria-label="Select emulator preset">
         <option value="">Choose an emulator preset…</option>
       </select>
-      <a href="../expert/" id="s-emu-manage" class="emu-manage-link" target="_blank" title="Curate presets and quick chips for this system" hidden>⚙ Manage presets</a>
+      <a href="../expert/" id="s-emu-manage" class="emu-manage-link" target="_blank" rel="noopener" title="Curate presets and quick chips for this system" hidden>⚙ Manage presets</a>
       <button type="button" class="btn quiet" id="s-emu-from" disabled>From movie</button>
     </div>
     <div class="emu-chips" id="s-emu-versions" hidden></div>
@@ -234,7 +234,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
     <label class="check cwlab"><input type="checkbox" name="content_warnings" value="photosensitivity"> Photosensitivity (flashing lights)</label>
     <label class="check cwlab"><input type="checkbox" name="content_warnings" value="strong-language"> Strong language</label>
   </div>
-  <label for="s-notes">Notes (your write-up; see the <a href="../formatting/" target="_blank">formatting guide</a>)</label><textarea id="s-notes" name="notes" rows="10"></textarea>
+  <label for="s-notes">Notes (your write-up; see the <a href="../formatting/" target="_blank" rel="noopener">formatting guide</a>)</label><textarea id="s-notes" name="notes" rows="10"></textarea>
   <div class="notes-formatting" id="notes-formatting" role="toolbar" aria-label="Submission notes formatting">
     <div class="notes-formatting-actions">
       <button type="button" class="btn quiet nf-action" id="nf-bold" title="Bold (Ctrl/Cmd+B)" aria-label="Bold">B</button>
@@ -288,7 +288,7 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   <div id="s-preview" hidden><h2>Preview</h2>
   <p class="rules fullw">Approximate; the live page is rendered by the site generator</p>
   <div class="ghead previewhead"><div><div class="chips" id="pv-chips"></div>
-  <h1 id="pv-title"></h1><p class="authline" id="pv-authors"></p></div></div>
+  <h3 id="pv-title" class="pv-title"></h3><p class="authline" id="pv-authors"></p></div></div>
   <div class="poster" id="pv-poster" hidden><img id="pv-thumb" alt=""></div>
   <div class="notes" id="pv-notes"></div></div>
   </div></section>
@@ -299,9 +299,9 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   <div class="pbody">
   <label class="check cwlab consent"><input type="checkbox" name="consent" value="yes" required>
   <span>I license this submission under <b>CC BY 4.0</b>, I have read and agree with the
-  <a href="https://github.com/ToolAssisted-run#1-community-principles" target="_blank">Community Principles</a>,
-  the <a href="https://github.com/ToolAssisted-run#31-run-submission-policy" target="_blank">Run submission policy</a> and
-  the <a href="https://github.com/ToolAssisted-run#32-multiple-author-submission-policy" target="_blank">Multiple author submission policy</a>,
+  <a href="https://github.com/ToolAssisted-run#1-community-principles" target="_blank" rel="noopener">Community Principles</a>,
+  the <a href="https://github.com/ToolAssisted-run#31-run-submission-policy" target="_blank" rel="noopener">Run submission policy</a> and
+  the <a href="https://github.com/ToolAssisted-run#32-multiple-author-submission-policy" target="_blank" rel="noopener">Multiple author submission policy</a>,
   and I confirm everything here is complete and truthful, especially the authorship.</span></label>
   <label id="s-why" hidden>Why (public, shown in the edit log)
   <input name="reason" minlength="8" maxlength="500" placeholder="published in the site log beside your name"></label>

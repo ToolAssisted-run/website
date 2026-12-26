@@ -671,12 +671,36 @@ def ship_thumbnails():
             _queue_media(src, shots_dest / name, rel_arch, 'shot')
             SHIPPED_SHOTS[key] = name
 
-    total_jobs = len(media_jobs) + len(webp_jobs)
+    # Deduplicate identical cache keys within the batch so duplicate thumbnails
+    # encode once and hardlink to every extra destination cleanly.
+    unique_media, dup_media = [], []
+    seen_media_keys = set()
+    for job in media_jobs:
+        ckey = job[2]
+        if ckey and ckey in seen_media_keys:
+            dup_media.append(job)
+        else:
+            if ckey:
+                seen_media_keys.add(ckey)
+            unique_media.append(job)
+
+    unique_webp, dup_webp = [], []
+    seen_webp_keys = set()
+    for job in webp_jobs:
+        ckey = job[2]
+        if ckey and ckey in seen_webp_keys:
+            dup_webp.append(job)
+        else:
+            if ckey:
+                seen_webp_keys.add(ckey)
+            unique_webp.append(job)
+
+    total_jobs = len(unique_media) + len(unique_webp)
     if total_jobs:
         if total_jobs <= 2:
-            for src, dst_path, cache_name, profile in media_jobs:
+            for src, dst_path, cache_name, profile in unique_media:
                 buildcache.write_optimized_media(src, dst_path, cache_name, profile=profile)
-            for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs:
+            for src, webp_dst, cache_key, shipped_name, webp_name in unique_webp:
                 if buildcache.write_card_webp(src, webp_dst, cache_key):
                     SHIPPED_CARD_THUMBS[shipped_name] = webp_name
         else:
@@ -684,20 +708,29 @@ def ship_thumbnails():
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 mfuts = [
                     pool.submit(buildcache.write_optimized_media, src, dst_path, cache_name, profile)
-                    for src, dst_path, cache_name, profile in media_jobs
+                    for src, dst_path, cache_name, profile in unique_media
                 ]
                 wfuts = [
                     (pool.submit(buildcache.write_card_webp, src, webp_dst, cache_key),
                      shipped_name, webp_name)
-                    for src, webp_dst, cache_key, shipped_name, webp_name in webp_jobs
+                    for src, webp_dst, cache_key, shipped_name, webp_name in unique_webp
                 ]
                 for fut in mfuts:
                     fut.result()
                 for fut, shipped_name, webp_name in wfuts:
                     if fut.result():
                         SHIPPED_CARD_THUMBS[shipped_name] = webp_name
-        if webp_jobs:
-            buildcache.record_webp_misses(len(webp_jobs))
+        # Hardlink any duplicate OIDs from the freshly populated cache.
+        for src, dst_path, cache_name, profile in dup_media:
+            linked, _ = buildcache.try_link_media(src, dst_path, None, profile=profile)
+            if not linked:
+                buildcache.write_optimized_media(src, dst_path, cache_name, profile=profile)
+        for src, webp_dst, cache_key, shipped_name, webp_name in dup_webp:
+            linked, _ = buildcache.try_link_card_webp(src, webp_dst)
+            if linked or buildcache.write_card_webp(src, webp_dst, cache_key):
+                SHIPPED_CARD_THUMBS[shipped_name] = webp_name
+        if unique_webp:
+            buildcache.record_webp_misses(len(unique_webp))
 
 def main_alternate(r):
     """The alternate encode marked main, when the page can show it: on a
@@ -941,12 +974,6 @@ def medals(name):
            for key, metal, mark, words in medals_of(name)]
     return (' <span class="medals">' + ''.join(out) + '</span>') if out else ''
 
-def badge_chip(pts):
-    """Nothing: the milestone tiers are retired (the medals carry the
-    honors), and on lists where everybody contributed the plain badge would
-    say nothing."""
-    return ''
-
 EXPERT_NAMES_JS = json.dumps(sorted({e['user'].lower() for e in experts_reg})).replace('<', '\\u003c')
 
 COMMITTEE_NAMES_JS = json.dumps(sorted({ev['user'].lower()
@@ -1160,7 +1187,7 @@ TEMPLATES = pathlib.Path(__file__).resolve().parent / 'templates'
 _HTML_HELPERS = (
     'role_badges group_chip expert_line scope_badge card_views chip_views md_html run_date_cell '
     'frames_html wiki_html notes_html inline author_chip member_chip thumb_html run_card_html '
-    'tick state_chip badge_chip medals dl_members dl_games '
+    'tick state_chip medals dl_members dl_games '
     'primary_metric_html seo_head fmt_metric').split()
 _TEXT_HELPERS = (
     'format_date moment clock sec_clock run_clock release_text primary_metric_text thumb_url own_thumb_url '

@@ -172,13 +172,16 @@ def render_run_log(r):
         )
         r_reports = sorted(
             r.get('reports', []),
-            key=lambda rep: (rep.get('status') != 'open', rep.get('at') or rep.get('date', ''), rep['id']),
-        )
-        r_cases = sorted(
-            r.get('cases', []),
-            key=lambda c: (c.get('status') != 'open', c.get('date') or c.get('opened', '')),
+            key=lambda rep: (rep.get('at') or rep.get('date', ''), rep['id']),
             reverse=True,
         )
+        r_reports.sort(key=lambda rep: rep.get('status') != 'open')
+        r_cases = sorted(
+            r.get('cases', []),
+            key=lambda c: c.get('date') or c.get('opened', ''),
+            reverse=True,
+        )
+        r_cases.sort(key=lambda c: c.get('status') != 'open')
         r_mods = []
         for kind, roster in [
             ('reproduction', 'reproductions'),
@@ -320,7 +323,7 @@ for r in runs:
                    topic=forum.get('topicId'), forum_url=forum.get('url'),
                    nrep=nrep, nver=nver,
                    open_case=open_case, metric_rows=metric_rows, nrev=nrev,
-                   atts=r.get('attachments', []), today=datetime.date.today().isoformat(),
+                   atts=r.get('attachments', []),
                    n_open_reports=len(act_data['openReports']),
                    act_data=act_data, like_data=like_data, needs_help=needs_help)
         crumb = tpl('run_pages_crumb.html', r=r, g=g).strip()
@@ -328,11 +331,14 @@ for r in runs:
         sysname = systems[g['system']]['name']
         secs = run_seconds(r)
         tu = thumb_url(r)
-        seo_title = (f'{g["title"]} ({g["system"].upper()}) TAS in {primary_metric_text(r)} '
-                     f'by {who} · {cl}')
+        abs_tu = (tu if tu.startswith(('http://', 'https://')) else SITE_URL + tu) if tu else None
+        pmt = primary_metric_text(r)
+        seo_title = (f'{g["title"]} ({g["system"].upper()}) TAS'
+                     + (f' in {pmt}' if pmt and pmt != '—' else '')
+                     + f' by {who} · {cl}')
         state_word = ('Verified' if (is_leg or is_ranked(r)) else 'Pending verification')
         seo_desc = (f'{g["title"]} ({sysname}) tool-assisted speedrun, {cl}, '
-                    f'{primary_metric_text(r)} by {who}. {state_word}. Watch the encode'
+                    f'{pmt} by {who}. {state_word}. Watch the encode'
                     + ('' if r.get('videoOnly') else ' and download the movie file')
                     + ' on toolAssisted.run.')
         ld = [breadcrumb_ld([('Games', 'games/'), (sysname, f'systems/{g["system"]}/'),
@@ -343,14 +349,14 @@ for r in runs:
                      'uploadDate': (r.get('submitted') or '')[:10],
                      'url': f'{SITE_URL}/{seo_path}',
                      'embedUrl': providers.resolve(enc['url'])['embed']}
-            if tu:
-                video['thumbnailUrl'] = SITE_URL + tu
+            if abs_tu:
+                video['thumbnailUrl'] = abs_tu
             if secs:
                 video['duration'] = f'PT{int(secs // 3600)}H{int(secs % 3600 // 60)}M{int(secs % 60)}S'
             ld.append(video)
         return page(seo_title, body, '../../', crumb, 'Runs', wide=True,
                     seo={'path': seo_path, 'description': seo_desc,
-                         'image': (SITE_URL + tu) if tu else None, 'type': 'video.other' if enc else 'article',
+                         'image': abs_tu, 'type': 'video.other' if enc else 'article',
                          'ld': ld}, scripts=['page-run.js'], styles=['page-run.css', 'page-run-video-float.css'])
 
     write_page_cached(rel_out, run_fp, seo_path, _build_run)

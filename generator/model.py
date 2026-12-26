@@ -115,15 +115,29 @@ for f in (ARCHIVE / 'authors').glob('*.json'):
     authors[a['username'].lower()] = a
 
 author_alias = {}
+_forum_aliases = {}
+
+def _forum_alias(name):
+    s = re.sub(r'[^\w.\-]+', '_', str(name or '')).strip('_')[:20]
+    return s.lower()
 
 for a in authors.values():
+    canon_l = a['username'].lower()
     by = (a.get('claimedBy') or '').lower()
-    if by and by != a['username'].lower() and by not in authors:
-        author_alias[by] = a['username'].lower()
+    if by and by != canon_l and by not in authors:
+        author_alias[by] = canon_l
+    if a.get('claimed'):
+        fn = _forum_alias(a['username'])
+        if fn and fn != canon_l and fn not in authors and fn not in author_alias:
+            _forum_aliases[fn] = canon_l
 
 def canon(name):
     n = name.lower()
-    return author_alias.get(n, n)
+    seen = set()
+    while n in author_alias and n not in seen:
+        seen.add(n)
+        n = author_alias[n]
+    return _forum_aliases.get(n, n)
 
 role_events = []
 
@@ -610,8 +624,9 @@ def is_pending(r):
 # run visit counts: operational state the archivist keeps beside the
 # checkout, never in the archive. Present on the live origin, absent on CI
 # and the Pages standby, where the most-viewed shelf simply does not render.
+_default_visits_dir = (ARCHIVE.parent / 'state') if (ARCHIVE.parent / 'state').is_dir() else ARCHIVE.parent
 _VISITS_FILE = pathlib.Path(os.environ.get('SITE_VISITS_FILE',
-                                           str(ARCHIVE.parent / 'visits.json')))
+                                           str(_default_visits_dir / 'visits.json')))
 try:
     _raw_visits = json.loads(_VISITS_FILE.read_text(encoding='utf-8'))
     if not isinstance(_raw_visits, dict):
@@ -742,7 +757,8 @@ for gr in groups:
 # A system has a page once a game is on it (views/games_index.py makes one per
 # system its games name), so only then is it linked: a system created before
 # its first game is named, and a link to it would lead nowhere.
-system_pages = {g['system'] for g in games.values()}
+system_pages = {g['system'] for g in games.values()
+                if not g.get('removed') and not g.get('rejected')}
 for skey, sdoc in systems.items():
     if sdoc.get('createdBy'):
         award(sdoc['createdBy'], PT_CREATE_SYSTEM, 'created a system', None,

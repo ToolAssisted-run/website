@@ -73,7 +73,7 @@ body = tpl('tools.html', emulators=emulators, historical=historical, game_tools=
 (OUT / 'tools').mkdir(exist_ok=True)
 (OUT / 'tools' / 'index.html').write_text(page(
     'TAS tools: emulators and game-specific tooling', body, '../', '', 'Tools',
-    scripts=['page-core.js', 'page-tools.js'],
+    scripts=['page-tools.js'],
     styles=['page-tools.css'],
     seo={'path': 'tools/',
          'description': ('Emulators with rerecording and movie formats, plus game-specific '

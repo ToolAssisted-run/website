@@ -18,8 +18,11 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import jinja2
+
+_CUR_LOCK = threading.Lock()
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -401,8 +404,8 @@ def get_arrivals(archive_dir: pathlib.Path) -> dict[str, str]:
                                  capture_output=True, text=True, timeout=15)
             if anc.returncode == 0:
                 res = subprocess.run(
-                    ['git', 'log', '--diff-filter=A', '--name-only', '--format=C %cI',
-                     '--reverse', f'{prev_head}..{sha}', '--', 'games'],
+                    ['git', 'log', '--first-parent', '--no-renames', '--diff-filter=A',
+                     '--name-only', '--format=C %cI', '--reverse', f'{prev_head}..{sha}', '--', 'games'],
                     cwd=archive_dir, capture_output=True, text=True, timeout=60)
                 if res.returncode == 0:
                     merged = dict(prev_map)
@@ -523,18 +526,22 @@ def write_optimized_media(src: pathlib.Path, dst: pathlib.Path, cache_name: str 
     so subsequent builds hardlink it in O(1)."""
     dst_str = str(dst)
     dst_parent = os.path.dirname(dst_str)
-    if dst_parent not in _CUR['made_dirs']:
+    with _CUR_LOCK:
+        need_dir = dst_parent not in _CUR['made_dirs']
+        if need_dir:
+            _CUR['made_dirs'].add(dst_parent)
+        media_dir_str = _CUR['media_dir_str']
+    if need_dir:
         os.makedirs(dst_parent, exist_ok=True)
-        _CUR['made_dirs'].add(dst_parent)
     ext = os.path.splitext(dst_str)[1].lower()
     opt_bytes = None
     if profile in _MEDIA_PROFILES and ext in ('.jpg', '.jpeg'):
         _, max_dim, quality, min_bytes = _MEDIA_PROFILES[profile]
         opt_bytes = _optimize_jpeg_bytes(src, max_dim, quality, min_bytes)
 
-    media_dir_str = _CUR['media_dir_str']
     if media_dir_str and cache_name:
-        _CUR['used_media'].add(cache_name)
+        with _CUR_LOCK:
+            _CUR['used_media'].add(cache_name)
         os.makedirs(media_dir_str, exist_ok=True)
         cached_str = f'{media_dir_str}/{cache_name}'
         tmp = None
@@ -555,7 +562,8 @@ def write_optimized_media(src: pathlib.Path, dst: pathlib.Path, cache_name: str 
             except FileExistsError:
                 os.unlink(dst_str)
                 os.link(cached_str, dst_str)
-            _CUR['stats']['linked_media'] += 1
+            with _CUR_LOCK:
+                _CUR['stats']['linked_media'] += 1
             return
         except OSError:
             if tmp is not None:
@@ -567,7 +575,8 @@ def write_optimized_media(src: pathlib.Path, dst: pathlib.Path, cache_name: str 
         dst.write_bytes(opt_bytes)
     else:
         shutil.copy2(str(src), dst_str)
-    _CUR['stats']['copied_media'] += 1
+    with _CUR_LOCK:
+        _CUR['stats']['copied_media'] += 1
 
 
 def link_or_copy_media(src: pathlib.Path, dst: pathlib.Path, rel_in_arch: str | None = None,

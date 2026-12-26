@@ -15,7 +15,8 @@ game_body = tpl('create_pages_game.html', ARCHIVIST=ARCHIVIST, sys_list=sys_list
 
 gamedata = {key: f'{systems[g["system"]]["name"]} · {g["title"]}'
             for key, g in sorted(games.items(),
-                                 key=lambda kv: (kv[1]['system'], kv[1]['title']))}
+                                 key=lambda kv: (kv[1]['system'], kv[1]['title']))
+            if not g.get('removed') and not g.get('rejected')}
 cat_body = tpl('create_pages_category.html', ARCHIVIST=ARCHIVIST, gamedata=gamedata)
 
 crumb = lambda leaf: tpl('create_pages_crumb.html', leaf=leaf).strip()

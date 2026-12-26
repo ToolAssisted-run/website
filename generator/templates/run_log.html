@@ -113,8 +113,8 @@
 {% if submitter %}
 <tr><td><b>Submitter</b></td><td>{{ author_chip(submitter, '../../../') }}</td></tr>
 {% endif %}
-{% if r.get('movie') %}
-<tr><td><b>Movie file</b></td><td>{{ r.movie.file }} ({{ r.movie.frames }} frames{% if r.movie.get('fps') %}, {{ r.movie.fps }} fps{% endif %})</td></tr>
+{% if not r.get('videoOnly') and r.get('movie') and r.movie.get('file') %}
+<tr><td><b>Movie file</b></td><td>{{ r.movie.file }}{% if r.movie.get('frames') %} ({{ '{:,}'.format(r.movie.frames) }} frames{% if r.movie.get('fps') %}, {{ r.movie.fps }} fps{% endif %}){% endif %}</td></tr>
 {% endif %}
 </tbody></table></div>
 </section>

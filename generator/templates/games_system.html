@@ -1,7 +1,7 @@
 {# A system page: the system's whole library, exactly like a group page. #}
 {% from '_game_cards.html' import game_card, records_table, library_controls with context %}
 <header class="ghead"><div>
-<div class="chips"><span class="chip">{{ sgames|length }} games</span>
+<div class="chips"><span class="chip">{{ sgames|length }} game{{ 's' if sgames|length != 1 else '' }}</span>
 <span class="chip">{{ sruns|length }} run{{ 's' if sruns|length != 1 else '' }}</span>
 <span class="chip starchip"><span class="starglyph">★</span> {{ stars_of(sruns) }}</span>{{ chip_views(views_of(sruns)) }}</div>
 <h1>{{ sname }}</h1>
@@ -23,18 +23,17 @@ group each belongs to.</p>
 <h2>Expert menu</h2>
 <p class="rules"><a href="logs/">View system log</a> · Only experts whose scope covers this system and site-wide experts see this box; every action here is logged in the open.</p>
 
-<details class="actform actforms" id="sys-emu-curate" open>
-  <summary style="display:none"></summary>
+<div class="actform actforms" id="sys-emu-curate">
   <div class="foldbody fullw">
     <h3>Emulator presets and quick chips</h3>
-    <p class="rules fullw">Configure the emulator presets, versions, cores, and quick chips for <b>{{ sname }}</b>.
+    <p class="rules fullw">Configure the emulator presets, versions, cores, and quick chips for <b>{{ sname }}</b>.</p>
 
     <div class="sys-curate-section">
       <h4>Quick Chips</h4>
       <p class="rules fullw">Common submission shortcuts shown as one-click chips on the submit page for {{ sname }}.</p>
       <div class="emu-chips" id="sys-qc-chips"></div>
       <div class="sys-input-row">
-        <input type="text" id="sys-qc-new" class="sys-text-input" placeholder="e.g. BizHawk 2.11.1 (Core: QuickNES)" style="max-width:340px;">
+        <input type="text" id="sys-qc-new" class="sys-text-input" aria-label="New quick chip label" placeholder="e.g. BizHawk 2.11.1 (Core: QuickNES)" style="max-width:340px;">
         <button type="button" class="btn" id="sys-qc-add">+ Add quick chip</button>
       </div>
     </div>
@@ -49,7 +48,7 @@ group each belongs to.</p>
       <h4>Map another TAS tool from catalog</h4>
       <p class="rules fullw">Select an emulator, old emulator format, or game tool from the authoritative catalog to support on {{ sname }}.</p>
       <div class="sys-input-row">
-        <select id="sys-tool-catalog-select" class="sys-select">
+        <select id="sys-tool-catalog-select" class="sys-select" aria-label="Select a tool to map">
           <option value="">Select a tool to map…</option>
         </select>
         <button type="button" class="btn" id="sys-tool-catalog-add">Map to {{ sname }}</button>
@@ -65,7 +64,7 @@ group each belongs to.</p>
       <p class="rules fullw" id="sys-curate-msg" hidden></p>
     </div>
   </div>
-</details>
+</div>
 </div>
 
 <script type="application/json" id="sysemudata">{{ json_blob(emulatordata) }}</script>

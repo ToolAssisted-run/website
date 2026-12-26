@@ -52,7 +52,7 @@
 data-last="{{ 1 if gr.get('synthetic') else 0 }}" href="../groups/{{ gr['key'] }}/">
 {{ collage(ggames) }}
 <span class="cbody"><b>{{ gr['title'] }}</b>
-<span class="csys">{{ ggames|length }} games · {{ nsys }} system{{ 's' if nsys != 1 else '' }}</span>
+<span class="csys">{{ ggames|length }} game{{ 's' if ggames|length != 1 else '' }} · {{ nsys }} system{{ 's' if nsys != 1 else '' }}</span>
 <span class="cfoot"><span>{{ grunts|length }} run{{ 's' if grunts|length != 1 else '' }}</span>
 <span><span class="starglyph">★</span>{{ stars_of(grunts) }}</span>{{ card_views(views_of(grunts)) }}</span></span></a>
 {% endmacro %}
@@ -75,10 +75,10 @@ data-last="{{ 1 if gr.get('synthetic') else 0 }}" href="../groups/{{ gr['key'] }
    sorts by ★ stars, visits, release date; can hide unofficial games. #}
 <div class="dimrow libctl">
   <span class="dimsub nogap"><span class="dimname">Sort</span>
-    <button type="button" class="dimopt lsort on" data-mode="stars"><span class="starglyph">★</span> Stars</button>
-    {% if visits_known %}<button type="button" class="dimopt lsort" data-mode="views">{{ EYE_ICON }} Views</button>{% endif %}
-    <button type="button" class="dimopt lsort" data-mode="released">Release date</button>
-    <button type="button" class="dimopt lsort" data-mode="title">Title</button>
+    <button type="button" class="dimopt lsort on" data-mode="stars" aria-pressed="true"><span class="starglyph">★</span> Stars</button>
+    {% if visits_known %}<button type="button" class="dimopt lsort" data-mode="views" aria-pressed="false">{{ EYE_ICON }} Views</button>{% endif %}
+    <button type="button" class="dimopt lsort" data-mode="released" aria-pressed="false">Release date</button>
+    <button type="button" class="dimopt lsort" data-mode="title" aria-pressed="false">Title</button>
   </span>
   <label class="dimsub libhide check" title="Hides games flagged unofficial"><input type="checkbox" id="hide-unofficial" autocomplete="off"> Hide unofficial</label>
 </div>
@@ -166,7 +166,11 @@ document.addEventListener('DOMContentLoaded', function(){
     var frag = document.createDocumentFragment();
     for (var i = 0; i < cards.length; i++) frag.appendChild(cards[i]);
     grid.appendChild(frag);
-    document.querySelectorAll('.lsort').forEach(function(b){ b.classList.toggle('on', b.dataset.mode === mode); });
+    document.querySelectorAll('.lsort').forEach(function(b){
+      var on = b.dataset.mode === mode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     var hide = document.getElementById('hide-unofficial').checked;
     var total = 0;
     for (var j = 0; j < cards.length; j++) {

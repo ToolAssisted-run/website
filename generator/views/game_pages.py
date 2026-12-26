@@ -166,8 +166,9 @@ def render_game_log(g, face, total_likes, gdoc_fp, cats_fp):
         g_withdrawn = [(r_.get('withdrawn'), r_) for r_ in w_runs if r_.get('withdrawn')]
         g_withdrawn.sort(key=lambda x: x[0].get('at') or x[0].get('date', ''), reverse=True)
         g_removals = sorted(g.get('removalRequests', []),
-                            key=lambda x: (x.get('status') != 'open', x.get('at') or x.get('date', '')),
+                            key=lambda x: x.get('at') or x.get('date', ''),
                             reverse=True)
+        g_removals.sort(key=lambda x: x.get('status') != 'open')
         totals = {
             'game_edits': len(g_edits),
             'cat_edits': len(c_edits),
@@ -236,6 +237,13 @@ for key, g in games.items():
         ncat = sum(len(d['options']) for d in dims)
         best = max((r for r in g['runs'] if thumb_url(r)),
                    key=lambda r: (nlikes(r), r.get('submitted') or ''), default=None)
+        if face:
+            og_img = f'{SITE_URL}/thumbs/{face}'
+        elif best:
+            btu = thumb_url(best)
+            og_img = btu if btu.startswith(('http://', 'https://')) else SITE_URL + btu
+        else:
+            og_img = None
         return page(
             f'{g["title"]} ({g["system"].upper()}) TAS runs and leaderboard', body, rel, crumb, 'Games',
             seo={'path': main_seo,
@@ -243,7 +251,7 @@ for key, g in games.items():
                                  f'{len(g["runs"])} run{"s" if len(g["runs"]) != 1 else ""} across '
                                  f'{ncat} categor{"ies" if ncat != 1 else "y"}, with leaderboards, '
                                  f'encodes and movie files.'),
-                 'image': (SITE_URL + thumb_url(best)) if best else None,
+                 'image': og_img,
                  'ld': [breadcrumb_ld([('Games', 'games/'), (sysname, f'systems/{g["system"]}/'),
                                        (g['title'], main_seo)])]},
             scripts=['page-library.js'],

@@ -76,7 +76,7 @@
 <p class="emptynote">No ranked runs yet in this category.</p>
 {% endif %}
 {% if c.pend %}
-<h3 class="pendh">Pending: awaiting verification</h3><div class="tblwrap"><table><tbody>
+<h3 class="pendh">Pending: awaiting verification</h3><div class="tblwrap"><table><thead><tr><th class="rank"></th><th>Author</th><th class="num">Frames</th>{% for m in c.mdefs %}<th class="num">{{ m.label }}</th>{% endfor %}<th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
 {% for r in c.pend %}
 <tr {{ row.row_href(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
 {{ row.frames_cell(r, rel) }}

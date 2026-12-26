@@ -94,10 +94,9 @@ already cover, never wider than your own.</p></section>
 </form></details></section>
 <section id="sys-create-wrap" hidden><details class="secfold menufold"><summary><h2>Add a system</h2></summary>
 <form id="f-system" class="actform">
-  <p class="rules">A system is the one piece of the library with no page of its own to be
-  corrected on: its key opens every game address under it and never changes, and its frame
-  rate times every movie filed there. Get the rate as exact as you have it, from the
-  emulator that runs the machine rather than from a round number.</p>
+  <p class="rules">A system's key opens every game address under it and never changes, and
+  its frame rate times every movie filed there. Get the rate as exact as you have it, from
+  the emulator that runs the machine rather than from a round number.</p>
   <label>Key <input name="system" required pattern="[a-z0-9]{2,16}" maxlength="16"
     placeholder="one word, lowercase: nes, segacd, ps2"></label>
   <label>Name <input name="name" required minlength="2" maxlength="40"
@@ -105,7 +104,7 @@ already cover, never wider than your own.</p></section>
   <label>Frames a second <input name="fps" required inputmode="decimal"
     pattern="[0-9]+(\.[0-9]+)?" placeholder="60.0988138974405, not 60"></label>
   <label class="check"><input type="checkbox" name="hard" value="1"> <span><b>Hard to
-    reproduce</b> <span class="checkhint">· every reproduction on it pays the bonus</span></span></label>
+    reproduce</b> <span class="checkhint">· flags the system as harder to set up and sync</span></span></label>
   <button class="btn">Add the system</button>
 </form>
 <p class="msg" id="system-msg" hidden></p></details></section>
@@ -123,7 +122,7 @@ already cover, never wider than your own.</p></section>
     placeholder="60.0988138974405, not 60"></label>
   <label>Hard to reproduce <select name="hard">
     <option value="">leave as it is</option>
-    <option value="1">yes, every reproduction on it pays the bonus</option>
+    <option value="1">yes, harder to set up and sync</option>
     <option value="0">no</option></select></label>
   <button class="btn">Correct it</button>
 </form>
