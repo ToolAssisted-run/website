@@ -32,7 +32,6 @@ from settings import (
     SITE_ORIGIN,
     SITE_ORIGINS,
     SSO_SECRET,
-    discourse_request,
 )
 
 def sso_sign(payload_b64):
@@ -153,6 +152,7 @@ def second_factor_lookup(username, external_id):
     """
     if not DISCOURSE_KEY:
         return None
+    from forumapi import forum_http
     paths = []
     if str(external_id).isdigit():
         paths.append(f'/admin/users/{external_id}.json')
@@ -160,11 +160,13 @@ def second_factor_lookup(username, external_id):
         paths.append(f'/u/{urllib.parse.quote(username, safe="")}.json')
     for path in paths:
         try:
-            req = discourse_request(
+            raw = forum_http(
                 path,
-                headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': DISCOURSE_ADMIN_USER})
-            with urllib.request.urlopen(req, timeout=6) as resp:
-                doc = json.loads(resp.read() or b'{}')
+                headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': DISCOURSE_ADMIN_USER},
+                timeout=6,
+                use_circuit=True,
+            )
+            doc = json.loads(raw or b'{}')
         except Exception:                                      # noqa: BLE001
             continue
         for holder in (doc, doc.get('user') if isinstance(doc, dict) else None):

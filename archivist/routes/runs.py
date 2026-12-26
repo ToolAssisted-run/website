@@ -1,8 +1,8 @@
 """Runs HTTP endpoints; registered by the executable archivist entrypoint."""
 import concurrent.futures
-import copy
 import hashlib
 import json
+import math
 import pathlib
 import re
 import shutil
@@ -31,7 +31,7 @@ from gitstore import (
 )
 from notify import movie_md, member_md, notify_discord
 from records import append_role_event, covers_group, ensure_member, expert_covers, held_roles, is_uncl_run, load_groups, log_edit, log_edits, save_groups, sync_status
-from forumapi import create_game_topic, create_run_topic, ensure_game_topic, ensure_topic, move_game_tags, note_in_topic
+from forumapi import create_game_topic, create_run_topic, move_game_tags, note_in_topic
 from routes import reading as reading_routes
 
 
@@ -172,8 +172,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             value = float(raw_value)
         except ValueError:
             return None, fail(f'{metric_def["label"]} must be a number (seconds for times)')
-        if value < 0:
-            return None, fail(f'{metric_def["label"]} cannot be negative')
+        if not math.isfinite(value) or value < 0:
+            return None, fail(f'{metric_def["label"]} must be a finite non-negative number')
         return value, None
 
     def _submission_metrics(submission, categories, goal):
@@ -773,8 +773,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             new_value = float(value)
         except ValueError:
             return fail('value must be a number (seconds for times)')
-        if new_value < 0:
-            return fail('a metric value cannot be negative')
+        if not math.isfinite(new_value) or new_value < 0:
+            return fail('a metric value must be a finite non-negative number')
         old_value = (run.get('metrics') or {}).get(metric_key, 0)
         run.setdefault('metrics', {})[metric_key] = new_value
         value = str(new_value)
@@ -1182,7 +1182,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         log_edit('category', target, field, old_value, value, actor, reason)
         ensure_member(actor)
         commit_push(f'Expert edit category {target}: selector\n\nFrom: {old_value}\nTo: {value}\n'
-                    f'By: {actor}\nReason: {reason}\nVia: archivist')
+                    f'By: {actor}\nReason: {reason}\nVia: archivist',
+                    paths=[categories_file, 'edits.json', 'authors'])
         return jsonify({'ok': True, 'kind': kind, 'key': target, 'field': field,
                         'from': old_value, 'to': value})
 
@@ -1251,7 +1252,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         commit_push(f'Expert edit category {target}: key\n\n'
                     f'From: {old_value}\nTo: {new_key}\n'
                     f'Runs following the rename: {moved}\n'
-                    f'By: {actor}\nReason: {reason}\nVia: archivist')
+                    f'By: {actor}\nReason: {reason}\nVia: archivist',
+                    paths=[ARCHIVE / 'games' / game_key, 'edits.json', 'authors'])
         return jsonify({'ok': True, 'kind': kind, 'key': target, 'field': field,
                         'from': old_value, 'to': new_key, 'runs_moved': moved})
 
@@ -1272,7 +1274,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         log_edit('category', target, field, old_value, value, actor, reason)
         ensure_member(actor)
         commit_push(f'Expert edit category {target}: subSelector\n\nFrom: {old_value}\nTo: {value}\n'
-                    f'By: {actor}\nReason: {reason}\nVia: archivist')
+                    f'By: {actor}\nReason: {reason}\nVia: archivist',
+                    paths=[categories_file, 'edits.json', 'authors'])
         return jsonify({'ok': True, 'kind': kind, 'key': target, 'field': field,
                         'from': old_value, 'to': value})
 
@@ -1321,7 +1324,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         commit_push(f'Expert edit category {target}: metrics\n\n'
                     f'By: {actor}\nReason: {reason}\n'
                     f'Runs seeded with empty values: {touched}\n'
-                    f'Via: archivist')
+                    f'Via: archivist',
+                    paths=[ARCHIVE / 'games' / game_key, 'edits.json', 'authors'])
         return jsonify({'ok': True, 'kind': kind, 'key': target,
                         'field': field, 'from': old_value, 'to': new_value,
                         'runs_seeded': touched})
@@ -1959,9 +1963,6 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
 
         refresh_archive()
         with lock:
-            auth_error = auth_precheck(form)
-            if auth_error:
-                return auth_error
             actor, error = request_identity(form, 'expert')
             if error:
                 return error
@@ -2414,8 +2415,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             metric_value = float(raw)
         except ValueError:
             return fail(f'{metric_key} must be a number (seconds for times)')
-        if metric_value < 0:
-            return fail(f'{metric_key} cannot be negative')
+        if not math.isfinite(metric_value) or metric_value < 0:
+            return fail(f'{metric_key} must be a finite non-negative number')
         if metric_value != (run.get('metrics') or {}).get(metric_key, 0):
             befores[f'metric:{metric_key}'] = str((run.get('metrics') or {}).get(metric_key, 0))
             run.setdefault('metrics', {})[metric_key] = metric_value
@@ -2574,11 +2575,15 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             except OSError:
                 pass
         (run_dir / 'run.json').write_text(json.dumps(
-            {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
+            {k: v for k, v in run.items() if not k.startswith('_')},
+            indent=1, allow_nan=False))
         return voided
 
     def _revision_field_value(run, field):
         """Describe a revised field for the public edit log."""
+        mv = run.get('movie') or {}
+        movie_desc = (f"{mv.get('file', '')} ({mv.get('frames', 0)} frames)"
+                      if mv.get('file') else '(video-only)')
         return ('(see the run)' if field in ('notes', 'authors') else
                       str((run.get('metrics') or {}).get(field.split(':', 1)[1], '')
                           if field.startswith('metric:') else
@@ -2588,6 +2593,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                            'encode': (run.get('encodes') or [{}])[0].get('url', ''),
                            'alternates': _alternates_said((run.get('encodes') or [])[1:]),
                            'duration': run.get('duration', ''),
+                           'movie': movie_desc,
                            'contentWarnings': ', '.join(run.get('contentWarnings', [])),
                            'related': ', '.join(run.get('related', [])),
                            'files': '; '.join(f"{f.get('name', '')} {f.get('sha1', '')}".strip()
@@ -2601,6 +2607,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         # author owes nobody a justification for editing their own work, but
         # the history prevails either way
         why = "The author's own revision." if is_author else reason
+        ensure_member(user)
         log_edits([
             ('run', run_id, field,
              befores.get(field, '(previous value in git history)'),

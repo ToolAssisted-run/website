@@ -17,7 +17,6 @@ import itertools
 import json
 import os
 import pathlib
-import select
 import shutil
 import signal
 import subprocess
@@ -184,7 +183,10 @@ def _prune():
     builds.sort(key=lambda item: item[0], reverse=True)
     keep, kept = set(), 0
     for _mtime, p in builds:
-        is_complete = (p / 'assets' / 'buildstamp.json').is_file()
+        is_complete = (
+            (p / 'assets' / 'buildstamp.json').is_file()
+            and (p / 'sitemap.xml').is_file()
+        )
         if p.name == cur:
             keep.add(p.name)
         elif is_complete and kept < 1:
@@ -209,7 +211,7 @@ def _create_worktree(gitstore, sha):
     """Create or recreate BUILD_TREE under gitstore.lock."""
     shutil.rmtree(BUILD_TREE, ignore_errors=True)
     with gitstore.lock:
-        gitstore.reap_stale_git_locks(max_age=0.0)
+        gitstore.reap_stale_git_locks(max_age=0.0, subdirs=('worktrees',))
         gitstore.sh('git', 'worktree', 'prune', timeout=60)
         gitstore.sh('git', 'worktree', 'add', '-q', '--detach', str(BUILD_TREE), sha, timeout=120)
 

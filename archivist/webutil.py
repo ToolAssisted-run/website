@@ -92,11 +92,17 @@ def read_line_deadline(stream, timeout):
     fd = stream.fileno()
     deadline = time.monotonic() + max(0.05, float(timeout))
     chunks = bytearray()
+    poller = select.poll() if hasattr(select, 'poll') else None
+    if poller is not None:
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
     while True:
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f'timed out reading line after {timeout:.1f}s')
-        ready, _, _ = select.select([fd], [], [], rem)
+        if poller is not None:
+            ready = poller.poll(max(1, int(rem * 1000)))
+        else:
+            ready, _, _ = select.select([fd], [], [], rem)
         if not ready:
             raise TimeoutError(f'timed out reading line after {timeout:.1f}s')
         chunk = os.read(fd, 4096)

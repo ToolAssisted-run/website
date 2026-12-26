@@ -114,6 +114,10 @@ def _sock_is_stale(conn):
     if sock is None:
         return False
     try:
+        if hasattr(select, 'poll'):
+            p = select.poll()
+            p.register(sock.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
+            return bool(p.poll(0))
         r, _, _ = select.select([sock], [], [], 0)
         return bool(r)
     except Exception:                                          # noqa: BLE001
@@ -323,44 +327,6 @@ def create_game_topic(system, slug, title):
         return None
     return None
 
-
-def ensure_topic(run, game_title, system, slug, goal_label, authors, kind='submitted'):
-    """Give a run its discussion topic and remember it on the run.
-
-    Every run needs one, because the site shows the thread on the run page:
-    a run without a topic simply has no discussion. Best effort: a forum
-    hiccup must never cost the archival."""
-    if not DISCOURSE_KEY or run.get('forum'):
-        return None
-    forum = create_run_topic(
-        run['id'], game_title, system, slug, goal_label, authors,
-        kind=kind, imported_source=(run.get('imported') or {}).get('source', ''))
-    if forum:
-        run['forum'] = forum
-        return forum['url']
-    return None
-
-def ensure_game_topic(system, slug, title):
-    """Give a game its anchor topic under its tag, remembered in game.json.
-
-    The tag page is the game's forum home, and a tag only exists once a topic
-    carries it: without an anchor a game had no forum page until its first
-    run, and imported games whose tags Discourse truncated had none at all.
-    Idempotent and best-effort; the caller commits game.json."""
-    if not DISCOURSE_KEY:
-        return None
-    gfile = ARCHIVE / 'games' / system / slug / 'game.json'
-    if not gfile.exists():
-        return None
-    game = json.loads(gfile.read_text())
-    if game.get('forum'):
-        return game['forum'].get('url')
-    forum = create_game_topic(system, slug, game.get('title') or title)
-    if forum:
-        game['forum'] = forum
-        _archive_write_json(gfile, game)
-        return forum['url']
-    return None
 
 def discourse_api(path, method='GET', payload=None, timeout=20, use_circuit=False):
     """Send a Discourse API request and decode its response."""
@@ -863,14 +829,6 @@ def apply_prepared_topics(archive, planned):
                 except (OSError, ValueError):
                     pass
     return made, touched
-
-
-def topics_for_imported(archive, run_ids):
-    """Imported runs are real published works, so they get a discussion topic
-    even while native test submissions deliberately do not."""
-    planned = prepare_imported_topics(archive, run_ids)
-    made, _ = apply_prepared_topics(archive, planned)
-    return made
 
 
 def backfill_missing_topics(max_per_pass=4):

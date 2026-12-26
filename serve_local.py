@@ -37,7 +37,6 @@ except Exception:
     providers = None
 
 DEFAULT_ARCHIVE_CANDIDATES = [
-    pathlib.Path.home() / '~' / 'ToolAssisted-archive',
     pathlib.Path.home() / 'ToolAssisted-archive',
     REPO_ROOT.parent / 'ToolAssisted-archive',
 ]
@@ -64,8 +63,6 @@ def build_site(archive_dir, out_dir):
     print(f"--- Building site from archive: {archive_dir} -> {out_dir} ---")
     env = os.environ.copy()
     env['PYTHONUTF8'] = '1'
-    # Use relative API path for local dev builds so fetches hit localhost
-    env['ARCHIVIST_URL'] = ''
     cmd = [sys.executable, '-X', 'utf8', str(REPO_ROOT / 'generator' / 'build.py'),
            str(archive_dir), str(out_dir)]
     res = subprocess.run(cmd, cwd=REPO_ROOT, env=env)
@@ -77,6 +74,7 @@ def build_site(archive_dir, out_dir):
 
 class DevHandler(http.server.SimpleHTTPRequestHandler):
     mock_user = None
+    archive_dir = None
 
     def __init__(self, *args, directory=None, **kwargs):
         super().__init__(*args, directory=str(directory), **kwargs)
@@ -86,9 +84,14 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
         self.send_header('Pragma', 'no-cache')
         self.send_header('Expires', '0')
-        # Enable CORS for local testing
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Credentials', 'true')
+        # Enable CORS for local testing (echo Origin so credentials remain spec-valid)
+        origin = self.headers.get('Origin')
+        if origin:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Access-Control-Allow-Credentials', 'true')
+            self.send_header('Vary', 'Origin')
+        else:
+            self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, DELETE')
         super().end_headers()
@@ -123,6 +126,18 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
             else:
                 payload = {'loggedIn': False}
             self.wfile.write(json.dumps(payload).encode('utf-8'))
+            return
+
+        if url_path in ('/api/build/wait', '/archivist/api/build/wait'):
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                target = int((qs.get('serial') or ['0'])[0])
+            except ValueError:
+                target = 0
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(json.dumps({'ok': True, 'live': True, 'serial': target}).encode('utf-8'))
             return
 
         if url_path == '/api/encode/check':
@@ -378,6 +393,7 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             resp = {'ok': True, 'id': 'M100055', 'serial': 1076, 'url': '/runs/M100055/'}
             self.wfile.write(json.dumps(resp).encode('utf-8'))
+            return
         # Handle category and subcategory creation
         if url_path == '/api/category/add':
             content_type = self.headers.get('Content-Type', '')
@@ -490,12 +506,8 @@ class DevHandler(http.server.SimpleHTTPRequestHandler):
                         clean_doc[k] = v
 
                 out_str = json.dumps(clean_doc, indent=1, ensure_ascii=False) + '\n'
-                if archive_emu and archive_emu.parent.exists():
-                    archive_emu.write_text(out_str, encoding='utf-8')
                 emu_file.parent.mkdir(parents=True, exist_ok=True)
                 emu_file.write_text(out_str, encoding='utf-8')
-                if src_emu.exists():
-                    src_emu.write_text(out_str, encoding='utf-8')
 
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')

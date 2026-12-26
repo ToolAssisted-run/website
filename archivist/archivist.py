@@ -169,8 +169,6 @@ from forumapi import (
     committee_size,
     count_votes,
     votes_cast,
-    ensure_game_topic,
-    ensure_topic,
     forum_account_exists,
     member_email_masked,
     move_game_tags,
@@ -181,7 +179,6 @@ from forumapi import (
     read_committee_poll,
     send_pm,
     sync_expert_group,
-    topics_for_imported,
     unlock_forum_username,
 )
 
@@ -693,6 +690,9 @@ def build_wait():
     if target <= 0:
         cur = sitebuild.get_last().get('serial') or 0
         return jsonify({'ok': True, 'live': True, 'serial': cur})
+    if not sitebuild.enabled() or (sitebuild.SITE_DIR / '.pause').exists():
+        cur = sitebuild.get_last().get('serial') or 0
+        return jsonify({'ok': True, 'live': False, 'serial': int(cur or 0), 'disabled': True})
     cur = sitebuild.get_last().get('serial') or 0
     if cur >= target:
         return jsonify({'ok': True, 'live': True, 'serial': cur})
@@ -1799,11 +1799,26 @@ def _import_identity():
         return None, fail('cross-origin request refused', 403)
     if not USERNAME_RE.fullmatch(session_name):
         return None, fail('session username is not archive-safe', 400)
-    author_file = ARCHIVE / 'authors' / f'{selfimport.slugify(session_name)}.json'
-    if not author_file.exists():
-        return None, fail('imports are available once you have claimed the identity', 403)
-    author_record = json.loads(author_file.read_text())
-    if not author_record.get('claimed') or author_record.get('username', '').lower() != session_name.lower():
+    authors_dir = ARCHIVE / 'authors'
+    author_file = authors_dir / f'{selfimport.slugify(session_name)}.json'
+    author_record = None
+    if author_file.exists():
+        try:
+            cand = json.loads(author_file.read_text(encoding='utf-8'))
+            if cand.get('claimed') and forum_name(cand.get('username', '')).lower() == session_name.lower():
+                author_record = cand
+        except (OSError, ValueError):
+            pass
+    if author_record is None and authors_dir.is_dir():
+        for p_ in authors_dir.glob('*.json'):
+            try:
+                cand = json.loads(p_.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if cand.get('claimed') and forum_name(cand.get('username', '')).lower() == session_name.lower():
+                author_record = cand
+                break
+    if author_record is None:
         return None, fail('imports are available once you have claimed the identity', 403)
     return author_record['username'], None
 
@@ -1915,13 +1930,26 @@ reading_routes.register(app,
 )
 
 def _drain_and_exit(signum, frame):
-    """Graceful shutdown: finish any active archive write, flush operational
-    state (visits.json), stop persistent helper subprocesses, and wait briefly
-    for any in-flight git sync before exiting."""
+    """Graceful shutdown: wait briefly for any in-flight git sync, finish any
+    active archive write, flush operational state (visits.json), and stop
+    persistent helper subprocesses before exiting.
+
+    Acquires _sync_exec_lock BEFORE lock (matching sync_once's lock order so
+    SIGTERM during git fetch/push cannot AB-BA deadlock), and avoids calling
+    Python's logging module from the signal handler frame."""
     _shutting_down.set()
+    sync_acquired = False
+    try:
+        import gitstore
+        sync_acquired = gitstore._sync_exec_lock.acquire(timeout=15)
+    except Exception:                                          # noqa: BLE001
+        pass
     acquired = lock.acquire(timeout=60)
     if not acquired:
-        LOG.error('shutdown timed out waiting 60s for archive lock; exiting anyway')
+        try:
+            os.write(2, b'archivist: shutdown timed out waiting 60s for archive lock; exiting anyway\n')
+        except OSError:
+            pass
     try:
         _flush_visits_now()
     except Exception:                                          # noqa: BLE001
@@ -1934,12 +1962,15 @@ def _drain_and_exit(signum, frame):
     try:
         import gitstore
         gitstore.close_vhost()
-        if gitstore._sync_exec_lock.acquire(timeout=10):
-            gitstore._sync_exec_lock.release()
     except Exception:                                          # noqa: BLE001
         pass
+    if sync_acquired:
+        try:
+            import gitstore
+            gitstore._sync_exec_lock.release()
+        except Exception:                                      # noqa: BLE001
+            pass
     time.sleep(0.5)
-    logging.shutdown()
     try:
         sys.stdout.flush()
         sys.stderr.flush()

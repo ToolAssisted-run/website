@@ -44,22 +44,11 @@ GIT_SSH = os.environ.get(
 
 DISCOURSE_URL = os.environ.get('DISCOURSE_URL', 'https://forum.toolassisted.run').rstrip('/')
 # Optional local transport for server-to-server Discourse API calls (e.g.
-# http://127.0.0.1:8088 on the VPS so calls skip Cloudflare hairpinning).
+# http://127.0.0.1:8101 on the VPS so calls skip Cloudflare hairpinning).
 # Public URLs stored in the archive always use DISCOURSE_URL.
 DISCOURSE_API_URL = (os.environ.get('DISCOURSE_API_URL') or DISCOURSE_URL).rstrip('/')
 DISCOURSE_API_HOST = (urllib.parse.urlparse(DISCOURSE_URL).netloc
                       if DISCOURSE_API_URL != DISCOURSE_URL else '')
-
-
-def discourse_request(path, data=None, method=None, headers=None):
-    """Build a Request to the Discourse API transport, setting Host when local."""
-    hdrs = dict(headers or {})
-    if DISCOURSE_API_HOST and 'Host' not in hdrs and 'host' not in hdrs:
-        hdrs['Host'] = DISCOURSE_API_HOST
-    if method is None:
-        method = 'POST' if data is not None else 'GET'
-    return urllib.request.Request(f'{DISCOURSE_API_URL}{path}', data=data,
-                                  method=method, headers=hdrs)
 
 # Every outgoing request names the archivist. The forum sits behind Cloudflare
 # since 2026-08-22, whose bot protection answers urllib's default agent
@@ -86,9 +75,9 @@ urllib.request.urlopen = _urlopen_with_user_agent
 DISCOURSE_KEY = os.environ.get('DISCOURSE_KEY', '')
 
 # Admin username sent in Discourse Api-Username headers for governance, 2FA,
-# and username-reservation calls. Defaults to the configured admin user and
-# can be moved to 'system' or a dedicated admin bot via DISCOURSE_ADMIN_USER.
-DISCOURSE_ADMIN_USER = (os.environ.get('DISCOURSE_ADMIN_USER') or 'eien86').strip() or 'system'
+# and username-reservation calls. Defaults to Discourse's built-in 'system'
+# admin account and can be overridden via DISCOURSE_ADMIN_USER.
+DISCOURSE_ADMIN_USER = (os.environ.get('DISCOURSE_ADMIN_USER') or 'system').strip() or 'system'
 
 BOT_USER = 'archivist'          # our own account, never a role holder
 
@@ -105,8 +94,6 @@ DUMPS_DIR = pathlib.Path(os.environ.get('DUMPS_DIR', '/opt/archivist/tasvideos-d
 
 THUMB_FETCH_BASE = os.environ.get('THUMB_FETCH_BASE', 'https://img.youtube.com/vi/')
 
-YT_ID_RE = re.compile(r'(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|youtube\.com/shorts/)([\w-]{6,20})')
-
 # Who a member may be, as the archive will file them: 2 to 30 characters,
 # starting alphanumeric because a name that begins with a dot or a dash is a
 # path that reads as something else.
@@ -118,8 +105,6 @@ YT_ID_RE = re.compile(r'(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/|youtube\.co
 # two different shapes and two different minimums, so some endpoints took a
 # name the acting-identity check had already refused.
 USERNAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{1,29}')
-
-CLAIM_FETCH_BASE = os.environ.get('CLAIM_FETCH_BASE', 'https://tasvideos.org/HomePages/')
 
 SSO_SECRET = os.environ.get('DISCOURSE_CONNECT_SECRET', '')
 
@@ -473,12 +458,6 @@ def attachment_weights_on_disk(path):
     except OSError:
         pass
     return 0, 0
-
-
-def save_weight_on_disk(path):
-    """What an existing save attachment counts toward SAVE_MAX_TOTAL (0 when
-    it is not one, or cannot be read)."""
-    return attachment_weights_on_disk(path)[1]
 
 
 THUMB_MAX = 256 * 1024

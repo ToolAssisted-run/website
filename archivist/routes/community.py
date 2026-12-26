@@ -11,7 +11,7 @@ from identity import roles_suspended
 from gitstore import checkout_branch, commit_push, find_run, lock, refresh_archive
 from notify import member_md, notify_discord
 from records import already_covers, append_role_event, case_derived_status, ensure_member, expert_covers, held_roles, is_committee, is_founder, is_site_expert, load_claims, load_experts, log_deletion, may_decide_claims, next_report_id, proof_used, save_claims, scope_covers, scope_exists, sync_status, valid_scope
-from forumapi import apply_prepared_topics, close_announce_topic, committee_size, count_votes, votes_cast, forum_account_exists, member_email_masked, prepare_imported_topics, publish_group, publish_roles, read_committee_poll, send_pm, sync_expert_group, topics_for_imported, unlock_forum_username
+from forumapi import apply_prepared_topics, close_announce_topic, committee_size, count_votes, votes_cast, forum_account_exists, member_email_masked, prepare_imported_topics, publish_group, publish_roles, read_committee_poll, send_pm, sync_expert_group, unlock_forum_username
 
 
 def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _import_identity, _refresh_dumps, act_common, auth_precheck, pace_gate, request_identity):

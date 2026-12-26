@@ -42,29 +42,36 @@ from identity import (
 from webutil import read_line_deadline, safe_subproc_env
 
 lock = threading.RLock()   # re-entrant: a refresh may be taken inside a locked section
-_sync_exec_lock = threading.Lock()   # serializes sync_once (never held while taking lock)
+# Serializes sync_once; always acquired BEFORE lock when both are needed.
+_sync_exec_lock = threading.Lock()
 
 
-def reap_stale_git_locks(max_age=0.0):
+def reap_stale_git_locks(max_age=0.0, subdirs=None):
     """Remove leftover git *.lock files under ARCHIVE/.git.
 
-    Called unconditionally (max_age=0) at startup before Waitress accepts
-    requests, and after a timed-out git child is killed, so an OOM/SIGKILL
-    crash + 5s systemd restart can never permanently wedge all archive writes.
+    Called unconditionally (max_age=0) at startup before background threads or
+    Waitress start, scoped to worktrees/ when recreating BUILD_TREE, and with a
+    safe age threshold (max_age=300) at runtime so an active concurrent
+    git fetch can never lose a live lock.
     """
     git_dir = ARCHIVE / '.git'
     if not git_dir.is_dir():
         return 0
     now = time.time()
-    candidates = [
-        git_dir / 'index.lock',
-        git_dir / 'HEAD.lock',
-        git_dir / 'packed-refs.lock',
-        git_dir / 'config.lock',
-        git_dir / 'shallow.lock',
-        git_dir / 'objects' / 'info' / 'commit-graph.lock',
-    ]
-    for sub in ('refs', 'worktrees'):
+    candidates = []
+    if subdirs is None:
+        candidates.extend([
+            git_dir / 'index.lock',
+            git_dir / 'HEAD.lock',
+            git_dir / 'packed-refs.lock',
+            git_dir / 'config.lock',
+            git_dir / 'shallow.lock',
+            git_dir / 'objects' / 'info' / 'commit-graph.lock',
+        ])
+        scan_dirs = ('refs', 'worktrees')
+    else:
+        scan_dirs = tuple(subdirs)
+    for sub in scan_dirs:
         base = git_dir / sub
         if base.is_dir():
             try:
@@ -108,8 +115,8 @@ def sh(*args, timeout=60, **kw):
             proc.communicate(timeout=5)
         except Exception:                                      # noqa: BLE001
             pass
-        # Reap any lock file the killed git process just left behind.
-        reap_stale_git_locks(max_age=0.0)
+        # Reap genuinely stale lock files without risking a live concurrent fetch lock.
+        reap_stale_git_locks(max_age=300.0)
         raise subprocess.TimeoutExpired(args, timeout)
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, args, stdout, stderr)
@@ -522,14 +529,6 @@ def duplicate_of(sha1, game_key=None, goal=None, frames=None, authors=None):
     return None, None
 
 
-def _same_run_metadata(run, game_key, goal, frames, authors):
-    """Match an imported movie resaved with different bytes but identical work."""
-    movie = run.get('movie') or {}
-    return (game_key and run.get('game') == game_key
-            and (run.get('category') or {}).get('goal') == goal
-            and movie.get('frames') and movie.get('frames') == frames
-            and authors and {a['user'].lower() for a in run.get('authors', [])} == authors)
-
 def _abandon_unfinished_git_state():
     """Leave no half-finished rebase or merge behind. A conflicted rebase
     would otherwise wedge the checkout: every later request's `checkout -B`
@@ -613,6 +612,7 @@ def checkout_branch():
         sh('git', 'reset', '-q', '--hard', 'HEAD')
         sh('git', 'clean', '-qfd')
         invalidate_index()
+    _distrusted['v'] = False
 
 
 def _is_ancestor(a, b):
@@ -850,15 +850,11 @@ def start_syncer():
     further commit (ten seconds at most) before pushing: somebody liking
     several runs in a row commits each like at once and is never slowed by a
     sync running beside it, and the likes go out together."""
-    # Reap any stale .git/*.lock left behind by an OOM/SIGKILL crash
-    # synchronously BEFORE Waitress begins serving requests, regardless of age.
+    # Reap any stale .git/*.lock left behind by an OOM/SIGKILL crash and apply
+    # repo-local git tuning synchronously under lock BEFORE background threads
+    # or Waitress start.
     with lock:
         reap_stale_git_locks(max_age=0.0)
-
-    def loop():
-        _sync_worker_state['heartbeat'] = time.monotonic()
-        # git's own caches for a large tree, plus gc.auto=0 so `git fetch`
-        # never spawns detached background `git gc` racing gitstore.lock.
         for key, value in (('core.untrackedCache', 'true'),
                            ('fetch.writeCommitGraph', 'true'),
                            ('gc.auto', '0')):
@@ -866,6 +862,9 @@ def start_syncer():
                 sh('git', 'config', key, value, timeout=30)
             except (subprocess.SubprocessError, OSError):
                 pass
+
+    def loop():
+        _sync_worker_state['heartbeat'] = time.monotonic()
         # If local commits survived a restart without reaching GitHub yet,
         # initialize unpushed_since so stuck-sync alerts fire on schedule.
         try:

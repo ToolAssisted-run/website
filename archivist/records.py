@@ -135,6 +135,8 @@ def sync_status(r):
     verification makes it confirmed, which is permanent. Reproduction remains
     a recorded, paid act of assurance, and gates nothing.
     """
+    if r.get('status', {}).get('reproduced') == 'imported':
+        return
     live_r = [a for a in r.get('reproductions', []) if not a.get('invalidated')]
     live_v = [a for a in r.get('verifications', []) if not a.get('invalidated')]
     if not r.get('videoOnly'):

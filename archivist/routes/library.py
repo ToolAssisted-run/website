@@ -10,7 +10,7 @@ from webutil import fail
 from gitstore import checkout_branch, commit_push, lock, refresh_archive
 from notify import member_md, notify_discord
 from records import append_role_event, covers_group, ensure_member, expert_covers, expert_covers_system, held_roles, is_committee, is_site_expert, load_emulators, load_experts, load_groups, log_deletion, log_edit, save_emulators, save_groups
-from forumapi import close_announce_topic, create_game_topic, ensure_game_topic
+from forumapi import close_announce_topic, create_game_topic
 
 
 def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, SYSTEM_FPS_MIN, SYSTEM_KEY, SYSTEM_KEY_MAX, _category_gate, _deletion_gate, auth_precheck, load_systems, notify_edit, option_in, pace_gate, parse_game_property, parse_metric_defs, request_identity, system_key_for):
@@ -1116,7 +1116,6 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
                     paths=['emulators.json', 'edits.json', 'authors'])
 
         return jsonify({'ok': True, 'system': system, 'changed': changed})
-        return True, ()
 
     @app.post('/api/emulators/edit')
     def emulators_edit():
@@ -1132,10 +1131,7 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         dry_run = edit_form.get('dry_run') in ('1', 'true', 'yes')
         refresh_archive()
         with lock:
-            locked_result = _locked_emulators_edit(dry_run, edit_form)
-        if not (isinstance(locked_result, tuple) and len(locked_result) == 2
-                and locked_result[0] is True):
-            return locked_result
+            return _locked_emulators_edit(dry_run, edit_form)
 
 
     def _new_group_games(games, groups_doc):

@@ -6,7 +6,7 @@ import re
 import zipfile
 import providers
 from .catalog import (SYSTEM_NAMES, EXACT_FPS, START_TYPES, HARD_SYSTEMS,
-                      _pub_cache, slugify, disclaimer, strip_judge_text, _zip_movie_sizes,
+                      load_versions, slugify, disclaimer, strip_judge_text, _zip_movie_sizes,
                       pubs_for, archived_sources)
 from settings import MOVIE_RAW_MAX, movie_ext_of, movie_oversize, movie_refusal
 
@@ -136,7 +136,7 @@ def _import_files(sub, notes_md):
     """Build the cartridge file contract using version metadata or notes SHA1."""
     rom_name = sub.get('romName') or sub.get('gameVersion') or ''
     sha1 = ''
-    version_row = _pub_cache.get('versions', {}).get(str(sub.get('gameVersionId') or ''))
+    version_row = load_versions().get(str(sub.get('gameVersionId') or ''))
     if version_row and version_row.get('sha1'):
         sha1 = version_row['sha1'].lower()
     if not sha1:

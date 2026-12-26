@@ -14,6 +14,7 @@ import datetime
 import json
 import pathlib
 import re
+import threading
 import unicodedata
 import urllib.request
 import zipfile
@@ -136,8 +137,6 @@ def strip_judge_text(text):
     return text.rstrip() + '\n', flags
 
 
-import threading
-
 _pub_cache_lock = threading.Lock()
 
 
@@ -155,6 +154,14 @@ def load_pubs(dumps):
                                       if versions_file.exists() else {})
             _pub_cache['mtime'] = mtime
         return _pub_cache['pubs'], _pub_cache['subs']
+
+
+def load_versions(dumps=None):
+    """Thread-safe snapshot of cached game-versions metadata."""
+    if dumps is not None:
+        load_pubs(dumps)
+    with _pub_cache_lock:
+        return dict(_pub_cache.get('versions') or {})
 
 
 def pubs_for(dumps, username):
