@@ -151,7 +151,7 @@ def main():
            and 'mdit_py_plugins' in l and 'waitress' in l
            for l in code) and 'deps_failed' in last, last)
 
-    # ---------- backup and realip script hardening ----------
+    # ---------- backup, monitor, nginx, and systemd hardening ----------
     realip = (VPS / 'cloudflare-realip').read_text(encoding='utf-8')
     ck('cloudflare-realip validates CIDRs and rolls back on nginx -t failure',
        'set -euo pipefail' in realip and 'V4_RE=' in realip and 'V6_RE=' in realip
@@ -160,6 +160,43 @@ def main():
     ck('ship-site-backups verifies bundles and tarballs and never silences tar with || true',
        'bundle verify' in backup and 'tar -tzf' in backup
        and '2>/dev/null || true' not in backup)
+    ck('ship-site-backups uses flock, safe.directory, staged live-state, rclone timeouts, and ops alerts',
+       'flock -n 9' in backup
+       and 'safe.directory=/opt/archivist/archive' in backup
+       and 'LIVE_ROOT=' in backup
+       and 'pack.windowMemory=128m' in backup
+       and 'timeout 1800 rclone copy' in backup
+       and 'OPS_DISCORD_WEBHOOK_URL' in backup)
+    disc_bak = (VPS / 'ship-discourse-backups').read_text(encoding='utf-8')
+    ck('ship-discourse-backups uses flock, local dump check, rclone timeouts, and ops alerts',
+       'flock -n 9' in disc_bak and 'discoursecrypt:' in disc_bak
+       and 'timeout 1800 rclone copy' in disc_bak and 'OPS_DISCORD_WEBHOOK_URL' in disc_bak)
+    monitor = (VPS / 'tar-health-monitor').read_text(encoding='utf-8')
+    ck('tar-health-monitor checks disk, LE certs, AOP CA, archivist, Discourse, backups, and Pages drift',
+       'cloudflare-aop.pem' in monitor and '/api/health' in monitor
+       and '/srv/status' in monitor and 'sitecrypt:' in monitor
+       and 'discoursecrypt:' in monitor and 'github-pages' in monitor
+       and 'OPS_DISCORD_WEBHOOK_URL' in monitor)
+    unit = (VPS / 'archivist.service').read_text(encoding='utf-8')
+    ck('archivist.service enforces memory ceilings, OOM bias, TimeoutStopSec, and ProtectSystem=strict',
+       'MemoryHigh=1200M' in unit and 'MemoryMax=1800M' in unit
+       and 'OOMScoreAdjust=200' in unit and 'TimeoutStopSec=90' in unit
+       and 'ProtectSystem=strict' in unit and '/opt/archivist/state' in unit)
+    nginx_site = (REPO / 'infra' / 'nginx' / 'toolassisted.conf').read_text(encoding='utf-8')
+    nginx_forum = (REPO / 'infra' / 'nginx' / 'forum.conf').read_text(encoding='utf-8')
+    ck('both nginx vhosts serve ACME webroot on both ports 80 and 443',
+       nginx_site.count('location ^~ /.well-known/acme-challenge/') == 2
+       and nginx_site.count('root /var/www/certbot;') == 2
+       and nginx_forum.count('location ^~ /.well-known/acme-challenge/') == 2
+       and nginx_forum.count('root /var/www/certbot;') == 2)
+    ck('forum.conf omits ipv6only=on footgun and disables buffering on /message-bus/',
+       'ipv6only=on' not in nginx_forum
+       and 'location /message-bus/' in nginx_forum
+       and 'proxy_buffering off;' in nginx_forum)
+    restore_doc = (VPS / 'RESTORE.md').read_text(encoding='utf-8')
+    ck('RESTORE.md covers HTTP 526 Pages failover, topics_id_seq bump, failback, and AOP break-glass',
+       'HTTP 526' in restore_doc and 'topics_id_seq' in restore_doc
+       and 'Failback' in restore_doc and 'Break-Glass' in restore_doc)
 
     # ---------- a deploy cuts off no request it need not (issue 117) ----------
     joined = '\n'.join(code)

@@ -1,0 +1,3 @@
+# /etc/cron.d/discourse-backup-ship — ship daily Discourse dumps to encrypted
+# Infomaniak Swiss Backup (discoursecrypt:) after Discourse's 03:3x backup runs.
+30 4 * * * root /usr/local/bin/ship-discourse-backups >> /var/log/discourse-backup-ship.log 2>&1

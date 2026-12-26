@@ -1,0 +1,288 @@
+#!/bin/bash
+# Daily VPS health, certificate, backup freshness, and standby drift monitor.
+# Silent (exit 0) when everything is healthy unless --verbose is passed.
+# Posts a single concise alert to OPS_DISCORD_WEBHOOK_URL (from
+# /etc/archivist.env) and exits non-zero whenever any check fails.
+set -euo pipefail
+
+VERBOSE=0
+SEND_ALERT=1
+for arg in "$@"; do
+    case "$arg" in
+        --verbose|-v) VERBOSE=1 ;;
+        --no-alert) SEND_ALERT=0 ;;
+    esac
+done
+
+exec python3 - "$VERBOSE" "$SEND_ALERT" <<'PY'
+import datetime
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+verbose = sys.argv[1] == '1'
+send_alert = sys.argv[2] == '1'
+USER_AGENT = 'toolAssisted.run-ops/1.0 (+https://toolassisted.run)'
+
+alerts = []
+notes = []
+
+
+def ok(msg):
+    notes.append(f'OK   {msg}')
+
+
+def fail(msg):
+    alerts.append(msg)
+    notes.append(f'FAIL {msg}')
+
+
+def read_env_var(name):
+    env_file = pathlib.Path('/etc/archivist.env')
+    if not env_file.is_file():
+        return ''
+    for raw in env_file.read_text(encoding='utf-8', errors='replace').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        if k.strip() == name:
+            return v.strip().strip('"').strip("'")
+    return ''
+
+
+def check_disk():
+    checked = set()
+    for path in ('/', '/var/tmp'):
+        if not os.path.exists(path):
+            continue
+        st = os.stat(path)
+        if st.st_dev in checked:
+            continue
+        checked.add(st.st_dev)
+        vfs = os.statvfs(path)
+        total = vfs.f_blocks * vfs.f_frsize
+        free = vfs.f_bavail * vfs.f_frsize
+        used_pct = ((total - free) / total * 100.0) if total else 0.0
+        inodes_total = vfs.f_files
+        inodes_free = vfs.f_favail
+        inode_pct = ((inodes_total - inodes_free) / inodes_total * 100.0) if inodes_total else 0.0
+        summary = f'disk {path}: {used_pct:.1f}% space, {inode_pct:.1f}% inodes'
+        if used_pct >= 80.0 or inode_pct >= 80.0:
+            fail(summary + ' (>=80% threshold)')
+        else:
+            ok(summary)
+
+
+def check_cert(label, cert_path, min_days):
+    p = pathlib.Path(cert_path)
+    if not p.is_file():
+        fail(f'cert {label}: missing ({cert_path})')
+        return
+    try:
+        r = subprocess.run(
+            ['openssl', 'x509', '-in', str(p), '-noout', '-enddate'],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception as e:
+        fail(f'cert {label}: openssl error: {e}')
+        return
+    if r.returncode != 0 or 'notAfter=' not in r.stdout:
+        fail(f'cert {label}: unreadable ({r.stderr.strip() or r.stdout.strip()})')
+        return
+    raw = r.stdout.strip().split('notAfter=', 1)[1].strip()
+    try:
+        exp = datetime.datetime.strptime(raw, '%b %d %H:%M:%S %Y %Z').replace(
+            tzinfo=datetime.timezone.utc
+        )
+    except ValueError as e:
+        fail(f'cert {label}: unparseable expiry {raw!r}: {e}')
+        return
+    days_left = (exp - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400.0
+    if days_left < min_days:
+        fail(f'cert {label}: expires in {days_left:.1f}d ({exp.strftime("%Y-%m-%d")}; threshold {min_days}d)')
+    else:
+        ok(f'cert {label}: {days_left:.1f}d remaining ({exp.strftime("%Y-%m-%d")})')
+
+
+def check_archivist():
+    try:
+        req = urllib.request.Request(
+            'http://127.0.0.1:8100/api/health',
+            headers={'User-Agent': USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            status = resp.status
+            body = json.loads(resp.read().decode('utf-8', 'replace'))
+    except urllib.error.HTTPError as e:
+        fail(f'archivist /api/health returned HTTP {e.code}')
+        return
+    except Exception as e:
+        fail(f'archivist /api/health unreachable: {e}')
+        return
+    if status != 200 or not body.get('ok'):
+        fail(f'archivist unhealthy: status={status} degraded={body.get("degraded")}')
+        return
+    degraded = body.get('degraded') or []
+    sync = body.get('sync') or {}
+    unpushed = sync.get('unpushed_since')
+    if unpushed and (time.time() - float(unpushed)) > 1800:
+        mins = int((time.time() - float(unpushed)) / 60)
+        degraded = list(degraded) + [f'unpushed archive commits for {mins}m']
+    if degraded:
+        fail('archivist degraded: ' + '; '.join(str(d) for d in degraded))
+    else:
+        ok(f'archivist healthy (serial={body.get("serial")})')
+
+
+def check_discourse():
+    try:
+        req = urllib.request.Request(
+            'http://127.0.0.1:8101/srv/status',
+            headers={'Host': 'forum.toolassisted.run', 'User-Agent': USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode('utf-8', 'replace').strip()
+            if resp.status == 200 and body == 'ok':
+                ok('discourse /srv/status ok')
+            else:
+                fail(f'discourse /srv/status unexpected: HTTP {resp.status} {body[:60]!r}')
+    except Exception as e:
+        fail(f'discourse /srv/status unreachable: {e}')
+
+
+def check_rclone_freshness(remote, patterns, max_age_hours):
+    if not shutil.which('rclone'):
+        fail(f'backup {remote}: rclone not installed')
+        return
+    try:
+        r = subprocess.run(
+            ['rclone', 'lsjson', remote, '--files-only', '--timeout', '1m', '--contimeout', '20s'],
+            capture_output=True, text=True, timeout=90,
+        )
+    except Exception as e:
+        fail(f'backup {remote}: rclone error: {e}')
+        return
+    if r.returncode != 0:
+        fail(f'backup {remote}: rclone failed: {(r.stderr or r.stdout).strip()[:160]}')
+        return
+    try:
+        items = json.loads(r.stdout or '[]')
+    except Exception as e:
+        fail(f'backup {remote}: invalid rclone lsjson output: {e}')
+        return
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for label, prefix, suffix in patterns:
+        newest = None
+        newest_name = ''
+        for it in items:
+            name = it.get('Name') or ''
+            if prefix and not name.startswith(prefix):
+                continue
+            if suffix and not name.endswith(suffix):
+                continue
+            mod = it.get('ModTime') or ''
+            try:
+                dt = datetime.datetime.fromisoformat(mod.replace('Z', '+00:00'))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+            except ValueError:
+                continue
+            if newest is None or dt > newest:
+                newest = dt
+                newest_name = name
+        if newest is None:
+            fail(f'backup {remote} ({label}): no matching files found')
+            continue
+        age_h = (now - newest).total_seconds() / 3600.0
+        if age_h > max_age_hours:
+            fail(f'backup {remote} ({label}): newest {newest_name} is {age_h:.1f}h old (>{max_age_hours}h)')
+        else:
+            ok(f'backup {remote} ({label}): {newest_name} ({age_h:.1f}h old)')
+
+
+def check_pages_standby():
+    try:
+        req = urllib.request.Request(
+            'https://api.github.com/repos/ToolAssisted-run/website/deployments?environment=github-pages&per_page=1',
+            headers={'Accept': 'application/vnd.github+json', 'User-Agent': USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            deps = json.loads(resp.read().decode('utf-8', 'replace'))
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):
+            ok(f'pages standby check skipped (GitHub API rate-limited HTTP {e.code})')
+            return
+        fail(f'pages standby API check failed: HTTP {e.code}')
+        return
+    except Exception as e:
+        ok(f'pages standby API unreachable (transient): {e}')
+        return
+    if not deps:
+        fail('pages standby: no github-pages deployments found')
+        return
+    created = deps[0].get('created_at') or ''
+    try:
+        dep_dt = datetime.datetime.fromisoformat(created.replace('Z', '+00:00'))
+    except ValueError:
+        fail(f'pages standby: unparseable deployment time {created!r}')
+        return
+    age_h = (datetime.datetime.now(datetime.timezone.utc) - dep_dt).total_seconds() / 3600.0
+    if age_h > 48.0:
+        fail(f'pages standby stale: last github-pages deploy was {age_h:.1f}h ago (>48h; check cron/dispatch token)')
+    else:
+        ok(f'pages standby fresh: last deploy {age_h:.1f}h ago')
+
+
+def post_alert(lines):
+    webhook = read_env_var('OPS_DISCORD_WEBHOOK_URL')
+    if not webhook:
+        return
+    body = '**VPS health monitor alert**\n' + '\n'.join(f'- {line}' for line in lines)
+    req = urllib.request.Request(
+        webhook,
+        data=json.dumps({'content': body[:1900]}).encode('utf-8'),
+        headers={'Content-Type': 'application/json', 'User-Agent': USER_AGENT},
+        method='POST',
+    )
+    try:
+        urllib.request.urlopen(req, timeout=15).close()
+    except Exception as e:
+        print(f'tar-health-monitor: failed to post ops webhook: {e}', file=sys.stderr)
+
+
+check_disk()
+check_cert('toolassisted.run', '/etc/letsencrypt/live/toolassisted.run/fullchain.pem', 21)
+check_cert('forum.toolassisted.run', '/etc/letsencrypt/live/forum.toolassisted.run/fullchain.pem', 21)
+check_cert('cloudflare-aop-ca', '/etc/nginx/certs/cloudflare-aop.pem', 90)
+check_archivist()
+check_discourse()
+check_rclone_freshness(
+    'sitecrypt:',
+    [('archive', 'archive-', '.bundle'), ('state', 'state-', '.tar.gz')],
+    36.0,
+)
+check_rclone_freshness(
+    'discoursecrypt:',
+    [('discourse', '', '.tar.gz')],
+    36.0,
+)
+check_pages_standby()
+
+if verbose or alerts:
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    print(f'=== tar-health-monitor {stamp} ===')
+    for line in notes:
+        print(line)
+
+if alerts:
+    if send_alert:
+        post_alert(alerts)
+    sys.exit(1)
+PY

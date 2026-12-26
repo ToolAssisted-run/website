@@ -1,0 +1,13 @@
+# /etc/logrotate.d/toolassisted — bound custom ops cron logs.
+/var/log/site-backup-ship.log
+/var/log/discourse-backup-ship.log
+/var/log/tar-health-monitor.log {
+    weekly
+    rotate 8
+    maxsize 20M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}

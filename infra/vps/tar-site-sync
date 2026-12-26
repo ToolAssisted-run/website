@@ -186,6 +186,8 @@ if [ "$deps_failed" -ne 0 ]; then
 fi
 
 # 3. Install the nginx configuration atomically with test + rollback.
+# Ensure the ACME HTTP-01 webroot directory exists for Certbot --webroot.
+install -d -m 755 -o root -g root /var/www/certbot
 nginx_failed=0
 nginx_src=/opt/archivist/website/infra/nginx
 declare -A nginx_dst=(

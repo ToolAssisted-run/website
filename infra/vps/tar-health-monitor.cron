@@ -1,0 +1,3 @@
+# /etc/cron.d/tar-health-monitor — daily VPS disk, TLS cert, archivist,
+# Discourse, encrypted backup freshness, and Pages standby drift monitor.
+15 6 * * * root /usr/local/bin/tar-health-monitor >> /var/log/tar-health-monitor.log 2>&1

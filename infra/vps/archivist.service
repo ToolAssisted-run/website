@@ -1,0 +1,35 @@
+# /etc/systemd/system/archivist.service — toolAssisted.run archivist intake service.
+# Runs unprivileged as `archivist` with explicit memory ceilings and OOM score
+# bias so a transient build or upload spike never OOM-kills Discourse PostgreSQL.
+[Unit]
+Description=toolAssisted.run archivist intake service
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=archivist
+Group=archivist
+WorkingDirectory=/opt/archivist
+EnvironmentFile=/etc/archivist.env
+ExecStart=/usr/bin/python3 /opt/archivist/archivist.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+
+# Memory protection: throttle at 1200M, hard-cap at 1800M, prefer reaping
+# archivist over Discourse PostgreSQL under host memory pressure.
+MemoryHigh=1200M
+MemoryMax=1800M
+OOMScoreAdjust=200
+
+# Filesystem & privilege sandboxing. Dash-prefixed ReadWritePaths tolerate
+# optional/legacy paths before migration into /opt/archivist/state.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/archivist/archive /opt/archivist/site -/opt/archivist/state -/opt/archivist/tasvideos-dumps -/opt/archivist/.cache -/opt/archivist/visits.json -/opt/archivist/visits.json.bak -/opt/archivist/notify-spool.json
+
+[Install]
+WantedBy=multi-user.target

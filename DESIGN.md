@@ -1877,19 +1877,21 @@ archivist, module responsibilities). What matters designwise:
   terminates TLS (certbot) and serves three things: `toolassisted.run`
   statically from `/opt/archivist/site/current` (the archivist's freshest
   build; **`infra/nginx/` IS the live configuration** and the deploy installs
-  it: `tar-site-sync` copies the two vhosts, the hardening and shared
-  `/archivist/` proxy snippets (`hardening.conf`,
+  it: `tar-site-sync` creates `/var/www/certbot`, copies the two vhosts, the
+  hardening and shared `/archivist/` proxy snippets (`hardening.conf`,
   `tar-archivist-locations.conf`), and the gzip and rate-limit conf.d files
   into place, runs `nginx -t`, captures any stderr and puts the previous files
   back if the test fails and exits non-zero so CI says so, and reloads only
-  when something changed. It therefore carries certbot's directives verbatim,
-  because the file has to be installable; a `certbot --nginx` reconfiguration
-  has to be committed back or the next deploy undoes it, and
-  `cloudflare-realip.conf` is left out because cron owns it. `toolassisted.conf`
-  blocks dotfiles except `/.well-known/`, and `tar-archivist-locations.conf`
-  scopes 120 m upload limits and long timeouts strictly to upload, inspection
-  and import routes, defaults all other `/archivist/` routes to 2 m / 30 s,
-  and replaces client-supplied `X-Forwarded-For` with `$remote_addr`),
+  when something changed. Both vhosts serve `/.well-known/acme-challenge/` from
+  `/var/www/certbot` on **both ports 80 and 443** so `certbot renew --webroot`
+  rotates TLS certificates cleanly behind Cloudflare's "Always Use HTTPS"
+  without rewriting the nginx vhosts, while `cloudflare-realip.conf` is left
+  out because cron owns it. `toolassisted.conf` blocks dotfiles except
+  `/.well-known/`, `forum.conf` disables proxy buffering with a 120 s read
+  timeout on `/message-bus/`, and `tar-archivist-locations.conf` scopes 120 m
+  upload limits and long timeouts strictly to upload, inspection and import
+  routes, defaults all other `/archivist/` routes to 2 m / 30 s, and replaces
+  client-supplied `X-Forwarded-For` with `$remote_addr`),
   `forum.toolassisted.run` proxied over HTTP/1.1 keep-alive (`upstream
   tar_discourse`, HTTP/2 on 443) to the Docker Discourse in socketed mode
   (`web.socketed.template.yml`, unix socket, no ports, plus a loopback-only
@@ -1925,9 +1927,13 @@ archivist, module responsibilities). What matters designwise:
   bypass Cloudflare's edge and WAF. No
   cache rules are needed: pages answer `Cache-Control: no-cache` (never
   cached at the edge), versioned assets carry `?v=`, and JSON is not in the
-  edge's default cacheable set, so `buildstamp.json` stays live. certbot
-  renews through the proxy (HTTP-01 passes). The Pages standby is
-  unaffected: swapping the proxied A records to GitHub's still works.
+  edge's default cacheable set, so `buildstamp.json` stays live. Certbot renews
+  via `--webroot -w /var/www/certbot` served on both ports 80 and 443 so
+  HTTP-01 succeeds even behind "Always Use HTTPS" or gray-clouded direct origin
+  traffic. On emergency failover to the GitHub Pages standby after >90 days on
+  the VPS, temporarily relaxing Cloudflare SSL mode from *Full (strict)* to
+  *Full* avoids HTTP 526 while GitHub Pages re-issues its custom-domain
+  certificate (`infra/vps/RESTORE.md`).
 - **Hardening headers** on both surfaces: nginx serves the site with
   nosniff, `X-Frame-Options: DENY`, a referrer policy, a frame-ancestors /
   object-src / base-uri CSP (a full CSP is impractical with inline scripts
@@ -2011,24 +2017,36 @@ archivist, module responsibilities). What matters designwise:
   dormant. If dispatches ever stop, deploys degrade silently to the
   six-hourly rebuild: check the token first. The retired FTP_* secrets are
   deleted from both repos (values survive in the operator's local netrc).
-- **Backups: one snapshot restores 100% of the site** (scripts and
-  `RESTORE.md` in `infra/vps/`). Two crons ship to encrypted Infomaniak Swiss
-  Backup rclone crypt remotes (config in root's `rclone.conf` on the VPS; keep
-  the crypt passphrases / `rclone.conf` backed up offline in the operator's
-  password manager): Discourse dumps daily (04:30, `ship-discourse-backups` →
-  `discoursecrypt:`, 30-day retention; 5 kept locally), and the whole site's
-  state daily (04:45, `ship-site-backups` → `sitecrypt:`, 30-day retention): staged on disk-backed
-  `/var/tmp`, creating and verifying (`git bundle verify`, `tar -tzf`) a
+- **Backups, monitoring, and host hygiene: one snapshot restores 100% of the
+  site** (tracked scripts, systemd unit, logrotate/journald/Docker templates,
+  and `RESTORE.md` in `infra/vps/`). `archivist.service` runs unprivileged as
+  `archivist` under `ProtectSystem=strict` with `TimeoutStopSec=90`,
+  `MemoryHigh=1200M`, `MemoryMax=1800M`, and `OOMScoreAdjust=200` (protecting
+  Discourse PostgreSQL from build/upload spikes), writing mutable operational
+  files atomically under `/opt/archivist/state`. Two `flock`-serialized crons
+  ship to encrypted Infomaniak Swiss Backup rclone crypt remotes (config in
+  root's `rclone.conf` on the VPS; keep an offline copy plus a sealed Committee
+  escrow copy): Discourse dumps daily (04:30, `ship-discourse-backups` →
+  `discoursecrypt:`, verifying a fresh local `.tar.gz` dump exists, bounded by
+  explicit timeouts, 30-day retention; 5 kept locally), and the whole site's
+  state daily (04:45, `ship-site-backups` → `sitecrypt:`, 30-day retention):
+  staged on disk-backed `/var/tmp` (reaping stale staging dirs >24h), creating
+  and verifying (`git -c safe.directory=... bundle verify`, `tar -tzf`) a
   full-history git bundle of the archive, one of the website repo, and a state
-  tarball carrying mandatory and optional operational files (visits, spool,
-  claims), the archivist env and deploy keys, `authorized_keys`, nginx vhosts,
-  snippets and certificates, cron files, managed `/usr/local/bin/` scripts, and
-  Discourse `app.yml`; failures abort before uploading or pruning older
-  snapshots. The TASVideos corpus (2.3 GB; also mirrored to a private GitHub
-  repo, refreshed daily at 05:17 by the only cron that ever touches
-  tasvideos.org) ships as a verified weekly bundle (Mondays → `corpuscrypt:`,
-  21-day retention). Ship logs are silent on success; verify with `rclone ls`,
-  not the log.
+  tarball carrying mandatory and optional operational files (copying mutable
+  live files from `/opt/archivist/state` into staging before `tar` so live
+  writes never cause `tar` exit 1), the archivist env and deploy keys,
+  `authorized_keys`, nginx vhosts, snippets, and AOP certificates, cron files,
+  managed `/usr/local/bin/` scripts, and Discourse `app.yml`; failures abort
+  before uploading or pruning older snapshots and alert the private
+  `OPS_DISCORD_WEBHOOK_URL` channel. Daily bundles are deleted before Mondays'
+  verified TASVideos corpus bundle (`-c pack.windowMemory=128m -c pack.threads=1`
+  → `corpuscrypt:`, 21-day retention). A daily `tar-health-monitor` cron (06:15
+  UTC) checks disk and inode usage (<80%), Let's Encrypt cert expiry (<21d),
+  Cloudflare AOP CA expiry (<90d), local `/api/health`, Discourse `/srv/status`,
+  encrypted Swiss Backup freshness (<36h), and GitHub Pages standby drift
+  (<48h), alerting `OPS_DISCORD_WEBHOOK_URL` on any fault. Logrotate,
+  `journald` (500 MB / 30d cap), and Docker `json-file` limits cap disk growth.
 - **History is rewritten only deliberately, for records about people**, and
   a force push is always a human hand, never tooling (the auto-mode
   classifier blocks it by design). After any rewrite: GitHub keeps old

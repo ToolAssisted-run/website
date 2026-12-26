@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ship the WHOLE site's state to Infomaniak Swiss Backup (encrypted rclone
 # remotes), verifying every git bundle and tarball before uploading and before
-# pruning older snapshots.
+# pruning older snapshots. Alerts OPS_DISCORD_WEBHOOK_URL on any failure.
 #
 # Layout on the encrypted remotes:
 #   sitecrypt:   archive-YYYY-MM-DD.bundle      daily, kept 30d
@@ -10,52 +10,123 @@
 #   corpuscrypt: tasvideos-YYYY-MM-DD.bundle    Mondays, kept 21d
 set -euo pipefail
 
+# Prevent overlapping runs from doubling /var/tmp usage or racing rclone.
+exec 9>/run/ship-site-backups.lock
+if ! flock -n 9; then
+    echo "backup: another ship-site-backups run is already active; exiting" >&2
+    exit 1
+fi
+
 DAY=$(date -u +%F)
+STAGE="init"
+
+alert_ops() {
+    local msg="$1"
+    python3 - "$msg" <<'PY' || true
+import json, pathlib, sys, urllib.request
+env_file = pathlib.Path('/etc/archivist.env')
+webhook = ''
+if env_file.is_file():
+    for raw in env_file.read_text(encoding='utf-8', errors='replace').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        if k.strip() == 'OPS_DISCORD_WEBHOOK_URL':
+            webhook = v.strip().strip('"').strip("'")
+            break
+if not webhook:
+    sys.exit(0)
+req = urllib.request.Request(
+    webhook,
+    data=json.dumps({'content': sys.argv[1][:1900]}).encode('utf-8'),
+    headers={
+        'Content-Type': 'application/json',
+        'User-Agent': 'toolAssisted.run-ops/1.0 (+https://toolassisted.run)',
+    },
+    method='POST',
+)
+urllib.request.urlopen(req, timeout=15).close()
+PY
+}
+
+# Reap orphaned staging directories older than 24h left by a prior OOM/SIGKILL.
+find /var/tmp -maxdepth 1 -mindepth 1 -type d -name 'site-backup.*' -mtime +1 -exec rm -rf {} + 2>/dev/null || :
+
 # Stage on /var/tmp (disk-backed) rather than /tmp (which may be a small tmpfs).
 WORK=$(mktemp -d /var/tmp/site-backup.XXXXXX)
-trap 'rm -rf "$WORK"' EXIT
+LIVE_ROOT="$WORK/live-root"
+mkdir -p "$LIVE_ROOT"
+
+cleanup() {
+    local rc=$?
+    rm -rf "$WORK"
+    if [ "$rc" -ne 0 ]; then
+        echo "backup: failed at stage '$STAGE' (exit $rc)" >&2
+        alert_ops "**VPS backup failure** (\`ship-site-backups\`): failed at stage \`$STAGE\` (exit $rc) on $DAY"
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT
 
 # 1. Archive bundle: every run, note, and byte of git history.
-git -C /opt/archivist/archive bundle create -q "$WORK/archive-$DAY.bundle" --all
-git -C /opt/archivist/archive bundle verify -q "$WORK/archive-$DAY.bundle"
+STAGE="archive-bundle"
+git -c safe.directory=/opt/archivist/archive -C /opt/archivist/archive \
+    bundle create -q "$WORK/archive-$DAY.bundle" --all
+git -c safe.directory=/opt/archivist/archive -C /opt/archivist/archive \
+    bundle verify -q "$WORK/archive-$DAY.bundle"
 
 # 2. Website bundle: generator, archivist, and infra configs as deployed.
-git -C /opt/archivist/website bundle create -q "$WORK/website-$DAY.bundle" --all
-git -C /opt/archivist/website bundle verify -q "$WORK/website-$DAY.bundle"
+STAGE="website-bundle"
+git -c safe.directory=/opt/archivist/website -C /opt/archivist/website \
+    bundle create -q "$WORK/website-$DAY.bundle" --all
+git -c safe.directory=/opt/archivist/website -C /opt/archivist/website \
+    bundle verify -q "$WORK/website-$DAY.bundle"
 
 # 3. Host state tarball (SECRETS included — shipped ONLY to encrypted sitecrypt:).
 # Mandatory items must exist; optional items are included whenever present.
+STAGE="state-tarball"
 required_paths=(
     /etc/archivist.env
     /etc/systemd/system/archivist.service
     /opt/archivist/deploy_key
     /opt/archivist/deploy_key.pub
+    /home/ubuntu/.ssh/authorized_keys
     /etc/nginx/sites-available
     /etc/nginx/conf.d
     /etc/nginx/snippets
+    /etc/nginx/certs
     /etc/letsencrypt
     /var/discourse/containers/app.yml
     /usr/local/bin/tar-site-sync
     /usr/local/bin/ship-site-backups
     /usr/local/bin/cloudflare-realip
+    /usr/local/bin/ship-discourse-backups
 )
 optional_paths=(
-    /opt/archivist/visits.json
-    /opt/archivist/notify-spool.json
-    /opt/archivist/claims.json
     /opt/archivist/website_deploy_key
     /opt/archivist/website_deploy_key.pub
     /opt/archivist/backup_key
     /opt/archivist/backup_key.pub
     /opt/archivist/backup_key_rw
     /opt/archivist/backup_key_rw.pub
-    /home/ubuntu/.ssh/authorized_keys
-    /etc/nginx/certs
     /etc/cron.d/discourse-backup-ship
     /etc/cron.d/site-backup-ship
     /etc/cron.d/tasvideos-backup-refresh
     /etc/cron.d/cloudflare-realip
-    /usr/local/bin/ship-discourse-backups
+    /etc/cron.d/tar-health-monitor
+    /etc/logrotate.d/toolassisted
+    /etc/systemd/journald.conf.d/toolassisted.conf
+    /usr/local/bin/tar-health-monitor
+)
+# Mutable operational files are copied into $LIVE_ROOT first so concurrent
+# archivist writes never cause tar to abort with "file changed as we read it".
+mutable_paths=(
+    /opt/archivist/state
+    /opt/archivist/visits.json
+    /opt/archivist/visits.json.bak
+    /opt/archivist/notify-spool.json
+    /opt/archivist/claims.json
 )
 
 tar_inputs=()
@@ -75,21 +146,51 @@ for p in "${optional_paths[@]}"; do
     [ -e "$p" ] && tar_inputs+=("$p")
 done
 
-# Never silence tar failures: a corrupt state backup must never upload or prune good ones.
-tar -czf "$WORK/state-$DAY.tar.gz" --absolute-names "${tar_inputs[@]}"
-tar -tzf "$WORK/state-$DAY.tar.gz" >/dev/null
+live_tar_args=()
+for p in "${mutable_paths[@]}"; do
+    if [ -e "$p" ]; then
+        rel="${p#/}"
+        mkdir -p "$LIVE_ROOT/$(dirname "$rel")"
+        cp -a "$p" "$LIVE_ROOT/$rel"
+        live_tar_args+=("$rel")
+    fi
+done
 
-# Upload first; only prune snapshots older than 30d after upload succeeds.
-rclone copy "$WORK" sitecrypt: --transfers 2 --log-level ERROR
-rclone delete sitecrypt: --min-age 30d --log-level ERROR || true
+# Never silence tar failures: a corrupt state backup must never upload or prune good ones.
+if [ "${#live_tar_args[@]}" -gt 0 ]; then
+    tar -czf "$WORK/state-$DAY.tar.gz" --absolute-names "${tar_inputs[@]}" -C "$LIVE_ROOT" "${live_tar_args[@]}"
+else
+    tar -czf "$WORK/state-$DAY.tar.gz" --absolute-names "${tar_inputs[@]}"
+fi
+tar -tzf "$WORK/state-$DAY.tar.gz" >/dev/null
+rm -rf "$LIVE_ROOT"
+
+# Upload daily artifacts first; only prune snapshots older than 30d after upload succeeds.
+STAGE="rclone-sitecrypt"
+daily_summary=$(ls -sh1 "$WORK/archive-$DAY.bundle" "$WORK/website-$DAY.bundle" "$WORK/state-$DAY.tar.gz" | awk '{print $1 " " $2}' | sed "s|$WORK/||g" | tr '\n' ' ')
+timeout 1800 rclone copy "$WORK" sitecrypt: \
+    --transfers 2 --timeout 5m --contimeout 30s --retries 3 --low-level-retries 5 --log-level ERROR
+timeout 600 rclone delete sitecrypt: --min-age 30d --timeout 5m --contimeout 30s --log-level ERROR || :
+
+# Free daily staging files BEFORE creating the large Monday TASVideos corpus bundle.
+rm -f "$WORK/archive-$DAY.bundle" "$WORK/website-$DAY.bundle" "$WORK/state-$DAY.tar.gz"
 
 # 4. Weekly TASVideos import corpus (~2.3 GB, mirrored to private GitHub too).
+corpus_summary=""
 if [ "$(date -u +%u)" = 1 ] && [ -d /opt/archivist/tasvideos-dumps/.git ]; then
+    STAGE="corpus-bundle"
     corpus_bundle="$WORK/tasvideos-$DAY.bundle"
-    git -C /opt/archivist/tasvideos-dumps bundle create -q "$corpus_bundle" --all
-    git -C /opt/archivist/tasvideos-dumps bundle verify -q "$corpus_bundle"
-    rclone copy "$corpus_bundle" corpuscrypt: --transfers 1 --log-level ERROR
-    rclone delete corpuscrypt: --min-age 21d --log-level ERROR || true
+    git -c safe.directory=/opt/archivist/tasvideos-dumps \
+        -c pack.windowMemory=128m -c pack.threads=1 \
+        -C /opt/archivist/tasvideos-dumps bundle create -q "$corpus_bundle" --all
+    git -c safe.directory=/opt/archivist/tasvideos-dumps \
+        -C /opt/archivist/tasvideos-dumps bundle verify -q "$corpus_bundle"
+    corpus_summary=$(ls -sh1 "$corpus_bundle" | awk '{print $1 " " $2}' | sed "s|$WORK/||g")
+    STAGE="rclone-corpuscrypt"
+    timeout 2400 rclone copy "$corpus_bundle" corpuscrypt: \
+        --transfers 1 --timeout 5m --contimeout 30s --retries 3 --low-level-retries 5 --log-level ERROR
+    timeout 600 rclone delete corpuscrypt: --min-age 21d --timeout 5m --contimeout 30s --log-level ERROR || :
 fi
 
-echo "$DAY shipped: $(ls -sh1 "$WORK" | tail -n +2 | tr '\n' ' ')"
+STAGE="done"
+echo "$DAY shipped: ${daily_summary}${corpus_summary}"
