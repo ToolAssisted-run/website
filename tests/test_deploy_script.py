@@ -111,9 +111,13 @@ def main():
        and any('restore_archivist_code' in l for l in code))
     ck('deploy aborts before stopping archivist when pip dependencies fail',
        any('aborting deploy before stopping archivist' in l for l in code))
-    ck('deploy cleans up stale deleted top-level .py files and stale git locks while stopped',
+    ck('deploy cleans up stale deleted top-level .py files, package dirs, and stale git locks while stopped',
        any('for installed_py in /opt/archivist/*.py' in l for l in code)
+       and any('for installed_pkg in /opt/archivist/*/' in l for l in code)
        and any('.git/index.lock' in l for l in code))
+    ck('deploy snapshots installed packages and resets website checkout on rollback',
+       any('git -C "$website" reset -q --hard "$code_before"' in l for l in code)
+       and any('cp -a "/opt/archivist/$pkg_name" "$code_backup/$pkg_name"' in l for l in code))
     ck('deploy re-execs itself on self-update after closing flock fd',
        any('exec 9>&-' in l for l in code)
        and any('TAR_SYNC_REEXEC=1' in l for l in code))
@@ -129,8 +133,12 @@ def main():
        "node-version: '24'" in wf and 'npm ci --prefix website/tests/layout-deps' in wf)
     ck('CI advances pages-green tag only on tested main runs and resolves it on content deploys',
        'refs/tags/pages-green' in wf and 'mark-green:' in wf)
-    ck('CI passes exact tested SHA to sync-vps and fails when VPS_SYNC_KEY is missing',
-       'sync ${TARGET_SHA}' in wf and 'VPS_SYNC_KEY secret is missing' in wf)
+    ck('CI passes exact tested SHA to sync-vps, gates deploys to main, cleans up sync_key, and fails when VPS_SYNC_KEY is missing',
+       'sync ${TARGET_SHA}' in wf and 'VPS_SYNC_KEY secret is missing' in wf
+       and wf.count("github.ref == 'refs/heads/main'") >= 2
+       and "trap 'rm -f sync_key known_hosts' EXIT" in wf
+       and r'tools/golden_diff\.py' in wf
+       and 'test_derivation.py archive' in wf)
     ck('CI enforces built site size budget and reports failures to ops webhook',
        'size_mb' in wf and 'OPS_DISCORD_WEBHOOK_URL' in wf)
     ck('Dependabot keeps pinned GitHub Actions SHAs and layout deps fresh',
@@ -178,10 +186,11 @@ def main():
        and 'discoursecrypt:' in monitor and 'github-pages' in monitor
        and 'OPS_DISCORD_WEBHOOK_URL' in monitor)
     unit = (VPS / 'archivist.service').read_text(encoding='utf-8')
-    ck('archivist.service enforces memory ceilings, OOM bias, TimeoutStopSec, and ProtectSystem=strict',
+    ck('archivist.service enforces memory ceilings, OOM bias, TimeoutStopSec, capabilities, syscall filter, and ProtectSystem=strict',
        'MemoryHigh=1200M' in unit and 'MemoryMax=1800M' in unit
        and 'OOMScoreAdjust=200' in unit and 'TimeoutStopSec=90' in unit
-       and 'ProtectSystem=strict' in unit and '/opt/archivist/state' in unit)
+       and 'ProtectSystem=strict' in unit and '/opt/archivist/state' in unit
+       and 'CapabilityBoundingSet=' in unit and 'SystemCallFilter=@system-service' in unit)
     nginx_site = (REPO / 'infra' / 'nginx' / 'toolassisted.conf').read_text(encoding='utf-8')
     nginx_forum = (REPO / 'infra' / 'nginx' / 'forum.conf').read_text(encoding='utf-8')
     ck('both nginx vhosts serve ACME webroot on both ports 80 and 443',
@@ -342,6 +351,90 @@ def main():
                       'archive_strays && echo "nothing to say"\n')
         ck('a host with no archive checkout has none either',
            'nothing to say' in done.stdout, done.stdout + done.stderr)
+
+    # ---------- functional test of tar-health-monitor ISO-8601 & 503 parsing ----------
+    import datetime as _dt
+    import http.server as _hs
+    import json as _json
+    import threading as _th
+    import urllib.request as _ur
+
+    hm_py = monitor.split("<<'PY'\n", 1)[1].split('\ncheck_disk()', 1)[0]
+    hm_ns = {'__name__': 'tar_health_monitor_mod'}
+    orig_argv = sys.argv[:]
+    try:
+        sys.argv = ['tar-health-monitor', '1', '0']
+        exec(compile(hm_py, str(VPS / 'tar-health-monitor'), 'exec'), hm_ns)   # noqa: S102 — test harness
+    finally:
+        sys.argv = orig_argv
+
+    state = {'status': 200, 'body': {'ok': True, 'serial': 10, 'sync': {}}}
+
+    class _HealthHandler(_hs.BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = _json.dumps(state['body']).encode('utf-8')
+            self.send_response(state['status'])
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    hsrv = _hs.ThreadingHTTPServer(('127.0.0.1', 0), _HealthHandler)
+    hport = hsrv.server_address[1]
+    _th.Thread(target=hsrv.serve_forever, daemon=True).start()
+    orig_urlopen = _ur.urlopen
+
+    def _redirect_urlopen(req, *a, **kw):
+        url = req.full_url if hasattr(req, 'full_url') else str(req)
+        if '127.0.0.1:8100' in url:
+            req = _ur.Request(url.replace('127.0.0.1:8100', f'127.0.0.1:{hport}'),
+                              headers=dict(req.header_items()) if hasattr(req, 'header_items') else {})
+        return orig_urlopen(req, *a, **kw)
+
+    try:
+        hm_ns['urllib'].request.urlopen = _redirect_urlopen
+        now_utc = _dt.datetime.now(_dt.timezone.utc)
+        # 1. Recent ISO-8601 unpushed_since (5m ago) -> OK, must not raise ValueError
+        hm_ns['notes'].clear()
+        hm_ns['alerts'].clear()
+        state['status'] = 200
+        state['body'] = {
+            'ok': True, 'serial': 11,
+            'sync': {'unpushed_since': (now_utc - _dt.timedelta(minutes=5)).strftime('%Y-%m-%dT%H:%M:%SZ')},
+        }
+        hm_ns['check_archivist']()
+        ck('tar-health-monitor parses recent ISO-8601 unpushed_since without crashing',
+           not hm_ns['alerts'] and any('healthy' in r for r in hm_ns['notes']),
+           str(hm_ns['alerts'] or hm_ns['notes']))
+
+        # 2. Stale ISO-8601 unpushed_since (2h ago) -> FAIL with minutes reported
+        hm_ns['notes'].clear()
+        hm_ns['alerts'].clear()
+        state['body'] = {
+            'ok': True, 'serial': 12,
+            'sync': {'unpushed_since': (now_utc - _dt.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')},
+        }
+        hm_ns['check_archivist']()
+        ck('tar-health-monitor flags stale ISO-8601 unpushed_since (>30m)',
+           len(hm_ns['alerts']) == 1 and 'unpushed archive commits' in hm_ns['alerts'][0],
+           str(hm_ns['alerts']))
+
+        # 3. HTTP 503 with JSON degraded reasons -> FAIL includes degraded details
+        hm_ns['notes'].clear()
+        hm_ns['alerts'].clear()
+        state['status'] = 503
+        state['body'] = {'ok': False, 'degraded': ['sitebuild thread dead']}
+        hm_ns['check_archivist']()
+        ck('tar-health-monitor surfaces degraded details from HTTP 503 /api/health',
+           len(hm_ns['alerts']) == 1 and '503' in hm_ns['alerts'][0]
+           and 'sitebuild thread dead' in hm_ns['alerts'][0],
+           str(hm_ns['alerts']))
+    finally:
+        hm_ns['urllib'].request.urlopen = orig_urlopen
+        hsrv.shutdown()
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)

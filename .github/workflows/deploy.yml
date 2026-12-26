@@ -68,7 +68,7 @@ jobs:
           fi
           changed=$(git diff --name-only "$BEFORE" "$sha")
           echo "$changed"
-          if echo "$changed" | grep -qE '^(archivist/|generator/|assets/|tests/|infra/|\.github/|\.htaccess|requirements-lock\.txt)'; then
+          if echo "$changed" | grep -qE '^(archivist/|generator/|assets/|tests/|infra/|\.github/|\.htaccess|requirements-lock\.txt|tools/golden_diff\.py)'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
@@ -155,7 +155,7 @@ jobs:
         run: python3 website/tests/test_movieparse.py
 
       - name: Derivation tests
-        run: python3 website/tests/test_derivation.py
+        run: python3 website/tests/test_derivation.py archive
 
       - name: Security tests
         if: needs.scope.outputs.archivist == 'true'
@@ -290,6 +290,7 @@ jobs:
   sync-vps:
     needs: [scope, test, test-archivist]
     if: ${{ !cancelled()
+        && github.ref == 'refs/heads/main'
         && github.event_name != 'schedule'
         && github.event.inputs.reason != 'archive-content'
         && needs.scope.result == 'success'
@@ -314,8 +315,9 @@ jobs:
             exit 1
           fi
           install -m 600 /dev/null sync_key
-          printf '%s\n' "$KEY" > sync_key
           install -m 600 /dev/null known_hosts
+          trap 'rm -f sync_key known_hosts' EXIT
+          printf '%s\n' "$KEY" > sync_key
           if [ -n "$KNOWN_HOSTS" ]; then
             printf '%s\n' "$KNOWN_HOSTS" > known_hosts
           else
@@ -346,6 +348,7 @@ jobs:
   deploy:
     needs: [scope, test, test-archivist]
     if: ${{ !cancelled()
+        && (github.event_name == 'schedule' || github.event.inputs.reason == 'archive-content' || github.ref == 'refs/heads/main')
         && (needs.scope.result == 'success' || needs.scope.result == 'skipped')
         && (needs.test.result == 'success' || needs.test.result == 'skipped')
         && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped') }}

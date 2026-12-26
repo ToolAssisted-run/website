@@ -152,6 +152,8 @@ a request is about.
 | a page's data | `generator/views/<family>.py` (no markup, ever) |
 | a page's markup | `generator/templates/<page>.html`, shared bits in `_*.html` macros |
 | HTML helpers templates call | `generator/render.py` (registered safe; `tpl()`, `page()`, `json_blob()`) |
+| incremental build cache, warm worker, blurhash | `generator/buildcache.py`, `generator/worker.py`, `generator/fast_blurhash.py` |
+| emulator & core catalogs | `assets/emulators.json`, `assets/cores.json` |
 | shared client behaviour | `assets/app.js` (page-agnostic only) |
 | one page's behaviour | `assets/page-<family>.js`, an ES module importing from `./app.js` |
 | styles | tokens and shared components in `assets/style.css`; a page's own rules in `assets/page-<family>.css`; a rare feature's in its own file; linked by the view's `styles=[...]` |
@@ -164,7 +166,7 @@ a request is about.
 | the notes language | `archivist/markup.py` (one renderer, used by the generator and previews); `archivist/notes_upgrade.py`; `archivist/wikitext/` for the older dialect |
 | video hosts | `archivist/providers.py` |
 | what the archive accepts | the archive repo's `validate.py` and `schema/*.schema.json` |
-| nginx, server scripts, backups | `infra/nginx/`, `infra/vps/` |
+| nginx, server scripts, backups, health monitor, restore runbook | `infra/nginx/`, `infra/vps/` (`tar-site-sync`, `tar-health-monitor`, `RESTORE.md`) |
 | the forum's look | `infra/discourse-theme/` |
 | one-off and maintenance scripts | `tools/` |
 | the CI pipeline | `.github/workflows/deploy.yml` |
@@ -185,15 +187,18 @@ Example: the home page is `generator/views/home.py`,
   take the archive path as their first argument and copy its `validate.py`
   and `schema/`.
 
-**Dependencies** (the CI list is the authority):
-- Python 3.10+ with `flask jsonschema pillow numpy markdown-it-py
-  mdit-py-plugins linkify-it-py` (Flask brings Jinja2).
-- Node 20+ on `PATH`. Without it `tests/test_output.py` falls back to a
+**Dependencies** (the CI list and `requirements-lock.txt` are the authority):
+- Python 3.12+ (CI pins 3.12) with the hash-locked packages in
+  `requirements-lock.txt` (`flask`, `waitress`, `jsonschema`, `pillow`,
+  `numpy`, `markdown-it-py`, `mdit-py-plugins`, `linkify-it-py`; Flask
+  brings Jinja2).
+- Node 24+ on `PATH`. Without it `tests/test_output.py` falls back to a
   string heuristic and reports about ten false failures in untouched
   scripts.
 - Biome at the version `biome.json` names (2.5.11 at the time of writing).
-- A headless Chrome or Chromium for layout tests and screenshots
-  (`tests/test_layout.py` drives one through `puppeteer-core`).
+- A headless Chrome or Chromium plus `puppeteer-core` (locked in
+  `tests/layout-deps/package-lock.json`) for layout tests and screenshots
+  (`tests/test_layout.py`).
 - If your harness gives the process a temporary `HOME`, user-site packages
   vanish: run Flask-using suites with
   `PYTHONPATH=$(python3 -m site --user-site)`.
@@ -243,8 +248,7 @@ unanchored `pkill -f "http.server 8791"` also matches the shell running it.
 7. **Commit** (§7 for the message style).
 8. **Fetch, rebase, push.** Other contributors and their agents push to
    `main` too. `git fetch` and `git rebase origin/main` before pushing;
-   check first that no earlier push's CI run is still queued or running
-   (§8.3).
+   keep deploy concurrency and scope diffs in mind (§8.3).
 9. **Ship first, test alongside.** The maintainer reviews the live site
    and wants changes there quickly; CI runs the full suites and a red run
    never deploys. So push, then run the suites relevant to the change
@@ -359,25 +363,38 @@ public logs carry attribution). Keep copy and mock-ups consistent with it.
 
 ### 8.1 What CI does (`.github/workflows/deploy.yml`)
 
-- **scope** diffs the push against the previous one and decides which
-  suites the push needs (code, archivist, layout).
+- **scope** diffs the push against the previous one, records the exact
+  tested `website_sha`, and decides which suites the push needs (code,
+  archivist, layout).
 - **test** runs the fast suites against a fresh checkout of archive
-  `main`: generator, output invariants, validator negatives, movie
-  parsers, derivations, notes language, preview parity, news feed,
-  video platforms, layout (real Chrome, when layout files changed), client
+  `main`: generator, incremental build, output invariants, validator
+  negatives, movie parsers, derivations (with validator case parity),
+  notes language (`test_markup.py`, `test_notes_upgrade.py`,
+  `test_wikitext.py`), preview parity, blurhash, news feed, video
+  platforms, layout (real Chrome, when layout files changed), client
   runtime, deploy script, and security and robustness when the archivist
   changed.
 - **test-archivist** runs the archivist end to end (real git commits
   against a sandboxed archive), in parallel, when the archivist or its
   harness changed.
-- **sync-vps** then runs the server's one deploy command through a
-  forced-command key: pull, install, restart only if code changed; the
-  restart's startup build republishes the site.
-- **deploy** builds the site, refuses an incomplete build, and publishes
-  the Pages standby.
+- **mark-green** fast-forwards the `pages-green` tag on `main` once every
+  required test job passes, so archive-content dispatches and scheduled
+  rebuilds always deploy a CI-verified website commit rather than raw
+  untested `main`.
+- **sync-vps** then runs the server's forced-command deploy script with
+  that exact tested SHA (`sync ${TARGET_SHA}`): pull, pin, install
+  hash-locked deps, update nginx/scripts, restart only if code changed,
+  verify `/api/health` (auto-rolling back on failure), and check live
+  chrome on `https://toolassisted.run/`.
+- **deploy** builds the site from the verified SHA, enforces the Pages
+  size budget, refuses an incomplete build, and publishes the Pages
+  standby.
+- **notify-failure** posts to the private `OPS_DISCORD_WEBHOOK_URL`
+  channel if any job fails.
 - Archive content changes dispatch the same workflow
-  (`reason=archive-content`), which skips the tests by design; a
-  six-hourly schedule is the safety net.
+  (`reason=archive-content`), which skips the tests and `sync-vps` by
+  design (the VPS already rebuilt locally) and rebuilds the Pages standby
+  from `pages-green`; a six-hourly schedule is the safety net.
 
 ### 8.2 Watching a run
 
@@ -396,15 +413,15 @@ gh run view <id> --log-failed | grep -E 'FAIL|Error' | head
 Done means every job is `success` (or `skipped` by scope) and the change is
 visible on the live site.
 
-### 8.3 The queue trap
+### 8.3 Deploy concurrency and scope diffs
 
-The workflow's concurrency group keeps at most one run waiting. A second
-push while one run is waiting **cancels the waiting one**, and the next
-run's scope diff starts from the cancelled commit, so that commit's changes
-are never scoped by anybody. If the cancelled commit touched the archivist
-and the newer one does not, the archivist suite is skipped and untested
-code deploys. So: do not push while an earlier push's run is queued or
-in progress, unless you have checked it covers what yours needs.
+Concurrency is scoped to the deploy jobs (`mark-green`, `sync-vps`, and
+`deploy`, never cancelling in-progress deploys) rather than the whole
+workflow, so archive-content dispatches never cancel queued push test
+runs, and `mark-green` guarantees standby rebuilds only publish a
+CI-verified commit (`pages-green`). Avoid stacking rapid back-to-back code
+pushes while an earlier run is still in progress when you need a clean
+per-push scope diff; let the run finish or push related commits together.
 
 ### 8.4 Local suites
 

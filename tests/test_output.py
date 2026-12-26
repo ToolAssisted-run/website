@@ -29,14 +29,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import mkarchive  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-if len(sys.argv) > 1:
-    REAL_ARCHIVE = pathlib.Path(sys.argv[1])
-elif (pathlib.Path.home() / 'ToolAssisted-archive').exists():
-    REAL_ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
-elif (pathlib.Path.home() / '~' / 'ToolAssisted-archive').exists():
-    REAL_ARCHIVE = pathlib.Path.home() / '~' / 'ToolAssisted-archive'
-else:
-    REAL_ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
+REAL_ARCHIVE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path.home() / 'ToolAssisted-archive'
 
 # Element ids and storage keys app.js looks up; each must exist in the built
 # site (or in style.css) or the feature is silently dead.
@@ -673,7 +666,7 @@ def main():
            'href="../systems/"' in all_html[out / 'games' / 'index.html'])
         # ---------- browse by tool (#104) ----------
         tool_of_ = dict(re.findall(r'"id": ?"(M9001\d\d)".*?"tool": ?"([^"]*)"', browse))
-        tool_select_ = re.search(r'<select id="btool">(.*?)</select>', browse, re.S)
+        tool_select_ = re.search(r'<select id="btool"[^>]*>(.*?)</select>', browse, re.S)
         tool_options_ = dict(re.findall(r'<option value="([^"]*)">([^<]*)</option>',
                                         tool_select_.group(1) if tool_select_ else ''))
         ck('browse offers a tool to filter by', bool(tool_select_) and '' in tool_options_,
@@ -1802,25 +1795,23 @@ console.log(JSON.stringify(res));
 
         # ---------- phase C: the real archive ----------
         if REAL_ARCHIVE.exists():
+            import os
             existing_build = None
-            for candidate in (REPO / 'stage-build', REPO / 'site-build'):
-                if (candidate / 'index.html').is_file() and (candidate / 'runs').is_dir():
-                    existing_build = candidate
-                    break
+            if os.environ.get('REUSE_LOCAL_BUILD') == '1':
+                for candidate in (REPO / 'stage-build', REPO / 'site-build'):
+                    if (candidate / 'index.html').is_file() and (candidate / 'runs').is_dir():
+                        existing_build = candidate
+                        break
             if existing_build:
                 real_out = existing_build
                 r = subprocess.CompletedProcess(args=[], returncode=0, stdout='', stderr='')
             else:
                 real_out = td / 'out-real'
-                r = build(REAL_ARCHIVE, real_out, ref='staging')
+                r = build(REAL_ARCHIVE, real_out, ref='main')
             ck('real-archive build succeeds', r.returncode == 0, r.stderr[-400:])
             if r.returncode == 0:
-                # the hosting plan is a hard 10 MB; a deploy that overruns it
-                # fails halfway through the upload, which is a far worse way to
-                # find out than a red test
                 built = 0
                 page_bytes = 0
-                import os
                 for root, dirs, files in os.walk(real_out):
                     for f in files:
                         sz = os.path.getsize(os.path.join(root, f))

@@ -10,8 +10,9 @@ ToolAssisted-run/archive  (a plain git repo of facts: runs, games, roles…)
         │ reads                  │ writes (logged, validated commits)
         ▼                        │
   the generator            the archivist
-  (static site,            (Flask service on the VPS:
-   GitHub Pages)            intake, acts, moderation)
+  (static site on VPS      (Flask/Waitress service on the VPS:
+   origin behind nginx +    intake, acts, moderation,
+   GitHub Pages standby)    warm local site rebuilds)
         ▲                        ▲
         │ pages + JSON blobs     │ JSON API (session or key)
         └──────── the browser ───┘
@@ -33,21 +34,28 @@ never derived state** (who verified what, when; never "this run is ranked").
   checkout that persists them.
 
 **View** — how it looks.
-- `assets/app.js`, page-specific `assets/page-*.js`, `assets/style.css`, and
-  page-specific `assets/page-*.css`: the frontend, real files, shipped verbatim (except the `ENCODE_HOSTS`/
-  `ENCODE_NAMES` provider substitution, applied to whichever script actually
-  names them). `app.js` is shared and page-agnostic only (nav, account menu,
-  view-as, the type-to-find picker, busy/note/mark, file rows, the metrics
-  editor); every page family's own behavior is a real ES module of its own
-  (`page-home.js`, `page-library.js`, `page-run.js`, `page-game-edit.js`,
+- `assets/app.js`, page-specific `assets/page-*.js` (and `notes-formatting.js`),
+  `assets/style.css`, and page-specific `assets/page-*.css` (and
+  `notes-formatting.css`): the frontend, real files, shipped directly with
+  `ENCODE_HOSTS`/`ENCODE_NAMES` provider substitution, `?v=<build>` query
+  rewriting on relative ES module imports (so browsers never mix stale
+  cached modules across builds), and `.gz` precompression for nginx
+  `gzip_static`. `app.js` is shared and page-agnostic only (nav, account
+  menu, view-as, the type-to-find picker, busy/note/mark, file rows, the
+  metrics editor, navbar instant search); every page family's own behavior
+  is a real ES module of its own (`page-home.js`, `page-library.js`,
+  `page-run.js`, `page-run-video-float.js`, `page-game-edit.js`,
   `page-submit.js`, `page-create.js`, `page-panels.js`, `page-member.js`,
-  `page-import.js`), each with an explicit `import { … } from './app.js'` for
-  the shared bindings it uses and wired in by the generator's `scripts=` on
-  the templates that need it. Similarly, `style.css` carries shared design tokens,
+  `page-import.js`, `page-claim.js`, `page-contribute.js`, `page-search.js`,
+  `page-system.js`, `page-tools.js`, `page-core.js`, `notes-formatting.js`),
+  each with an explicit `import { … } from './app.js'` for the shared
+  bindings it uses and wired in by the generator's `scripts=` on the
+  templates that need it. Similarly, `style.css` carries shared design tokens,
   chrome, components, and layout; page-exclusive rules live in dedicated per-page
-  stylesheets (`page-search.css`, `page-submit.css`, `page-game-edit.css`,
-  `page-run.css`, `page-tools.css`, `page-system.css`,
-  `page-import.css`, `page-game.css`) and feature stylesheets (`page-run-video-float.css`),
+  stylesheets (`page-home.css`, `page-search.css`, `page-submit.css`,
+  `page-game-edit.css`, `page-run.css`, `page-tools.css`, `page-system.css`,
+  `page-import.css`, `page-game.css`, `page-contribute.css`) and feature
+  stylesheets (`page-run-video-float.css`, `notes-formatting.css`),
   wired in by `styles=` on `page()`. Client code reads embedded `application/json`
   blobs and talks to the archivist's JSON API; it never scrapes pages.
 - `generator/templates/*.html`: the markup, Jinja2, one template per page
@@ -69,12 +77,13 @@ never derived state** (who verified what, when; never "this run is ranked").
   `generator/buildcache.py` (cross-build content-addressed caches and per-page
   hardlink reuse) and `generator/worker.py` (persistent warm worker driven by
   `archivist/sitebuild.py`).
-- `archivist/archivist.py`: the executable Flask entrypoint, response hooks
-  and startup workers. `archivist/routes/` groups JSON endpoints by feature;
-  routes validate requests, drive the layers and answer JSON. Request helpers
-  shared by route families stay separate from the records they write. The
-  layers import only upward (settings → webutil → identity → gitstore →
-  notify → records → forumapi), never the controller.
+- `archivist/archivist.py`: the executable Flask/Waitress entrypoint,
+  response hooks and startup workers. `archivist/routes/` groups JSON
+  endpoints by feature; routes validate requests, drive the layers and
+  answer JSON. Request helpers shared by route families stay separate from
+  the core service modules (`settings`, `webutil`, `forumapi`, `identity`,
+  `gitstore`, `notify`, `records`, `sitebuild`), which never import the
+  Flask controller.
 - `archivist/markup.py` is the one renderer of the notes language (run
   notes, rules, act notes) for the generator and the archivist's previews;
   `archivist/notes_upgrade.py` upgrades older-dialect notes on edit and

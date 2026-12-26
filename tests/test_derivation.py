@@ -11,7 +11,7 @@ Also checks that the two independent implementations of case resolution — the
 archivist's and the archive validator's — agree over an exhaustive enumeration.
 A divergence there means the archivist pushes archives its own CI rejects.
 
-Usage: tests/test_derivation.py
+Usage: tests/test_derivation.py [real_archive_dir]
 """
 import datetime
 import hashlib
@@ -30,7 +30,8 @@ import mkarchive  # noqa: E402
 REPO = pathlib.Path(__file__).resolve().parent.parent
 # the archivist's derivations live in its records layer since the MVC split
 ARCHIVIST = REPO / 'archivist' / 'records.py'
-VALIDATOR = pathlib.Path.home() / 'ToolAssisted-archive' / 'validate.py'
+ARCHIVE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path.home() / 'ToolAssisted-archive'
+VALIDATOR = ARCHIVE / 'validate.py'
 
 # weights mirrored from generator/build.py; if they change there, these
 # expectations must be updated deliberately (that is the point)
@@ -791,6 +792,9 @@ def main():
                    {'user': 'b', 'reaffirm': False}]}) == 'upheld')
             ck('a case with no votes yet stays open',
                a_fn({'verifiers': ['a', 'b'], 'reaffirmations': []}) == 'open')
+        elif os.environ.get('CI'):
+            ck('case parity prerequisites present in CI', False,
+               f'archivist={ARCHIVIST.exists()} validator={VALIDATOR.exists()} ({VALIDATOR})')
         else:
             print('SKIP case parity (archivist or validator not found)')
 

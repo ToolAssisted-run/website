@@ -4,9 +4,9 @@
 Spins up a scratch bare git remote (seeded from a real archive checkout plus a
 synthetic native run), launches archivist.py against it on a local port, and
 exercises every endpoint: submit, reproduce, verify, dispute cases, the claim
-flow (against a mock homepage server), expert invalidation/ratification, and
-the DiscourseConnect consumer (by forging correctly-signed provider
-responses). Finally validates the pushed archive state with validate.py.
+flow, expert invalidation and batch edits, and the DiscourseConnect consumer
+(by forging correctly-signed provider responses). Finally validates the pushed
+archive state with validate.py.
 
 Requires flask importable (pip install --target and PYTHONPATH work fine).
 Usage: tests/test_archivist.py [real_archive_dir]
@@ -33,14 +33,7 @@ import urllib.request
 import zipfile
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-if len(sys.argv) > 1:
-    ARCHIVE = pathlib.Path(sys.argv[1])
-elif (pathlib.Path.home() / 'ToolAssisted-archive').exists():
-    ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
-elif (pathlib.Path.home() / '~' / 'ToolAssisted-archive').exists():
-    ARCHIVE = pathlib.Path.home() / '~' / 'ToolAssisted-archive'
-else:
-    ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
+ARCHIVE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path.home() / 'ToolAssisted-archive'
 PNG = b'\x89PNG\r\n\x1a\n' + b'\0' * 50
 KEY = 'testkey'
 

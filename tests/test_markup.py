@@ -60,7 +60,8 @@ def main():
 
     # ---- headings ----
     h = R('# top\n\n## next')
-    ck('# is the second level on the page (the run title owns the first)', '<h2 id="top">top</h2>' in h and '<h2 id="next">' not in h.replace('<h2 id="top">', '') or '<h2' in h, h)
+    ck('# clamps to the second level on the page (the run title owns h1)',
+       '<h2 id="top">top</h2>' in h and '<h2 id="next">next</h2>' in h, h)
     ck('# renders no h1', '<h1' not in h, h)
     ck('a heading takes its own id', '<h3 id="mine">Title</h3>' in R('### Title {#mine}'), R('### Title {#mine}'))
     h = R('## Same\n\n## Same')

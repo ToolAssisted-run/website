@@ -270,7 +270,7 @@ the person). The Committee's own poll route stands beside it. This is a
 deliberate reading, not an oversight; do not re-flag it.
 
 **The panels**, reached from the account menu, each shown only to holders:
-`/expert/` (your scopes, appoint, step down, pending ratifications, annul),
+`/expert/` (your scopes, appoint, step down, annul),
 `/committee/` (open claims with masked emails, whole-site-expert appointment,
 record a Committee poll decision), `/founder/` (seat/unseat Committee). Panels
 run on need-to-know: no roster tables to browse.
@@ -550,9 +550,11 @@ list's title links to the runs list sorted the same way (`browse/?sort=`
 the newer arrival as here, and keeps the order in its address), and so does
 its tile for a reader without scripting (with it, a press that asks for a
 new tab still opens the list). The lists ship their first seven cards and
-the tile in the page; the rest is written in order as files of ready-made
-cards (`assets/shelves/<list>/<n>.json`, 84 cards each, starting with the
-run under the tile), read one after another as far as the reader goes.
+the tile in the page; the rest (capped at 840 cards per list, i.e. 10 pages
+of 84 cards each; the full list lives at `browse/`) is written in order as
+files of ready-made cards (`assets/shelves/<list>/<n>.json`, 84 cards each,
+starting with the run under the tile), read one after another as far as the
+reader goes.
 
 **Random picks** (home page) is the grid for the runs the others never
 reach: Most liked and Most viewed only show what already has attention, so a
@@ -898,18 +900,24 @@ git; nothing converts runs in bulk.
   endpoints gone, UI gone, and nothing in the archive ever used it.
 - **The game editor** (`/games/<key>/edit/`, linked from the game page's
   Expert menu, revealed only to covering experts, enforced server-side):
-  identity (rename, thumbnail) and the **category manager**: one card per
-  option with label, rule and metric definitions edited in place (public
-  reason required), unused options deletable (a category with runs in it is 
-  their home and cannot be deleted), new options simply added.
-  Thumbnail uploads are guided toward 16:9 and prepared in
-  the browser: contributors may apply a locked 16:9 crop, otherwise the
-  client uploads the largest centered 16:9 crop. The archivist's existing
-  image validation and size cap remain the backend guard; it does not
-  letterbox or pillarbox uploads. Endpoints:
-  `/api/category/add` (option_key field: 'key' is the auth field) and
-  `/api/category/delete`; every act lands in edits.json. The editor carries
-  no governance acts: deletion lives on the game page's Expert menu alone.
+  edits one local draft of the whole game record (title, thumbnail, game
+  properties, categories with their rules, metrics, subcategories, and the
+  order of both levels; unused categories are deletable while categories
+  holding runs stay protected). Thumbnail uploads are guided toward 16:9
+  and prepared in the browser: experts may apply a locked 16:9 crop,
+  otherwise the client uploads the largest centered 16:9 crop (validated
+  and size-capped server-side without letterboxing or pillarboxing).
+  Nothing writes until the single **Save all changes** at the bottom, which
+  submits the draft's ordered operations atomically to
+  `POST /api/game/edit-batch` under one public reason (falling back to the
+  individual endpoints like `/api/category/add` and `/api/category/delete`
+  only for direct API callers): all operations validate in memory before
+  any file changes, record individual per-field entries in `edits.json`,
+  and land as one archive commit, one validation, and one site rebuild. If
+  any operation fails, nothing is committed and the draft stays intact. The
+  page shows "N changes pending: …" as you go, guards the tab against
+  leaving with unsaved changes, and carries no governance acts (game
+  deletion lives on the game page's Expert menu alone).
 - Every game and group page ends with the **Expert menu** (§9) holding the
   governance acts for those entitled; content editing lives on the editor.
 - **The game log** (`/games/<key>/logs/`, linked from the game page header and the
@@ -934,7 +942,7 @@ to the game's community server; only `discord.gg/…` and
 wiki or leaderboard), **rta** (where the real-time records live, e.g.
 speedrun.com) and **rules** (game-wide rules, the notes language up to 2000
 characters, composed above every category's own rule in View rules; #64). They are set at creation by whoever creates the game,
-and afterwards by a covering expert or an editor through the game editor,
+and afterwards by a covering expert through the game editor,
 one logged edit per field; an empty value clears the field.
 
 **Who speaks for a game shows closest scope first** (#65): the game page's
@@ -974,20 +982,6 @@ archivist renames its forum tag to the new address, or merges the old tag
 into the new one when that exists already. Links to the old folder on
 GitHub, in forum posts written before a move, stop resolving; the site's
 own old address keeps forwarding.
-
-### The game editor
-
-`/games/<key>/edit/` (covering experts) edits one local draft
-of the whole record (title, thumbnail, properties, categories with their
-rules, metrics, subcategories, and the order of both levels) and writes
-nothing until the single **Save all changes** at the bottom. Save submits
-the draft's ordered operations atomically to `POST /api/game/edit-batch`
-under one public reason: all operations validate in memory before any file
-changes, write individual per-field entries to `edits.json` in one batch,
-and land as one archive commit, one validation, and one site rebuild. If
-any operation fails, nothing is committed and the draft stays intact.
-The page shows "N changes pending: …" as you go and guards the tab against
-leaving with unsaved changes. Category cards span the page.
 
 ### Per-category metrics (shipped 2026-08-20)
 
@@ -1364,38 +1358,44 @@ archivist, module responsibilities). What matters designwise:
   Identity: session first, shared key + explicit username as operator
   fallback; cookie-authenticated writes are CSRF-guarded by Origin. Reads
   refresh the checkout at most every 20 s; role projections reconcile to the
-  forum every 600 s. Reached publicly through the forum's nginx at
-  `https://forum.toolassisted.run/archivist/`; nginx terminates TLS and
-  proxies to the service over the loopback, so 8100 is neither public nor
-  encrypted and the service holds no certificate. **It runs unprivileged**,
+  forum every 600 s. Reached publicly at same-origin
+  `https://toolassisted.run/archivist/` (and also proxied on
+  `https://forum.toolassisted.run/archivist/` for SSO/compat); nginx
+  terminates TLS and proxies to the Waitress server over the loopback
+  (`127.0.0.1:8100`), so 8100 is neither public nor encrypted and the
+  service holds no certificate. **It runs unprivileged**,
   as the system user `archivist` under a systemd sandbox (`ProtectSystem=
   strict`, an empty `CapabilityBoundingSet`, `SystemCallFilter=@system-
   service`; exposure 1.7). It parses untrusted uploads in 25+ binary formats,
   so a parser bug has to cost a service rather than the machine: the archive,
-  the built site and its own state files are all it can write, and its code
-  is root-owned and read-only to it. Its `archivist.py` remains the executable Flask entrypoint;
+  the built site and its own state directory (`/opt/archivist/state`) are
+  all it can write, and its code is root-owned and read-only to it. Its
+  `archivist.py` remains the executable Flask/Waitress entrypoint;
   feature-grouped endpoints live in `archivist/routes/`. Movie parsers,
   notes rendering and the consenting-member import flow use their own
   same-named Python packages while retaining their existing public imports.
 - **Run visit counters are operational state, not archive facts**: the run
   page's script POSTs `/api/visit` (no auth; a visit is anonymous, and
-  counting from the script keeps plain crawlers out), the archivist tallies
-  into `visits.json` **beside** the checkout (`VISITS_FILE`; never inside
-  it, where refresh's `git clean` would erase it), and the page shows the
-  number live in a small grey eye badge in the header chips. Best-effort by
-  design: no dedup, lost on VPS loss, never committed.
+  counting from the script keeps plain crawlers out), the archivist
+  deduplicates per visitor IP per run per hour in a bounded in-memory map
+  (never storing addresses on disk), tallies into `visits.json` inside
+  `/opt/archivist/state/` (`VISITS_FILE`; backed up daily in the encrypted
+  state tarball, never committed to git), and the page shows the number live
+  in a small grey eye badge in the header chips.
 - **The generator** builds the whole site from the archive checkout
   (`generator/build.py <archive> <out>`; `ARCHIVE_REF` names the branch in
-  links). Frontend is real files, shipped verbatim (except the
-  `ENCODE_HOSTS`/`ENCODE_NAMES` provider-name substitution, applied to
-  whichever script actually names them): `assets/app.js` is the **shared,
-  page-agnostic** ES module every page loads (nav, account menu, view-as,
-  the type-to-find picker, clickable table rows, the busy/note/mark helpers,
-  file rows, the metrics editor, navbar instant search) — every page-specific behavior it used to carry has
-  moved out into a real per-page module (`assets/page-home.js`,
-  `page-library.js`, `page-run.js`, `page-game-edit.js`, `page-submit.js`,
+  links). Frontend is real files, shipped with `ENCODE_HOSTS`/`ENCODE_NAMES`
+  provider substitution, `?v=` query rewriting on relative ES imports, and
+  `.gz` precompression for nginx `gzip_static`: `assets/app.js` is the
+  **shared, page-agnostic** ES module every page loads (nav, account menu,
+  view-as, the type-to-find picker, clickable table rows, the busy/note/mark
+  helpers, file rows, the metrics editor, navbar instant search); every
+  page-specific behavior lives in a real per-page module
+  (`assets/page-home.js`, `page-library.js`, `page-run.js`,
+  `page-run-video-float.js`, `page-game-edit.js`, `page-submit.js`,
   `page-create.js`, `page-panels.js`, `page-member.js`, `page-import.js`,
-  `page-search.js`),
+  `page-claim.js`, `page-contribute.js`, `page-search.js`, `page-system.js`,
+  `page-tools.js`, `page-core.js`, `notes-formatting.js`),
   each declared through the page renderer's `scripts=` and each importing
   the shared bindings it needs with an explicit `import … from './app.js'`
   (all in `assets/`, so the import resolves the same regardless of how
@@ -1926,8 +1926,9 @@ archivist, module responsibilities). What matters designwise:
   `infra/vps/RESTORE.md`), rejecting direct-to-origin HTTPS connections that
   bypass Cloudflare's edge and WAF. No
   cache rules are needed: pages answer `Cache-Control: no-cache` (never
-  cached at the edge), versioned assets carry `?v=`, and JSON is not in the
-  edge's default cacheable set, so `buildstamp.json` stays live. Certbot renews
+  cached at the edge), `assets/buildstamp.json` answers
+  `Cache-Control: no-store` explicitly, versioned assets carry `?v=` with
+  `immutable`, and unversioned JSON stays uncached at the edge. Certbot renews
   via `--webroot -w /var/www/certbot` served on both ports 80 and 443 so
   HTTP-01 succeeds even behind "Always Use HTTPS" or gray-clouded direct origin
   traffic. On emergency failover to the GitHub Pages standby after >90 days on
@@ -2005,8 +2006,11 @@ archivist, module responsibilities). What matters designwise:
   last fallback, and the hosting console is the way in if sshd itself will not
   start.
 - **Secrets** (never committed): `/etc/archivist.env` on the VPS
-  (`SUBMIT_KEY`, `DISCOURSE_*`, `SESSION_SECRET`, `SSO`, `DISCORD_WEBHOOK_URL`,
-  `GITHUB_HOOK_SECRET`, `GIT_SSH_COMMAND`, `ARCHIVIST_BRANCH=main`,
+  (`SUBMIT_KEY`, `DISCOURSE_*` including `DISCOURSE_API_URL=http://127.0.0.1:8101`
+  and `DISCOURSE_ADMIN_USER=system`, `SESSION_SECRET`, `SSO_SECRET`,
+  `DISCORD_WEBHOOK_URL`, `OPS_DISCORD_WEBHOOK_URL`, `GITHUB_HOOK_SECRET`,
+  `DISCOURSE_WEBHOOK_SECRET`, `GIT_SSH_COMMAND`, `ARCHIVIST_BRANCH=main`,
+  `SITE_OUT_DIR`, `SITE_BUILD_TREE`, `VISITS_FILE`, `NOTIFY_SPOOL`,
   `LEGACY_SITE_URL`: not a secret, but host configuration that keeps a name
   out of the code); deploy keys under
   `/opt/archivist/`; `ARCHIVE_ACTION_WRITE_SECRET` on the archive repo — a
@@ -2104,11 +2108,13 @@ to 2; registration stays open by principle (§1.5).
   (scratch local bare remotes), never call external services (local mock
   servers; notification waits set to 0). The CI test job holds no
   credentials by construction.
-- `tests/` holds ~16 suites (the notes language and its upgrade among them:
-  `test_markup.py`, `test_notes_upgrade.py`; generator rendering, output invariants,
-  validator negatives, movie parsers, derivations, archivist end-to-end,
-  security, robustness, preview parity, client runtime against real page
-  DOM, layout in real Chrome, providers, news feed). `tests/mkarchive.py`
+- `tests/` holds 19 suites (generator rendering, incremental build cache,
+  output invariants, validator negatives, movie parsers, derivations and
+  validator case parity, notes language `test_markup.py` /
+  `test_notes_upgrade.py` / `test_wikitext.py`, preview parity, blurhash,
+  news feed, video platforms, client runtime against real page DOM, layout
+  in real Chrome, VPS deploy and health-monitor guards, security,
+  robustness, and archivist end-to-end). `tests/mkarchive.py`
   builds synthetic archives for exact-value assertions. Frontend syntax and
   runtime checks cover the shared entrypoint and every page module emitted by
   the generator.

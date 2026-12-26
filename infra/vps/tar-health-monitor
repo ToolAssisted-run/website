@@ -121,7 +121,15 @@ def check_archivist():
             status = resp.status
             body = json.loads(resp.read().decode('utf-8', 'replace'))
     except urllib.error.HTTPError as e:
-        fail(f'archivist /api/health returned HTTP {e.code}')
+        detail = ''
+        try:
+            err_body = json.loads(e.read().decode('utf-8', 'replace'))
+            deg = err_body.get('degraded') or []
+            if deg:
+                detail = ': ' + '; '.join(str(d) for d in deg)
+        except Exception:
+            pass
+        fail(f'archivist /api/health returned HTTP {e.code}{detail}')
         return
     except Exception as e:
         fail(f'archivist /api/health unreachable: {e}')
@@ -132,9 +140,24 @@ def check_archivist():
     degraded = body.get('degraded') or []
     sync = body.get('sync') or {}
     unpushed = sync.get('unpushed_since')
-    if unpushed and (time.time() - float(unpushed)) > 1800:
-        mins = int((time.time() - float(unpushed)) / 60)
-        degraded = list(degraded) + [f'unpushed archive commits for {mins}m']
+    if unpushed:
+        unpushed_ts = None
+        if isinstance(unpushed, (int, float)):
+            unpushed_ts = float(unpushed)
+        else:
+            try:
+                unpushed_ts = float(unpushed)
+            except ValueError:
+                try:
+                    dt = datetime.datetime.fromisoformat(str(unpushed).replace('Z', '+00:00'))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=datetime.timezone.utc)
+                    unpushed_ts = dt.timestamp()
+                except ValueError:
+                    degraded = list(degraded) + [f'unparseable unpushed_since: {unpushed!r}']
+        if unpushed_ts is not None and (time.time() - unpushed_ts) > 1800:
+            mins = int((time.time() - unpushed_ts) / 60)
+            degraded = list(degraded) + [f'unpushed archive commits for {mins}m']
     if degraded:
         fail('archivist degraded: ' + '; '.join(str(d) for d in degraded))
     else:
@@ -227,17 +250,35 @@ def check_pages_standby():
     if not deps:
         fail('pages standby: no github-pages deployments found')
         return
-    created = deps[0].get('created_at') or ''
+    dep = deps[0]
+    created = dep.get('created_at') or ''
     try:
         dep_dt = datetime.datetime.fromisoformat(created.replace('Z', '+00:00'))
     except ValueError:
         fail(f'pages standby: unparseable deployment time {created!r}')
         return
     age_h = (datetime.datetime.now(datetime.timezone.utc) - dep_dt).total_seconds() / 3600.0
-    if age_h > 48.0:
+    statuses_url = dep.get('statuses_url') or ''
+    dep_state = ''
+    if statuses_url.startswith('https://api.github.com/'):
+        try:
+            sreq = urllib.request.Request(
+                statuses_url + '?per_page=1',
+                headers={'Accept': 'application/vnd.github+json', 'User-Agent': USER_AGENT},
+            )
+            with urllib.request.urlopen(sreq, timeout=10) as sresp:
+                statuses = json.loads(sresp.read().decode('utf-8', 'replace'))
+                if statuses:
+                    dep_state = str(statuses[0].get('state') or '')
+        except Exception:
+            pass
+    if dep_state in ('failure', 'error'):
+        fail(f'pages standby latest deployment failed ({dep_state}, {age_h:.1f}h ago)')
+    elif age_h > 48.0:
         fail(f'pages standby stale: last github-pages deploy was {age_h:.1f}h ago (>48h; check cron/dispatch token)')
     else:
-        ok(f'pages standby fresh: last deploy {age_h:.1f}h ago')
+        state_note = f', state={dep_state}' if dep_state else ''
+        ok(f'pages standby fresh: last deploy {age_h:.1f}h ago{state_note}')
 
 
 def post_alert(lines):

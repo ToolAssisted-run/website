@@ -126,7 +126,6 @@ mutable_paths=(
     /opt/archivist/visits.json
     /opt/archivist/visits.json.bak
     /opt/archivist/notify-spool.json
-    /opt/archivist/claims.json
 )
 
 tar_inputs=()

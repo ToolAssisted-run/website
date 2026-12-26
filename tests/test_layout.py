@@ -324,48 +324,50 @@ def main():
         # the script has to live beside node_modules: an ES module resolves
         # its imports from its own directory, not from the working directory
         script = pupp_root / '.tar-layout-probe.mjs'
-        script.write_text(PROBE)
-        jobs = [
-            {'name': 'groups', 'url': f'{base}/games/', 'width': 1280, 'view': 'groups'},
-            {'name': 'systems', 'url': f'{base}/games/', 'width': 1280, 'view': 'systems'},
-            {'name': 'phone', 'url': f'{base}/games/', 'width': 360, 'view': 'groups'},
-            {'name': 'home', 'url': f'{base}/', 'width': 360, 'view': None},
-            {'name': 'run', 'url': f'{base}/runs/M900901/', 'width': 360, 'view': None},
-            {'name': 'run-desktop', 'url': f'{base}/runs/M900901/', 'width': 1280, 'view': None},
-            {'name': 'run-tablet', 'url': f'{base}/runs/M900901/', 'width': 900, 'view': None},
-            {'name': 'group', 'url': f'{base}/groups/four/', 'width': 360, 'view': None},
-            {'name': 'group-desktop', 'url': f'{base}/groups/four/', 'width': 1280, 'view': None},
-            {'name': 'system-desktop', 'url': f'{base}/systems/nes/', 'width': 1280, 'view': None},
-            {'name': 'game', 'url': f'{base}/games/nes/testgame/', 'width': 360, 'view': None},
-            {'name': 'games-list', 'url': f'{base}/games/', 'width': 360, 'view': 'list'},
-            {'name': 'authors', 'url': f'{base}/authors/', 'width': 360, 'view': None},
-            {'name': 'author', 'url': f'{base}/authors/ada/', 'width': 360, 'view': None},
-            {'name': 'contribute', 'url': f'{base}/contribute/', 'width': 360, 'view': None},
-            {'name': 'tools', 'url': f'{base}/tools/', 'width': 360, 'view': None},
-            {'name': 'browse', 'url': f'{base}/browse/', 'width': 360, 'view': None},
-            {'name': 'sitelog', 'url': f'{base}/policy/site-log/', 'width': 360, 'view': None},
-            # the import page's disclaimer block wore the responsive text-swap
-            # class as a layout class and vanished whole under 560px; a phone
-            # never saw the list. This is the page measured at the width that
-            # broke.
-            {'name': 'import', 'url': f'{base}/import/', 'width': 360, 'view': None},
-            # the top bar wrapped into two rows between 900px and about
-            # 1120px: the search, the bell and the avatar dangled under the
-            # links while the menu button waited for a breakpoint 200px away
-            {'name': 'nav-wide', 'url': f'{base}/', 'width': 1400, 'view': None},
-            {'name': 'nav-mid', 'url': f'{base}/', 'width': 1000, 'view': None},
-            {'name': 'nav-narrow', 'url': f'{base}/', 'width': 360, 'view': None},
-            # the counters wrapped their last one onto a second line anywhere
-            # the hero was still two columns but no longer full width. These
-            # are the widths on either side of where it folds.
-            {'name': 'home-1200', 'url': f'{base}/', 'width': 1200, 'view': None},
-            {'name': 'home-1100', 'url': f'{base}/', 'width': 1100, 'view': None},
-        ]
-        proc = subprocess.run([node, str(script), json.dumps(jobs)],
-                              capture_output=True, text=True, cwd=str(pupp_root),
-                              env=dict(os.environ, CHROME_PATH=chrome), timeout=300)
-        srv.shutdown()
-        script.unlink(missing_ok=True)
+        try:
+            script.write_text(PROBE)
+            jobs = [
+                {'name': 'groups', 'url': f'{base}/games/', 'width': 1280, 'view': 'groups'},
+                {'name': 'systems', 'url': f'{base}/games/', 'width': 1280, 'view': 'systems'},
+                {'name': 'phone', 'url': f'{base}/games/', 'width': 360, 'view': 'groups'},
+                {'name': 'home', 'url': f'{base}/', 'width': 360, 'view': None},
+                {'name': 'run', 'url': f'{base}/runs/M900901/', 'width': 360, 'view': None},
+                {'name': 'run-desktop', 'url': f'{base}/runs/M900901/', 'width': 1280, 'view': None},
+                {'name': 'run-tablet', 'url': f'{base}/runs/M900901/', 'width': 900, 'view': None},
+                {'name': 'group', 'url': f'{base}/groups/four/', 'width': 360, 'view': None},
+                {'name': 'group-desktop', 'url': f'{base}/groups/four/', 'width': 1280, 'view': None},
+                {'name': 'system-desktop', 'url': f'{base}/systems/nes/', 'width': 1280, 'view': None},
+                {'name': 'game', 'url': f'{base}/games/nes/testgame/', 'width': 360, 'view': None},
+                {'name': 'games-list', 'url': f'{base}/games/', 'width': 360, 'view': 'list'},
+                {'name': 'authors', 'url': f'{base}/authors/', 'width': 360, 'view': None},
+                {'name': 'author', 'url': f'{base}/authors/ada/', 'width': 360, 'view': None},
+                {'name': 'contribute', 'url': f'{base}/contribute/', 'width': 360, 'view': None},
+                {'name': 'tools', 'url': f'{base}/tools/', 'width': 360, 'view': None},
+                {'name': 'browse', 'url': f'{base}/browse/', 'width': 360, 'view': None},
+                {'name': 'sitelog', 'url': f'{base}/policy/site-log/', 'width': 360, 'view': None},
+                # the import page's disclaimer block wore the responsive text-swap
+                # class as a layout class and vanished whole under 560px; a phone
+                # never saw the list. This is the page measured at the width that
+                # broke.
+                {'name': 'import', 'url': f'{base}/import/', 'width': 360, 'view': None},
+                # the top bar wrapped into two rows between 900px and about
+                # 1120px: the search, the bell and the avatar dangled under the
+                # links while the menu button waited for a breakpoint 200px away
+                {'name': 'nav-wide', 'url': f'{base}/', 'width': 1400, 'view': None},
+                {'name': 'nav-mid', 'url': f'{base}/', 'width': 1000, 'view': None},
+                {'name': 'nav-narrow', 'url': f'{base}/', 'width': 360, 'view': None},
+                # the counters wrapped their last one onto a second line anywhere
+                # the hero was still two columns but no longer full width. These
+                # are the widths on either side of where it folds.
+                {'name': 'home-1200', 'url': f'{base}/', 'width': 1200, 'view': None},
+                {'name': 'home-1100', 'url': f'{base}/', 'width': 1100, 'view': None},
+            ]
+            proc = subprocess.run([node, str(script), json.dumps(jobs)],
+                                  capture_output=True, text=True, cwd=str(pupp_root),
+                                  env=dict(os.environ, CHROME_PATH=chrome), timeout=300)
+        finally:
+            srv.shutdown()
+            script.unlink(missing_ok=True)
         if proc.returncode == NO_BROWSER:
             # the runner could not start Chrome; say so loudly and skip the
             # measurements unless CI_REQUIRE_BROWSER=1 forces a hard gate

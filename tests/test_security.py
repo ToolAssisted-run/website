@@ -835,7 +835,7 @@ def main():
                                'reason': 'scope traversal probe', 'dry_run': '1'})
             ck('expert/appoint refuses path-traversal scope', code == 400, f'{code} {r}')
             code, r, _ = call(U + '/api/group/edit',
-                              {'key': KEY, 'expert': 'SiteExpert', 'key': KEY,
+                              {'key': KEY, 'expert': 'SiteExpert',
                                'group': 'fam', 'add': 'nes/../dos/hardgame',
                                'reason': 'group traversal probe', 'dry_run': '1'})
             ck('group/edit refuses path-traversal game key', code == 400, f'{code} {r}')
@@ -926,15 +926,31 @@ def main():
                code == 200 and rs_ok.get('dry_run') and not rs_ok.get('run', {}).get('videoOnly'),
                f'{code} {rs_ok}')
 
+            # Non-finite scoring metrics (NaN / Infinity) must be rejected with 400
+            code, rc, _ = call(U + '/api/category/add', {
+                'key': KEY, 'user': 'NesExpert', 'game': 'nes/testgame',
+                'label': 'High Score', 'rule': 'Highest score wins.',
+                'reason': 'add scored category for NaN rejection test',
+                'metrics': json.dumps([{'key': 'score', 'label': 'Score', 'type': 'number', 'better': 'higher'}]),
+            })
+            ck('scored category added for metric validation checks', code == 200, f'{code} {rc}')
+            for bad_metric in ('NaN', 'inf', '-inf', 'Infinity'):
+                code, rm, _ = call(U + '/api/submit',
+                                   dict(sub, game='nes/testgame', goal='high-score',
+                                        metric_score=bad_metric, dry_run='1'),
+                                   files={'movie': ('m.bk2', bk2())})
+                ck(f'submit refuses non-finite metric {bad_metric!r}',
+                   code == 400 and 'finite' in str(rm).lower(), f'{code} {rm}')
+
             # Non-mutating POSTs (/api/visit, /api/preview) carry no spurious serial
             code, rv, _ = call(U + '/api/visit', {'run': 'M900401'})
             ck('visit POST carries no spurious archive serial',
                code == 200 and 'serial' not in rv, f'{code} {rv}')
 
             # atomic_write_text falls back to in-place write when a writable
-            # state file sits inside a read-only parent directory (as
-            # /opt/archivist/visits.json does on the VPS), while still refusing
-            # read-only files.
+            # state file sits inside a read-only parent directory (for example
+            # if a state file's parent directory is locked down), while still
+            # refusing read-only files.
             sys.path.insert(0, str(REPO / 'archivist'))
             import webutil as _webutil
             if os.geteuid() != 0:

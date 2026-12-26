@@ -6,7 +6,7 @@ with the user unless they reopen them; do not contradict it in mocks or copy.
 
 **Then read `AGENTS.md`**: the handbook for how work is done here (the rules
 that never bend, where each kind of change lives, setup, the contribution
-loop, conventions, CI and its queue trap, operations, and the lessons that
+loop, conventions, CI and its deploy gates, operations, and the lessons that
 each cost an outage once). Keep it current the same way as `DESIGN.md`:
 rewrite the section a practice belongs to, never append dated entries.
 

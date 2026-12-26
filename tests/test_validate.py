@@ -26,14 +26,7 @@ import zipfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import mkarchive  # noqa: E402
 
-if len(sys.argv) > 1:
-    REAL_ARCHIVE = pathlib.Path(sys.argv[1])
-elif (pathlib.Path.home() / 'ToolAssisted-archive').exists():
-    REAL_ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
-elif (pathlib.Path.home() / '~' / 'ToolAssisted-archive').exists():
-    REAL_ARCHIVE = pathlib.Path.home() / '~' / 'ToolAssisted-archive'
-else:
-    REAL_ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
+REAL_ARCHIVE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path.home() / 'ToolAssisted-archive'
 PNG = mkarchive.PNG
 ROM_SHA1 = hashlib.sha1(b'romlike bytes').hexdigest()
 

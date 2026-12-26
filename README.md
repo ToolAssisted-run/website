@@ -26,22 +26,22 @@
 
 This repository powers [toolAssisted.run](https://toolassisted.run). The platform is divided into two programs sharing one single source of truth:
 
-1. **The Static Site Generator** (`generator/`): A fast Python and Jinja2 generator that ingests facts from the [archive repository](https://github.com/ToolAssisted-run/archive), computes derivations (rankings, points, verification states), and renders the static site published to GitHub Pages.
-2. **The Archivist Service** (`archivist/`): A lightweight Flask application running on the community server. It manages intake, member authentication via forum SSO, reviews, and git-backed updates with public audit logging.
+1. **The Static Site Generator** (`generator/`): A fast Python and Jinja2 generator that ingests facts from the [archive repository](https://github.com/ToolAssisted-run/archive), computes derivations (rankings, points, verification states), and renders the static site served live from the community VPS origin (behind host nginx and Cloudflare) with **GitHub Pages** continuously updated as a hot standby.
+2. **The Archivist Service** (`archivist/`): A lightweight Flask + Waitress application running on the community server. It manages intake, member authentication via forum SSO, reviews, git-backed updates with public audit logging, and warm incremental local site rebuilds.
 
 ```mermaid
 flowchart LR
     Archive[("ToolAssisted-run/archive<br/>Raw facts: runs, games, roles")]
     Generator["Static Generator<br/>(Python + Jinja2)"]
-    Archivist["Archivist Service<br/>(Flask JSON API)"]
-    Pages["GitHub Pages<br/>toolassisted.run"]
+    Archivist["Archivist Service<br/>(Flask/Waitress API)"]
+    Origin["VPS Origin + Cloudflare<br/>toolassisted.run<br/>(GitHub Pages standby)"]
     Browser(("Browser Client<br/>app.js + ES Modules"))
 
     Archive -->|reads facts| Generator
-    Generator -->|emits static site| Pages
-    Pages -->|serves assets| Browser
+    Generator -->|emits static site| Origin
+    Origin -->|serves assets| Browser
     Browser <-->|authenticated actions| Archivist
-    Archivist -->|logged commits| Archive
+    Archivist -->|logged commits & warm rebuilds| Archive
 ```
 
 > [!NOTE]
@@ -79,9 +79,9 @@ flowchart LR
 <summary><b>Local Development Server</b></summary>
 
 ### Prerequisites
-- Python 3.10 or newer
+- Python 3.12 or newer (install hash-locked dependencies with `pip install --require-hashes -r requirements-lock.txt`)
 - Git checkout of [`ToolAssisted-run/archive`](https://github.com/ToolAssisted-run/archive) (placed in `~/ToolAssisted-archive` or next to this repository)
-- Node.js (for running frontend tests and formatting via Biome)
+- Node.js 24+ (for running frontend tests, layout checks, and formatting via Biome)
 
 ### Quick Start
 
@@ -94,16 +94,16 @@ python serve_local.py
 Command-line flags can be combined freely depending on what you are testing:
 
 ```bash
-# Example: rebuild site, point to local archive, and log in as site-wide expert GMP
-python serve_local.py --rebuild --archive ../ToolAssisted-archive --user GMP
+# Example: rebuild site, point to local archive, and log in as an expert
+python serve_local.py --rebuild --archive ../ToolAssisted-archive --user ExampleExpert
 
-# Example: start logged in as a specific user on a custom port and launch the browser
-python serve_local.py --user eien86 --port 8080 --open
+# Example: start logged in as a specific member on a custom port and launch the browser
+python serve_local.py --user ExampleMember --port 8080 --open
 ```
 
 | Flag | Description |
 |---|---|
-| `-u`, `--user <name>` | Explicitly log in as a member (e.g. `--user eien86` or `--user GMP`) |
+| `-u`, `--user <name>` | Explicitly log in as a member (e.g. `--user ExampleMember`) |
 | `-b`, `--rebuild` | Rebuild static HTML from archive data before serving |
 | `-a`, `--archive <path>` | Path to archive checkout (default: auto-detected in parent or home folder) |
 | `-p`, `--port <port>` | Port to listen on (default: `8000`) |
@@ -125,7 +125,7 @@ All tests are hermetic: they run against temporary synthetic fixtures, mock all 
 python tests/test_movieparse.py
 
 # Derivation and ranking parity tests
-python tests/test_derivation.py
+python tests/test_derivation.py ../ToolAssisted-archive
 
 # Notes language: renderer, upgrade of older notes, preview parity, older dialect
 python tests/test_markup.py
@@ -133,11 +133,17 @@ python tests/test_notes_upgrade.py
 python tests/test_preview_parity.py
 python tests/test_wikitext.py
 
-# Output invariant tests (requires archive checkout or fixture)
+# Output invariants, generator, incremental build, and client runtime
 python tests/test_output.py ../ToolAssisted-archive
+python tests/test_generator.py ../ToolAssisted-archive
+python tests/test_incremental_build.py ../ToolAssisted-archive
+python tests/test_appjs_runtime.py
 
-# Archivist service end-to-end suite
-python tests/test_archivist.py
+# Security, robustness, deploy guards, and archivist end-to-end suite
+python tests/test_security.py ../ToolAssisted-archive
+python tests/test_robustness.py ../ToolAssisted-archive
+python tests/test_deploy_script.py
+python tests/test_archivist.py ../ToolAssisted-archive
 ```
 
 </details>
@@ -145,8 +151,8 @@ python tests/test_archivist.py
 <details>
 <summary><b>Deployment Process</b></summary>
 
-- **Continuous Deployment**: Pushes to the `main` branch trigger the [Build and deploy](.github/workflows/deploy.yml) workflow, which validates tests, generates static pages, and deploys to **GitHub Pages**.
-- **Content Synchronization**: When new runs or edits land in the archive repository, a workflow dispatch initiates a site rebuild so the live site always matches the archive.
+- **Continuous Deployment**: Pushes to the `main` branch trigger the [Build and deploy](.github/workflows/deploy.yml) workflow, which runs the test suites, advances the `pages-green` tag on pass, deploys the tested SHA to the community VPS (`sync-vps`), and updates the **GitHub Pages** hot standby.
+- **Content Synchronization**: Each archive write rebuilds the live site locally on the VPS in seconds; a workflow dispatch also rebuilds the GitHub Pages standby from `pages-green` so the standby stays current.
 
 </details>
 

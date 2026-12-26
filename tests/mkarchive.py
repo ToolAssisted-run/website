@@ -131,10 +131,14 @@ def validator_accepts_edit_retries(result, root):
     return True
 
 
-MOVIE_EXTS = {'.3ct', '.bk2', '.ctas', '.ctm', '.dft', '.dsm', '.dtm', '.fbm',
-              '.fm2', '.fm3', '.gbmv', '.gmv', '.gzm', '.jrsr', '.lmp', '.lsmv',
-              '.ltm', '.m64', '.mar', '.omr', '.p2m2', '.tas', '.tasproj',
-              '.vbm', '.wtf'}
+MOVIE_EXTS = {'.3ct', '.bk2', '.bkm', '.chimeraproject', '.ctas', '.ctm',
+              '.dft', '.dof', '.dsm', '.dtm', '.fbm', '.fcm', '.fm2', '.fm3',
+              '.fmv', '.gbmv', '.gmtas', '.gmv', '.gzm', '.hltas', '.htas',
+              '.inputs', '.itf', '.jrsr', '.lmp', '.lsmv', '.ltm', '.m64',
+              '.mar', '.mc2', '.mcm', '.mctas', '.mmo', '.mmv', '.nmv', '.omr',
+              '.otts', '.p2m2', '.p2tas', '.pjm', '.pxm', '.qtas', '.rec',
+              '.replay', '.ronr', '.smv', '.srctas', '.tas', '.tasproj',
+              '.vbm', '.vmv', '.wtf', '.ymv', '.zmv'}
 
 
 def lighten(root, keep_under=1024 * 1024):

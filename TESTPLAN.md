@@ -1,9 +1,9 @@
 # Test plan
 
-Written 2026-08-15 from a full coverage audit; **implemented the same day**.
-All six tiers are done and wired into the CI gate, so every push runs them and
-a failure blocks the deploy. This file now records what exists, what each suite
-guards, and the few things deliberately left open.
+Snapshot of the hermetic test suites wired into the CI gate
+(`.github/workflows/deploy.yml`). Every push to `main` runs the suites
+covering what changed, and a failure blocks both `sync-vps` and the
+GitHub Pages standby deploy.
 
 ## Ground rules (unbreakable)
 
@@ -16,20 +16,27 @@ guards, and the few things deliberately left open.
 
 ## The suites
 
-| Suite | Checks | Guards |
-|---|---|---|
-| `tests/test_generator.py` | 23 | page rendering per run state, act zones, imported panels |
-| `tests/test_output.py` | 71 | output invariants (below) |
-| `tests/test_validate.py` | 56 | one negative case per validator rule |
-| `tests/test_movieparse.py` | 341 | parser fixtures, fuzz, confusion, bombs, the unpack cap |
-| `tests/test_derivation.py` | 32 | status/ranking, points, stars, history, news, case parity |
-| `tests/test_security.py` | 57 | CSRF, sessions, SSO, traversal, magic bytes, scopes, size caps |
-| `tests/test_robustness.py` | 12 | git recovery, concurrency, rollback, failures nobody foresaw answering in JSON |
-| `tests/test_preview_parity.py` | 30 | server vs client markup renderer |
-| `tests/test_archivist.py` | 89 | the whole community loop end to end |
-| `tests/test_providers.py` | 62 | video platform parsing, refusals, thumbnails |
-| `tests/test_layout.py` | 16 | what a browser actually measures on the page |
-| `tests/test_deploy_script.py` | 30 | the VPS deploy: archive git runs as the checkout's owner, strays fail the deploy |
+| Suite | Guards |
+|---|---|
+| `tests/test_generator.py` | page rendering per run state, act zones, imported panels, redirects, corrupt visits, chunked sitemaps |
+| `tests/test_incremental_build.py` | warm worker and cross-build cache parity against cold builds |
+| `tests/test_output.py` | output invariants across synthetic and real archives (below) |
+| `tests/test_validate.py` | one negative case per archive validator rule |
+| `tests/test_movieparse.py` | parser fixtures, fuzz, confusion, bombs, the unpack cap |
+| `tests/test_derivation.py` | status/ranking, points, stars, history, news, archivist/validator case parity |
+| `tests/test_markup.py` | notes and rules language renderer (CommonMark, spans, directives, refs, safety) |
+| `tests/test_notes_upgrade.py` | upgrade of older-dialect notes on edit and per-run format flags |
+| `tests/test_wikitext.py` | legacy wikitext dialect renderer for un-upgraded imported notes |
+| `tests/test_preview_parity.py` | server vs client markup preview parity |
+| `tests/test_blurhash.py` | blurhash encoding parity and thumbnail placeholders |
+| `tests/test_bskyfeed.py` | Bluesky feed fetching, filtering, and graceful degradation |
+| `tests/test_providers.py` | video platform parsing, refusals, thumbnails, Niconico intake |
+| `tests/test_appjs_runtime.py` | client runtime (`app.js` and `page-*.js` modules) executed in Node against real page DOM |
+| `tests/test_layout.py` | real Chrome box-model measurements across desktop, tablet, and 360px phone viewports |
+| `tests/test_deploy_script.py` | VPS deploy script, systemd unit, nginx vhosts, backups, health monitor, and CI workflow guards |
+| `tests/test_security.py` | CSRF, sessions, SSO, traversal, magic bytes, scopes, size caps, batch edits, non-finite metrics |
+| `tests/test_robustness.py` | git recovery, concurrency, rollback, notification retries, JSON error answers |
+| `tests/test_archivist.py` | the whole community loop end to end against a scratch bare remote |
 
 `tests/mkarchive.py` builds a minimal, fully-controlled archive; the suites
 that assert exact numbers or "nothing anywhere contains X" use it so real
@@ -39,8 +46,7 @@ member content cannot drown the signal.
 including row targets; JavaScript-generated Browse links are checked after
 rendering) · every page is
 `folder/index.html` · `.htaccess` shipped · assets resolve · cache-busting
-token on every page · beta banner present with `ARCHIVE_REF=staging` and
-absent on main · hostile author names and notes escaped · malformed markup
+token on every page · hostile author names and notes escaped · malformed markup
 still balanced · `[M#]` resolution (known and unknown) · content-warning chips
 and the 18+ gate · report anchors · `node --check` (as an ES module) on every
 emitted client script, `app.js` and each `page-*.js` alike ·
@@ -85,19 +91,28 @@ direct template, via XML API and via JSON API (protocol-relative included) ·
 an answer that is not an image, is oversized, or is a `javascript:` URL is
 refused · a Niconico submission accepted end to end by the archivist.
 
-**Tier 5 — security**: CSRF matrix over all 14 cookie-authed endpoints ×
+**Tier 5 — security**: CSRF matrix over all cookie-authed endpoints ×
 {evil, ours, forum, no origin} · forged, expired, truncated and non-numeric
 session tokens · SSO bad signature, unknown nonce, missing username · CORS
-headers · path-shaped and overlong usernames · traversal game titles · files
-whose magic bytes contradict their extension · oversized screenshots and
-movies · every accepted YouTube URL shape and rejected host · thumbnail
-maxres/hq/failure chain · expert scope (site vs system vs group, own vs other) ·
-`/api/game/ratify` · a dozen rejection branches by status code.
+headers · path-shaped and overlong usernames · traversal game titles and
+scopes · files whose magic bytes contradict their extension and zip symlinks ·
+oversized screenshots and movies · every accepted YouTube URL shape and
+rejected host · thumbnail maxres/hq/failure chain · expert scope (site vs
+system vs group, own vs other) · atomic `/api/game/edit-batch` rollback and
+commit · `inspect_token` user isolation · non-finite metric refusal ·
+a dozen rejection branches by status code.
 
 **Tier 6 — robustness**: a genuinely wedged checkout heals itself (asserted to
 wedge a plain checkout first) · a concurrent writer on the same branch ·
 six simultaneous submissions taking distinct ids · a rejected request leaving
-the archive byte-identical · preview parity across 14 block constructs.
+the archive byte-identical · Discord 429/503 notification retries · preview
+parity across 14 block constructs.
+
+**Layout**: a real Chrome over the built site (`tests/test_layout.py`).
+Nothing visible collapses to zero height · the group mosaic fills and covers
+its frame at every tile count · the top bar stays on one row at wide, mid,
+and narrow widths · no page scrolls sideways at 360px. A missing browser is
+fatal in CI and a skip locally, so it can never look green by being absent.
 
 ## What the tests found (all fixed the same day)
 
@@ -125,19 +140,5 @@ the archive byte-identical · preview parity across 14 block constructs.
 - **Suite structure**: `test_archivist.py` is still one long `main()` with
   shared state. The newer suites are independent, so this is now cosmetic;
   convert to `unittest` if it starts to bite.
-- ~~Product decisions~~ **settled 2026-08-16 and pinned by tests**:
-  1. One verification per member per run, permanently: the slot is spent even
-     if the act is invalidated. Others may still verify.
-     (`test_archivist.py`: invalidated verifier refused, another accepted.)
-  2. Unclassified runs count as pending on their reproduction gate only.
-     (`test_derivation.py`: home statistic asserted exactly.)
-  3. `movie.frames` has `minimum: 0` in the schema.
-     (`test_validate.py`: negative frames rejected.)
-**Layout**: a real Chrome over the built site. Nothing visible collapses to
-zero height · the group mosaic fills and covers its frame at every tile
-count · no page scrolls sideways at 360px. Reverting the mosaic fix turns
-it red. A missing browser is fatal in CI and a skip locally, so it can
-never look green by being absent.
-
 - **Not covered by design**: pixel-level visual regressions, live platform
   behaviour, Discourse-side rendering.

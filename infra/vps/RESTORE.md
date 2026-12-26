@@ -109,8 +109,9 @@ sudo git clone https://github.com/discourse/discourse_docker.git /var/discourse
 ```bash
 sudo tar -xzf "state-${DAY}.tar.gz" -C /
 sudo chmod 600 /etc/archivist.env /opt/archivist/deploy_key
+sudo chown root:root /etc/archivist.env
 [ -f /opt/archivist/website_deploy_key ] && sudo chmod 600 /opt/archivist/website_deploy_key
-sudo chown archivist:archivist /etc/archivist.env /opt/archivist/deploy_key /opt/archivist/deploy_key.pub
+sudo chown archivist:archivist /opt/archivist/deploy_key /opt/archivist/deploy_key.pub
 sudo chown -R archivist:archivist /opt/archivist/state /opt/archivist/site /opt/archivist/.cache
 for f in /opt/archivist/visits.json /opt/archivist/visits.json.bak /opt/archivist/notify-spool.json; do
     [ -e "$f" ] && sudo chown archivist:archivist "$f"
@@ -153,6 +154,9 @@ sudo install -m 644 -o root -g root /opt/archivist/website/infra/vps/archivist.s
 sudo install -m 644 -o root -g root /opt/archivist/website/infra/vps/logrotate-toolassisted /etc/logrotate.d/toolassisted
 sudo install -d -m 755 /etc/systemd/journald.conf.d
 sudo install -m 644 -o root -g root /opt/archivist/website/infra/vps/journald-toolassisted.conf /etc/systemd/journald.conf.d/toolassisted.conf
+for cf in site-backup-ship discourse-backup-ship cloudflare-realip tar-health-monitor; do
+    [ -f "/etc/cron.d/$cf" ] || sudo install -m 644 -o root -g root "/opt/archivist/website/infra/vps/${cf}.cron" "/etc/cron.d/$cf"
+done
 sudo systemctl restart systemd-journald
 sudo systemctl daemon-reload
 sudo systemctl enable archivist

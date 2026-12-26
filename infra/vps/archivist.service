@@ -26,6 +26,9 @@ OOMScoreAdjust=200
 # Filesystem & privilege sandboxing. Dash-prefixed ReadWritePaths tolerate
 # optional/legacy paths before migration into /opt/archivist/state.
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true

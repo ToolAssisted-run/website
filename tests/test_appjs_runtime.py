@@ -1524,6 +1524,46 @@ global.fetch = (url) => {
 };
 const wbOk = await new Promise((resolve) => mod.waitBuilt(44, resolve));
 
+// armSortableTable sorts timestamped moment() dates chronologically (not alphabetically by day).
+let sortClick = null;
+const makeCell = (text) => ({ textContent: text, dataset: {}, children: [] });
+const rows = [
+  { cells: [makeCell('26-Dec-2026 03:37:41')] },
+  { cells: [makeCell('02-Dec-2026 23:59:59')] },
+  { cells: [makeCell('15-Nov-2026 10:00:00')] },
+  { cells: [makeCell('26-Dec-2026 01:11:40')] },
+];
+const tbody = {
+  rows,
+  querySelectorAll() { return rows; },
+  appendChild(r) {
+    const idx = rows.indexOf(r);
+    if (idx !== -1) rows.splice(idx, 1);
+    rows.push(r);
+  },
+};
+const thClasses = new Set();
+const th = {
+  dataset: {},
+  classList: {
+    add(...cs) { cs.forEach((c) => thClasses.add(c)); },
+    remove(...cs) { cs.forEach((c) => thClasses.delete(c)); },
+    contains(c) { return thClasses.has(c); },
+  },
+  getAttribute() { return null; },
+  setAttribute() {},
+  removeAttribute() {},
+  addEventListener(ev, fn) { if (ev === 'click') sortClick = fn; },
+};
+const table = {
+  dataset: {},
+  tHead: { querySelectorAll() { return [th]; } },
+  tBodies: [tbody],
+};
+mod.armSortableTable(table);
+sortClick({ target: th });
+const sortedAsc = rows.map((r) => r.cells[0].textContent);
+
 console.log(JSON.stringify({
   meUnreachable: me.unreachable === true && me.loggedIn === false,
   s1Len: s1.length,
@@ -1532,6 +1572,7 @@ console.log(JSON.stringify({
   slug: mod.profileSlug('Zoë Müller'),
   wbOk,
   wbFellBack: wbCalls.some((u) => u.includes('assets/buildstamp.json')),
+  sortedAsc,
 }));
 """, encoding='utf-8')
         rr = subprocess.run([node, str(res_test)], capture_output=True, text=True,
@@ -1548,6 +1589,13 @@ console.log(JSON.stringify({
                rres['slug'] == 'zoe-muller', str(rres))
             ck('waitBuilt requires strict boolean live=true before skipping buildstamp fallback',
                rres['wbOk'] is True and rres['wbFellBack'] is True, str(rres))
+            ck('armSortableTable sorts timestamped moment() dates chronologically',
+               rres['sortedAsc'] == [
+                   '15-Nov-2026 10:00:00',
+                   '02-Dec-2026 23:59:59',
+                   '26-Dec-2026 01:11:40',
+                   '26-Dec-2026 03:37:41',
+               ], str(rres['sortedAsc']))
 
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)

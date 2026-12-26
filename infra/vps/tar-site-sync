@@ -50,12 +50,24 @@ restore_archivist_code() {
         cp -a "$code_backup"/*.py /opt/archivist/
     fi
     local d base
+    # Remove any newly introduced package directory not present in the backup.
+    for d in /opt/archivist/*/; do
+        [ -f "$d/__init__.py" ] || continue
+        base=$(basename "$d")
+        if [ ! -d "$code_backup/$base" ]; then
+            rm -rf "/opt/archivist/$base"
+        fi
+    done
     for d in "$code_backup"/*/; do
         [ -d "$d" ] || continue
         base=$(basename "$d")
         rm -rf "/opt/archivist/$base"
         cp -a "$d" "/opt/archivist/$base"
     done
+    if [ -n "${code_before:-}" ] && [ "$code_before" != "none" ] \
+       && git -C "$website" cat-file -e "${code_before}^{commit}" 2>/dev/null; then
+        git -C "$website" reset -q --hard "$code_before" || true
+    fi
 }
 
 cleanup_on_exit() {
@@ -255,16 +267,17 @@ if [ "$self_updated" -eq 1 ] && [ "${TAR_SYNC_REEXEC:-0}" = "0" ]; then
     exec env TAR_SYNC_REEXEC=1 /usr/local/bin/tar-site-sync "$@"
 fi
 
-# Snapshot current archivist code so an error or failed health check can roll
-# back automatically without leaving the service down.
+# Snapshot current installed archivist code (top-level .py, installed Python
+# packages, and templates) so an error or failed health check can roll back
+# cleanly without leaving the service down or newly added packages behind.
 code_backup=$(mktemp -d /var/tmp/archivist-rollback.XXXXXX)
 if compgen -G "/opt/archivist/*.py" >/dev/null; then
     cp -a /opt/archivist/*.py "$code_backup/"
 fi
-for pkg_src in archivist/*/; do
-    [ -f "$pkg_src/__init__.py" ] || continue
-    pkg_name=$(basename "$pkg_src")
-    [ -d "/opt/archivist/$pkg_name" ] && cp -a "/opt/archivist/$pkg_name" "$code_backup/$pkg_name"
+for installed_pkg in /opt/archivist/*/; do
+    [ -f "$installed_pkg/__init__.py" ] || continue
+    pkg_name=$(basename "$installed_pkg")
+    cp -a "/opt/archivist/$pkg_name" "$code_backup/$pkg_name"
 done
 [ -d /opt/archivist/templates ] && cp -a /opt/archivist/templates "$code_backup/templates"
 
@@ -280,6 +293,13 @@ for installed_py in /opt/archivist/*.py; do
     base_py=$(basename "$installed_py")
     if [ ! -f "archivist/$base_py" ]; then
         rm -f "$installed_py"
+    fi
+done
+for installed_pkg in /opt/archivist/*/; do
+    [ -f "$installed_pkg/__init__.py" ] || continue
+    pkg_name=$(basename "$installed_pkg")
+    if [ ! -f "archivist/$pkg_name/__init__.py" ]; then
+        rm -rf "/opt/archivist/$pkg_name"
     fi
 done
 for package in archivist/*/; do

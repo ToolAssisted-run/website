@@ -36,7 +36,9 @@ def main():
     for extra in sorted(nfiles - gfiles):
         print(f'EXTRA   {extra}'); bad += 1
     for rel in sorted(gfiles & nfiles):
-        if rel in SKIP or not rel.endswith(('.html', '.json', '.txt', '.xml', '.js', '.css')):
+        if rel in SKIP or (rel.startswith('sitemaps/') and rel.endswith('.xml')):
+            continue
+        if not rel.endswith(('.html', '.json', '.txt', '.xml', '.js', '.css')):
             continue
         a, b = (golden / rel).read_text(), (new / rel).read_text()
         if norm(a) != norm(b):

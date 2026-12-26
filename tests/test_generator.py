@@ -69,7 +69,9 @@ def main():
             (tmp / 'authors' / f'{member.lower()}.json').write_text(
                 json.dumps({'username': member, 'claimed': True}, indent=1) + '\n')
 
-        make_run(tmp, 'M900001', 12345, {'reproduced': 'none', 'verified': 'none'}, {})
+        make_run(tmp, 'M900001', 12345, {'reproduced': 'none', 'verified': 'none'},
+                 {'reports': [{'id': 900001, 'by': 'fan', 'date': '2026-08-05',
+                               'kind': 'missing-content-warnings', 'status': 'open'}]})
         # a member who claimed a name: the run is credited to the name they
         # registered under, whose record the approval deleted
         (tmp / 'authors' / 'newstar.json').write_text(json.dumps(
@@ -261,6 +263,11 @@ def main():
            and 'noindex' in rd0('authors/oldtimer/index.html'))
         ck('and so does their old member log page',
            'url=../../../authors/newstar/logs/"' in rd0('authors/oldtimer/logs/index.html'))
+        # a run report without an optional details field must not crash
+        # member log rendering under Jinja2 StrictUndefined
+        ck('member logs render reports that omit details',
+           'missing content warnings' in rd0('authors/testauthor/logs/index.html').lower()
+           and 'missing content warnings' in rd0('authors/fan/logs/index.html').lower())
 
         # Resilience: corrupt visits.json, impossible calendar date, and chunked
         # <sitemapindex> (well below 50,000-URL protocol cap) must all build cleanly.

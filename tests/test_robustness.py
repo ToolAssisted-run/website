@@ -11,33 +11,23 @@ Hermetic: scratch bare remote in a temp dir, no network, no real archive.
 
 Usage: tests/test_robustness.py [real_archive_dir]
 """
-import io
 import json
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
-import zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import mkarchive  # noqa: E402
 from test_security import call, free_port, KEY   # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-if len(sys.argv) > 1:
-    REAL_ARCHIVE = pathlib.Path(sys.argv[1])
-elif (pathlib.Path.home() / 'ToolAssisted-archive').exists():
-    REAL_ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
-elif (pathlib.Path.home() / '~' / 'ToolAssisted-archive').exists():
-    REAL_ARCHIVE = pathlib.Path.home() / '~' / 'ToolAssisted-archive'
-else:
-    REAL_ARCHIVE = pathlib.Path.home() / 'ToolAssisted-archive'
+REAL_ARCHIVE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path.home() / 'ToolAssisted-archive'
 JPG = b'\xff\xd8\xff' + b'\0' * 60
 
 failures = []
@@ -506,8 +496,10 @@ def main():
             v = subprocess.run([sys.executable, str(check / 'validate.py')],
                                capture_output=True, text=True)
             ck('archive validates after the whole ordeal', v.returncode == 0, v.stdout[-400:])
-            ck('no junk file was published',
-               not (check / 'CONFLICT.md').exists() or (check / 'CONCURRENT.md').exists(),
+            ck('no local half-written file was published',
+               (check / 'CONFLICT.md').read_text(encoding='utf-8') == 'remote content\n'
+               and (check / 'CONCURRENT.md').read_text(encoding='utf-8') == 'another writer\n'
+               and json.loads((check / 'systems.json').read_text(encoding='utf-8')) != {'corrupt': True},
                'unexpected worktree leftovers were pushed')
         finally:
             try:
