@@ -327,11 +327,17 @@ function initRunVideoFloat() {
       }
     }
     function stop() {
+      document.documentElement.classList.remove('is-dragging');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
     }
+    document.documentElement.classList.add('is-dragging');
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', stop, { once: true });
+    window.addEventListener('pointercancel', stop, { once: true });
+    window.addEventListener('blur', stop, { once: true });
   }
 
   function dragStart(ev) {
@@ -355,11 +361,17 @@ function initRunVideoFloat() {
       shell.style.bottom = '';
     }
     function stop() {
+      document.documentElement.classList.remove('is-dragging');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
     }
+    document.documentElement.classList.add('is-dragging');
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', stop, { once: true });
+    window.addEventListener('pointercancel', stop, { once: true });
+    window.addEventListener('blur', stop, { once: true });
   }
 
   close.addEventListener('click', function () {
@@ -402,7 +414,8 @@ function initRunVideoFloat() {
       maybeFloat();
     }
   });
-  window.matchMedia(PORTRAIT_QUERY).addEventListener('change', function () {
+  const portraitMql = window.matchMedia(PORTRAIT_QUERY);
+  portraitMql.addEventListener('change', function () {
     if (floating) {
       shell.hidden = isLandscapeMobile();
     }

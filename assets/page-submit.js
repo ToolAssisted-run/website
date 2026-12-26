@@ -41,9 +41,19 @@ function authorNames() {
         }
       } catch (_e) {}
     }
-    authorNamesPromise = fetch(`${rel}assets/authornames.json${versionQuery}`)
-      .then((r) => r.json())
-      .catch(() => []);
+    authorNamesPromise = fetchWithTimeout(
+      `${rel}assets/authornames.json${versionQuery}`,
+      {},
+      10000
+    )
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .catch(() => {
+        authorNamesPromise = null;
+        return [];
+      });
   }
   return authorNamesPromise;
 }
@@ -1592,7 +1602,10 @@ if (submitForm) {
       if (elData?.textContent.trim()) {
         try {
           const parsedEmu = JSON.parse(elData.textContent);
-          if (parsedEmu && (parsedEmu.emulators || parsedEmu.presets)) {
+          if (
+            parsedEmu &&
+            (parsedEmu.systems || parsedEmu.catalog || parsedEmu.presets)
+          ) {
             ingest(parsedEmu);
             loadedInline = true;
           }
@@ -1600,7 +1613,7 @@ if (submitForm) {
       }
       if (!loadedInline && typeof fetch === 'function') {
         const vq = typeof versionQuery !== 'undefined' ? versionQuery : '';
-        fetch(`${rel}assets/emulators.json${vq}`)
+        fetchWithTimeout(`${rel}assets/emulators.json${vq}`, {}, 10000)
           .then((res) => (res.ok ? res.json() : null))
           .then((data) => {
             if (data) {
@@ -2762,8 +2775,9 @@ if (submitForm) {
         })
       );
     }
+    let preserveOtherDraft = false;
     function saveDraft() {
-      if (editRunId || restoringDraft) return; // never clobber a draft mid-restore
+      if (editRunId || restoringDraft || preserveOtherDraft) return; // never clobber a draft mid-restore or another game's draft
       // an untouched form is not a draft: the author picker seeds your own
       // name, which is no reason to claim one was saved
       var fields = draftFields();
@@ -2966,7 +2980,7 @@ if (submitForm) {
             byIdS('s-movielabel').textContent =
               'The movie file, if this run has one after ' +
               'all (optional; adding it stops the run being video-only)';
-          } else if (expertish) {
+          } else if (editMay.author || expertish) {
             byIdS('s-movielabel').textContent =
               'Replace the movie file (optional; the current one stays unless you pick another)';
           } else {
@@ -3538,6 +3552,7 @@ if (submitForm) {
         return false;
       // Do not overwrite another game's draft when opening ?game=B directly.
       if (forPresetGame && d.game && d.game !== forPresetGame) {
+        preserveOtherDraft = true;
         draftNote.hidden = false;
         draftNote.textContent =
           'A saved draft for ' +

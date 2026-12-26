@@ -173,7 +173,7 @@ if (impMsg && api) {
               )
             );
           }
-          boxes.push({ box: box, multi: !!x.multiAuthor });
+          boxes.push({ box: box, multi: !!x.multiAuthor, blocked: !!blocked });
           box.addEventListener('change', paintRun);
           list.appendChild(row);
         });
@@ -192,8 +192,7 @@ if (impMsg && api) {
           impMsg,
           'Could not draw the list: ' +
             e +
-            ' — please report this ' +
-            'exact message.',
+            '. Please report this exact message.',
           false
         );
         return;
@@ -233,7 +232,7 @@ if (impMsg && api) {
           impMsg.hidden = false;
           busy(runBtn, false);
           boxes.forEach((b) => {
-            b.box.disabled = false;
+            b.box.disabled = !!b.blocked;
           });
           return;
         }

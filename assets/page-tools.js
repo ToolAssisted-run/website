@@ -6,7 +6,6 @@ import {
   setMark,
   post,
   viewAsCoverage,
-  viewAsActive,
   waitBuilt,
   escapeHtml,
 } from './app.js';
@@ -41,7 +40,6 @@ if (expertMenu && emuDataEl) {
       return;
     }
     var who = (d.user || '').toLowerCase();
-    var T = window.TAR || {};
 
     // Gated strictly to site-wide experts (respecting View As role switcher)
     var siteExpertsLower = (siteExperts || []).map(function (x) {
@@ -693,7 +691,7 @@ function initCatalogCurator() {
       if (!ops.length) return;
 
       saveBtn.disabled = true;
-      setMark(mark, 'busy', 'Saving catalog changes…');
+      setMark(saveBtn, 'spin', 'Saving catalog changes…');
 
       var cleanCatalog = currentTools
         .filter(function (t) {
@@ -717,8 +715,8 @@ function initCatalogCurator() {
           const body = res?.j || {};
           if (!res?.ok || !body.ok) {
             setMark(
-              mark,
-              'err',
+              saveBtn,
+              'bad',
               body.error || 'Could not save catalog changes.'
             );
             if (msg) {
@@ -728,15 +726,21 @@ function initCatalogCurator() {
             return;
           }
           dirty = false;
-          setMark(mark, 'ok', 'Saved ✓ Rebuilding site…');
+          setMark(saveBtn, 'ok', 'Saved. Rebuilding site…');
           if (reasonInp) reasonInp.value = '';
-          waitBuilt(body.serial || 'latest', () => {
-            location.reload();
+          waitBuilt(body.serial || 'latest', (live) => {
+            if (live) {
+              location.reload();
+            } else if (msg) {
+              msg.textContent =
+                'Saved; the rebuilt page will be ready shortly. Reload in a moment.';
+              msg.hidden = false;
+            }
           });
         })
         .catch(function (err) {
           saveBtn.disabled = false;
-          setMark(mark, 'err', err.message || 'Network error.');
+          setMark(saveBtn, 'bad', err.message || 'Network error.');
           if (msg) {
             msg.textContent = err.message || 'Network error.';
             msg.hidden = false;

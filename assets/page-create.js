@@ -128,6 +128,8 @@ if (createCatForm) {
         } catch (e) {}
       }
       if (ccCrumbGameEl) {
+        const ccCrumbWrap = document.getElementById('cc-crumb-game-wrap');
+        if (ccCrumbWrap) ccCrumbWrap.hidden = false;
         ccCrumbGameEl.textContent = name;
         try {
           if (

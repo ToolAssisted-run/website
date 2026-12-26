@@ -444,13 +444,24 @@ function revealGate() {
 // the page-level gate: the page is blurred and inert behind the
 // declaration until the reader says yes; no JS, it simply stays shut
 var ageGate = document.getElementById('agegate');
+function setGateInert(state) {
+  if (!ageGate?.parentNode) return;
+  for (const sib of Array.from(ageGate.parentNode.children)) {
+    if (sib !== ageGate && 'inert' in sib) sib.inert = state;
+  }
+}
 function liftAgeGate() {
+  setGateInert(false);
   if (ageGate) ageGate.remove(); // the blur is keyed on its presence (CSS :has)
 }
 if (adultOk()) {
   unblurAll();
   revealGate();
   liftAgeGate();
+} else if (ageGate) {
+  setGateInert(true);
+  const yesBtn = ageGate.querySelector('button');
+  if (yesBtn) yesBtn.focus();
 }
 // the 18+ yes buttons: remembered for the tab
 function adultYes() {

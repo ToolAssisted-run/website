@@ -242,12 +242,14 @@ function initSearchPage() {
     var slice = currentResults.systems.slice(start, start + size);
     resSystems.innerHTML = slice
       .map(function (sys) {
+        const sysHref =
+          sys.pg === false
+            ? `${rel || ''}systems/?q=${encodeURIComponent(sys.k)}`
+            : `${rel || ''}systems/${escapeHtml(sys.k)}/`;
         return (
           '<a class="search-card search-card-system" href="' +
-          (rel || '') +
-          'systems/' +
-          escapeHtml(sys.k) +
-          '/">' +
+          sysHref +
+          '">' +
           '<div class="search-card-title">' +
           escapeHtml(sys.n) +
           '</div>' +
@@ -389,7 +391,10 @@ function initSearchPage() {
           escapeHtml(r.m) +
           '</td>' +
           '<td class="num">' +
-          r.res +
+          escapeHtml(r.res) +
+          (r.resUnit
+            ? `<span class="u"> ${escapeHtml(r.resUnit)}</span>`
+            : '') +
           '</td>' +
           '<td class="num"><span class="starglyph">★</span>' +
           r.stars +
@@ -477,9 +482,17 @@ function initSearchPage() {
       currentResults.authors.length +
       currentResults.runs.length;
 
-    if (totalMatches === 0) {
+    const visibleCount =
+      activeTab === 'all'
+        ? totalMatches
+        : (currentResults[activeTab] || []).length;
+
+    if (visibleCount === 0) {
       noResultsEl.hidden = false;
-      noResultsEl.textContent = 'No results found for "' + q + '".';
+      noResultsEl.textContent =
+        activeTab === 'all'
+          ? `No results found for "${q}".`
+          : `No ${activeTab} found for "${q}".`;
       resultsContainer.hidden = true;
       return;
     }

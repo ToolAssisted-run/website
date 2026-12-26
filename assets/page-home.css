@@ -28,7 +28,7 @@
     --home-digit-glow: 0 0 10px rgba(34, 197, 94, 0.55);
     --home-screen-bg: rgba(11, 18, 32, 0.84);
     --home-screen-scan: rgba(255, 255, 255, 0.025);
-    --home-screen-label: #64748b;
+    --home-screen-label: var(--faint);
   }
 }
 
@@ -42,7 +42,7 @@
   --home-digit-glow: 0 0 10px rgba(34, 197, 94, 0.55);
   --home-screen-bg: rgba(11, 18, 32, 0.84);
   --home-screen-scan: rgba(255, 255, 255, 0.025);
-  --home-screen-label: #64748b;
+  --home-screen-label: var(--faint);
 }
 
 /* the ground: a faint pixel lattice, a framebuffer seen up close */

@@ -283,11 +283,14 @@ if (gameEditEl && gameEditData) {
         cropGeom.y = old.y - cropGeom.h / 2;
         clampCrop();
       });
+      let croppedPreviewUrl = null;
       byId('ge-crop-apply').addEventListener('click', function () {
         cropResult()
           .then(function (blob) {
             preparedThumb = blob;
-            thumbImage.src = URL.createObjectURL(blob);
+            if (croppedPreviewUrl) URL.revokeObjectURL(croppedPreviewUrl);
+            croppedPreviewUrl = URL.createObjectURL(blob);
+            thumbImage.src = croppedPreviewUrl;
             cropStatus.textContent = 'Manual 16:9 crop applied.';
             closeCrop();
             refresh();
@@ -317,6 +320,9 @@ if (gameEditEl && gameEditData) {
         clampCrop();
       });
       cropStage.addEventListener('pointerup', function () {
+        cropDragging = false;
+      });
+      cropStage.addEventListener('pointercancel', () => {
         cropDragging = false;
       });
     }

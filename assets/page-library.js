@@ -3,12 +3,12 @@
 // (rename, thumbnail, category, delete a game; move or delete a group;
 // found a new group). Moved out of app.js: these ids exist only here.
 import {
-  api,
   mePromise,
   viewAsCoverage,
   note,
   noteBuilt,
   actionBtn,
+  parseJsonEl,
   post,
   searchArchive,
 } from './app.js';
@@ -20,7 +20,8 @@ import {
 function armZone(dataId, zoneId, msgId, forms) {
   var dataEl = document.getElementById(dataId);
   if (!dataEl) return;
-  var zoneData = JSON.parse(dataEl.textContent);
+  var zoneData = parseJsonEl(dataEl, null);
+  if (!zoneData) return;
   mePromise.then(function (d) {
     if (d.unreachable || !d.loggedIn) return;
     var who = d.user.toLowerCase();
@@ -133,6 +134,10 @@ function armZone(dataId, zoneId, msgId, forms) {
             if (res.ok && res.j.ok) {
               noteBuilt(msg, spec.done(res.j), res.j.serial);
               form.reset();
+              if (form === groupMoveForm) {
+                picked.clear();
+                syncMoveField();
+              }
             } else note(msg, res.j.error || 'something went wrong', false);
           }
         );

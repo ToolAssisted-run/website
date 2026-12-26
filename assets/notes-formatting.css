@@ -72,7 +72,7 @@
 }
 
 .nf-dialog-error {
-  color: #dc2626;
+  color: var(--diff-del-text);
   font-size: 0.82rem;
   margin: 6px 0;
 }

@@ -38,7 +38,7 @@ function mountClaimsBoard(ids, msg) {
         return;
       }
       res.j.pending.forEach(function (claim) {
-        var line = el('p', 'statline');
+        const line = el('div', 'statline');
         line.appendChild(el('b', '', claim.member));
         line.appendChild(el('span', '', ' claims '));
         line.appendChild(el('b', '', claim.identity));
@@ -406,8 +406,16 @@ if (expertPanelEl && panelData) {
       return e.user.toLowerCase() === myName;
     });
     var viewAs = viewAsActive();
-    if (viewAs === 'expert') myRoster = [{ user: d.user, scope: 'site' }];
-    else if (viewAs) myRoster = [];
+    if (viewAs === 'expert') {
+      myRoster = [
+        {
+          user: d.user,
+          scope: 'site',
+          label: 'the whole site',
+          date: 'preview',
+        },
+      ];
+    } else if (viewAs) myRoster = [];
     var amCommittee = !viewAs && panelData.committee.indexOf(myName) >= 0;
     // a Committee seat opens the panel too: any single Committee member may
     // appoint an expert at any scope (Principles 2.5.3), so the appointment

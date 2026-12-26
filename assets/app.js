@@ -969,8 +969,9 @@ mePromise.then(function (d) {
   var bell = el('a', 'bell');
   bell.href = profileHref + '#news';
   bell.title = 'News on your runs';
+  bell.setAttribute('aria-label', 'News on your runs');
   bell.innerHTML =
-    '<svg viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>';
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>';
   box.appendChild(bell);
   var seenKey = 'tar-news-seen-' + d.user.toLowerCase();
   if (location.pathname.endsWith('/authors/' + slug + '/')) {
@@ -1001,7 +1002,10 @@ mePromise.then(function (d) {
   }
   var menuWrap = el('span', 'acctmenu');
   var avatarBtn = el('button', 'avatarbtn');
+  avatarBtn.type = 'button';
   avatarBtn.setAttribute('aria-label', 'Account menu');
+  avatarBtn.setAttribute('aria-haspopup', 'menu');
+  avatarBtn.setAttribute('aria-expanded', 'false');
   if (d.avatar) {
     var img = el('img', 'avatar');
     img.src = d.avatar;
@@ -1070,9 +1074,16 @@ mePromise.then(function (d) {
   theme.appendChild(el('span', 'am-label', 'Color scheme'));
   ['system', 'light', 'dark'].forEach(function (t) {
     var b = el('button', '', t === 'system' ? 'auto' : t);
+    b.type = 'button';
     b.dataset.theme = t;
     b.addEventListener('click', function () {
       setTheme(t);
+      theme.querySelectorAll('button').forEach((btn) => {
+        btn.setAttribute(
+          'aria-pressed',
+          btn.dataset.theme === t ? 'true' : 'false'
+        );
+      });
     });
     theme.appendChild(b);
   });
@@ -1081,6 +1092,7 @@ mePromise.then(function (d) {
     var viewAsBox = el('div', 'am-theme am-viewas');
     viewAsBox.appendChild(el('span', 'am-label', 'View as'));
     var viewAsSelect = document.createElement('select');
+    viewAsSelect.setAttribute('aria-label', 'View as role');
     [
       ['', 'yourself'],
       ['expert', 'site-wide expert'],
@@ -1126,10 +1138,19 @@ mePromise.then(function (d) {
   avatarBtn.addEventListener('click', function (ev) {
     ev.stopPropagation();
     menu.hidden = !menu.hidden;
+    avatarBtn.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
     if (!menu.hidden) loadAccountStats();
   });
   document.addEventListener('click', function () {
     menu.hidden = true;
+    avatarBtn.setAttribute('aria-expanded', 'false');
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && !menu.hidden) {
+      menu.hidden = true;
+      avatarBtn.setAttribute('aria-expanded', 'false');
+      avatarBtn.focus();
+    }
   });
   menuWrap.appendChild(avatarBtn);
   menuWrap.appendChild(menu);
@@ -1139,7 +1160,9 @@ mePromise.then(function (d) {
     currentTheme = localStorage.getItem('tar-theme') || 'system';
   } catch (e) {}
   theme.querySelectorAll('button').forEach(function (b) {
-    b.classList.toggle('on', b.dataset.theme === currentTheme);
+    const on = b.dataset.theme === currentTheme;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
 });
 
@@ -1709,11 +1732,20 @@ if (navToggle) {
     navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     navToggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
   });
-  // a tap outside, or following a link, closes it again
+  // a tap outside, Escape, or following a link, closes it again
   document.addEventListener('click', function (e) {
     if (navEl.classList.contains('open') && !navEl.contains(e.target)) {
       navEl.classList.remove('open');
       navToggle.setAttribute('aria-expanded', 'false');
+      navToggle.setAttribute('aria-label', 'Open menu');
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && navEl.classList.contains('open')) {
+      navEl.classList.remove('open');
+      navToggle.setAttribute('aria-expanded', 'false');
+      navToggle.setAttribute('aria-label', 'Open menu');
+      navToggle.focus();
     }
   });
 }
@@ -1739,7 +1771,7 @@ function cellValue(td) {
       : raw;
 
   var dateMatch = raw.match(
-    /^(\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})$/i
+    /^(\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?$/i
   );
   if (dateMatch) {
     var mIdx = -1;
@@ -1752,7 +1784,8 @@ function cellValue(td) {
     if (mIdx !== -1) {
       var dStr = dateMatch[1].length === 1 ? '0' + dateMatch[1] : dateMatch[1];
       var mStr = mIdx + 1 < 10 ? '0' + (mIdx + 1) : String(mIdx + 1);
-      return { type: 'text', val: dateMatch[3] + '-' + mStr + '-' + dStr };
+      const tPart = dateMatch[4] ? ` ${dateMatch[4]}` : '';
+      return { type: 'text', val: `${dateMatch[3]}-${mStr}-${dStr}${tPart}` };
     }
   }
 
@@ -2135,7 +2168,7 @@ export function loadSearchIndex() {
   if (searchIndexCache) return Promise.resolve(searchIndexCache);
   if (!searchIndexPromise) {
     var url = (rel || '') + 'assets/search-index.json' + (versionQuery || '');
-    searchIndexPromise = fetch(url)
+    searchIndexPromise = fetchWithTimeout(url, {}, 10000)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
@@ -2345,12 +2378,14 @@ export function initNavSearch() {
           html +=
             '<div class="navsearch-group"><div class="navsearch-cat">Systems</div>';
           systems.forEach(function (sys) {
+            const sysHref =
+              sys.pg === false
+                ? `${rel || ''}systems/?q=${encodeURIComponent(sys.k)}`
+                : `${rel || ''}systems/${escapeHtml(sys.k)}/`;
             html +=
               '<a class="navsearch-item" href="' +
-              (rel || '') +
-              'systems/' +
-              escapeHtml(sys.k) +
-              '/">' +
+              sysHref +
+              '">' +
               '<span class="navsearch-badge">System</span>' +
               '<span class="navsearch-title">' +
               escapeHtml(sys.n) +
@@ -2673,6 +2708,12 @@ export function setupBlurhash(img) {
 
   img.addEventListener('load', onLoad);
   img.addEventListener('error', onError);
+
+  // Deferred <script type="module"> may run after an eager image already errored.
+  if (img.complete && img.naturalWidth === 0 && img.currentSrc) {
+    onError();
+    return;
+  }
 
   // If container or img already has pre-rendered background data URL, skip canvas
   const holder =
