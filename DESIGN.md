@@ -803,7 +803,8 @@ This is what keeps replacing a video link from touching the scoring.
   run header, run log, SEO) and renders a prominent Derivative work callout
   below the run page's video player with auto-linked URLs/run references and a
   standard notice that the original authors did not co-submit the run and may
-  claim co-authorship or request name removal under Terms 4.9. Scoped (game,
+  claim co-authorship, request name removal under Terms 4.9, or request
+  removal of the work under Terms 4.10. Scoped (game,
   group, or system) experts using the panel must state a public reason (2–500
   chars) and never touch the author list or the uploads; their changes log
   exactly like `/api/expert/edit` ones. Replacing a movie invalidates the live

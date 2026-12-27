@@ -882,10 +882,12 @@ def main():
         ck('derivative build succeeds', r.returncode == 0, r.stderr[-400:])
         if r.returncode == 0:
             p375 = (out_df / 'runs/M900375/index.html').read_text(encoding='utf-8')
-            ck('derivative run page shows Derivative work callout with linked URL and Terms 4.9 footer',
+            ck('derivative run page shows Derivative work callout with linked URL and Terms 4.9/4.10 footer',
                'class="derivedbox"' in p375
                and 'href="https://tasvideos.org/1234M"' in p375
                and 'Terms 4.9' in p375
+               and 'Terms 4.10' in p375
+               and 'request the removal of this work' in p375
                and 'did not co-submit this run' in p375, '')
             ck('derivative run page appends "and others" in byline and title',
                'class="au-others"' in p375 and 'Ada and others' in p375, '')
