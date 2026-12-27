@@ -27,7 +27,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         neither.
 
         Who: an expert covering the run's game (`key` plus `expert`)
-        Reads: form fields run, reason (8 to 500 chars), dry_run
+        Reads: form fields run, reason (2 to 500 chars), dry_run
         Answers: {ok, deleted, note}; dry_run: {ok, dry_run, would_delete, game}
         """
         deletion_form = request.form
@@ -501,7 +501,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
 
         Who: a Committee member, or an expert whose own scope covers the target
             scope (`key` plus `expert`)
-        Reads: form fields user, scope, reason (8 to 500 chars), dry_run
+        Reads: form fields user, scope, reason (2 to 500 chars), dry_run
         Answers: {ok, user, scope, by, forum, note}
         """
         appointment_form = request.form
@@ -515,7 +515,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail('user must be the forum account being appointed')
         if not valid_scope(scope) or not scope_exists(scope):
             return fail(f'no such scope: {scope!r} names no game, system or group here')
-        if len(reason) < 8:
+        if len(reason) < 2:
             return fail('say why, publicly: an appointment is authority over other '
                         "people's work")
         if len(reason) > 500:
@@ -625,7 +625,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail('target must be the forum account the decision is about')
         if action not in ('granted', 'revoked'):
             return fail('action must be granted or revoked')
-        if not (8 <= len(reason) <= 500):
+        if not (2 <= len(reason) <= 500):
             return fail('say why, publicly: a seat on the Committee is authority over '
                         'the whole place')
         dry_run = decision_form.get('dry_run') in ('1', 'true', 'yes')
@@ -954,7 +954,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         evidence = (claim_form.get('evidence') or '').strip()
         if not re.fullmatch(r'[A-Za-z0-9. _-]{2,40}', identity):
             return fail('identity must be the name you are claiming')
-        if not (8 <= len(evidence) <= 1000):
+        if not (2 <= len(evidence) <= 1000):
             return fail('say what shows the name is yours: a post from that account, a '
                         'channel hosting your encodes, anything somebody can check')
         dry_run = claim_form.get('dry_run') in ('1', 'true', 'yes')
@@ -1030,7 +1030,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
         """Require a public reason when denying an identity claim."""
         if action not in ('approved', 'denied'):
             return fail('action must be approved or denied')
-        if action == 'denied' and not (8 <= len(decision_note) <= 500):
+        if action == 'denied' and not (2 <= len(decision_note) <= 500):
             return fail('say why it was denied: the person is told, and they can answer it')
         if len(decision_note) > 500:
             return fail('note must be under 500 characters')
@@ -1171,7 +1171,7 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail('member must be the forum account being attested')
         if not re.fullmatch(r'[A-Za-z0-9. _-]{2,40}', identity):
             return fail('identity must be the name being claimed')
-        if len(method) < 12:
+        if len(method) < 2:
             return fail('say how you verified it: the reason is public and it is the '
                         'whole point of an attestation')
         if len(method) > 1000:

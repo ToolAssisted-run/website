@@ -931,8 +931,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         systems_doc = load_systems()
         if key not in systems_doc:
             return fail(f'no such system: {key!r}', 404)
-        if not 8 <= len(reason) <= 500:
-            return fail('say why, in a sentence: it is public and permanent')
+        if not 2 <= len(reason) <= 500:
+            return fail('say why, publicly: it is permanent')
         blocker = _system_delete_blockers(key)
         if blocker:
             return blocker
@@ -1063,8 +1063,8 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         system = (edit_form.get('system') or '').strip().lower()
         reason = (edit_form.get('reason') or '').strip()
 
-        if not 8 <= len(reason) <= 500:
-            return fail('say why: public reason required between 8 and 500 characters')
+        if not 2 <= len(reason) <= 500:
+            return fail('say why: public reason required between 2 and 500 characters')
 
         am_site = is_site_expert(actor)
 

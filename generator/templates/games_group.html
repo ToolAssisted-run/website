@@ -44,7 +44,7 @@
 <form id="f-groupdelete">
 <p class="rules">Outright: the grouping goes, and every game in it becomes ungrouped, gathered by Uncategorized until somebody re-homes it. No game and no run is deleted. Your reason is public and permanent.</p>
 <input type="hidden" name="group" value="{{ gr['key'] }}">
-<label>Why <input name="reason" required minlength="8" maxlength="500" placeholder="a test, a mistake, …"></label>
+<label>Why <input name="reason" required minlength="2" maxlength="500" placeholder="a test, a mistake, …"></label>
 <button class="btn danger">Delete</button></form></details>
 <p id="groupact-msg" class="actmsg" hidden></p></div>
 {% endif %}

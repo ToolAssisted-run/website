@@ -1142,7 +1142,7 @@ def _deletion_gate(form, need='expert'):
     if error:
         return None, None, error
     reason = (form.get('reason') or '').strip()
-    if not (8 <= len(reason) <= 500):
+    if not (2 <= len(reason) <= 500):
         return None, None, fail('say why, publicly: a deletion is permanent and the '
                                 'log entry is all that remains of it')
     return actor, reason, None

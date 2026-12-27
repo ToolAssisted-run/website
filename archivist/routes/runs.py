@@ -1504,7 +1504,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return fail(f'{field!r} is not expert-editable on a {kind}; the record '
                         f'allows: {", ".join(EXPERT_EDITABLE[kind])}. Member content '
                         f'is never edited by anybody but its author.')
-        if not (8 <= len(reason) <= 500):
+        if not (2 <= len(reason) <= 500):
             return fail('say why, publicly: the edit log carries your reason')
         if not dry_run:
             checkout_branch()
@@ -2011,7 +2011,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if not re.fullmatch(r'[a-z0-9-]+/[a-z0-9-]+', game_key):
             return fail('game must be system/slug')
         reason = (form.get('reason') or '').strip()
-        if not (8 <= len(reason) <= 500):
+        if not (2 <= len(reason) <= 500):
             return fail('say why, publicly: the edit log carries your reason')
         try:
             ops = json.loads(form.get('ops') or '[]')
@@ -2182,7 +2182,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return fail('run must be a run id like M100001')
         if not re.fullmatch(r'[a-z0-9-]+/[a-z0-9-]+', target_game):
             return fail('game must be system/slug')
-        if not (8 <= len(reason) <= 500):
+        if not (2 <= len(reason) <= 500):
             return fail('say why, publicly: the edit log carries your reason')
 
         checkout_branch()
@@ -2209,7 +2209,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         """Move a run recorded under the wrong game into its real game.
 
         Who: an expert covering both the source and destination games
-        Reads: run, game, goal, sub (when required), reason (8 to 500 chars)
+        Reads: run, game, goal, sub (when required), reason (2 to 500 chars)
         Writes: the relocated run folder, its run.json game/category, and edits.json,
             all in one archive commit
         Answers: {ok, run, from, to}
@@ -2825,8 +2825,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if not (is_author or is_expert or can_edit_authors):
             return fail("only the run's authors, a covering expert, or the Steering Committee may edit it", 403)
         reason = (edit_form.get('reason') or '').strip()
-        if not is_author and not (8 <= len(reason) <= 500):
-            return fail('a non-author edit states its public reason (8 to 500 '
+        if not is_author and not (2 <= len(reason) <= 500):
+            return fail('a non-author edit states its public reason (2 to 500 '
                         'characters), published in the edit log')
         changed = []
         befores = {'emulator': run.get('contract', {}).get('emulator', '')}

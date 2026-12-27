@@ -1783,9 +1783,9 @@ if (gameEditEl && gameEditData) {
     saveBtn.addEventListener('click', () => {
       const ops = plan();
       if (!ops.length) return;
-      if (whyIn.value.trim().length < 8) {
+      if (whyIn.value.trim().length < 2) {
         whyIn.focus();
-        note(msg, 'Say why, publicly: at least 8 characters.', false);
+        note(msg, 'Say why, publicly: at least 2 characters.', false);
         return;
       }
       msg.hidden = true;

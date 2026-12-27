@@ -31,7 +31,7 @@ much.</p>
   listed.</p>
   <input type="hidden" name="scope" value="site">
   <label>Member <input name="user" id="siteexpert-user" required placeholder="type to find a member"></label>
-  <label>Why them <input name="reason" required minlength="8" maxlength="500"
+  <label>Why them <input name="reason" required minlength="2" maxlength="500"
     placeholder="what makes them the right person for the whole site"></label>
   <button class="btn">Appoint</button>
 </form></details></section>
@@ -42,7 +42,7 @@ much.</p>
   procedures. A sitting Committee member is the Founder's alone to delete, and the Founder
   is nobody's; neither is offered below. Your reason is public and permanent.</p>
   <label>Member <input name="target" required placeholder="type to find a member"></label>
-  <label>Why <input name="reason" required minlength="8" maxlength="500"
+  <label>Why <input name="reason" required minlength="2" maxlength="500"
     placeholder="a spam account, a test, …"></label>
   <button class="btn danger">Delete</button>
 </form>
@@ -91,7 +91,7 @@ much.</p>
   <label>System <input name="system" list="dl-emptysystems" required
     placeholder="type to find an empty system"></label>
   <datalist id="dl-emptysystems">{% for k, name in empty_systems %}<option value="{{ k }}" label="{{ name }}"></option>{% endfor %}</datalist>
-  <label>Why <input name="reason" required minlength="8" maxlength="500"
+  <label>Why <input name="reason" required minlength="2" maxlength="500"
     placeholder="added in error, a duplicate of another key, …"></label>
   <button class="btn danger">Remove</button>
 </form>

@@ -2528,8 +2528,13 @@ def main():
                c == 400 and 'reason' in r.get('error', ''), str(r))
             c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'eien86',
                                              'run': 'M900010', 'emulator': 'FCEUX 2.6',
-                                             'reason': 'The stated core was wrong.'})
-            ck('a covering expert edits through the same panel',
+                                             'reason': 'x'})
+            ck('a 1-char non-author edit reason is refused',
+               c == 400 and 'reason' in r.get('error', ''), str(r))
+            c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'eien86',
+                                             'run': 'M900010', 'emulator': 'FCEUX 2.6',
+                                             'reason': 'ok'})
+            ck('a covering expert edits through the same panel with a 2-char reason',
                c == 200 and r['changed'] == ['emulator'], str(r))
             c, r, _ = call(U + '/api/edit', {'key': KEY, 'user': 'pinexpert',
                                              'run': 'M900010', 'authors': 'pinexpert',
@@ -2766,7 +2771,7 @@ def main():
                str(r))
             c, r, _ = call(U + '/api/expert/appoint',
                            {'key': KEY, 'expert': 'eien86', 'user': 'TestAuthor',
-                            'scope': 'nes/pinball', 'reason': 'short'})
+                            'scope': 'nes/pinball', 'reason': 'x'})
             ck('an appointment needs a public reason', c == 400, str(r))
             c, r, _ = call(U + '/api/expert/appoint',
                            {'key': KEY, 'expert': 'groupexpert', 'user': 'TestAuthor',
@@ -2904,8 +2909,8 @@ def main():
                and 'game' in r.get('error', ''), str(r)[:160])
             c, r, _ = call(U + '/api/system/delete',
                            {'key': KEY, 'expert': 'eien86', 'system': 'fixturebox',
-                            'reason': 'nope'})
-            ck('removing one says why, in a sentence', c == 400, str(r)[:120])
+                            'reason': 'x'})
+            ck('removing one says why', c == 400, str(r)[:120])
             c, r, _ = call(U + '/api/system/delete',
                            {'key': KEY, 'expert': 'eien86', 'system': 'fixturebox',
                             'reason': 'added here only to be taken away again',
@@ -3209,7 +3214,7 @@ def main():
             ck('only the Founder seats the Committee', c == 403, str(r))
             c, r, _ = call(U + '/api/founder/committee',
                            {'key': KEY, 'user': 'eien86', 'target': 'TestAuthor',
-                            'action': 'granted', 'reason': 'short'})
+                            'action': 'granted', 'reason': 'x'})
             ck('seating without a real reason is refused', c == 400, str(r))
             c, r, _ = call(U + '/api/founder/committee',
                            {'key': KEY, 'user': 'eien86', 'target': 'TestAuthor',
@@ -3397,7 +3402,7 @@ def main():
             ck('a member cannot answer a claim', c == 403, str(r))
             c, r, _ = call(U + '/api/claim/decide',
                            {'key': KEY, 'user': 'eien86', 'identity': 'HeldName',
-                            'action': 'denied', 'note': 'no'})
+                            'action': 'denied', 'note': 'x'})
             ck('denying without a reason is refused', c == 400, str(r))
             c, r, _ = call(U + '/api/claim/decide',
                            {'key': KEY, 'user': 'eien86', 'identity': 'HeldName',
@@ -3623,7 +3628,7 @@ def main():
                c == 403 and 'Steering Committee' in r.get('error', ''), str(r))
             c, r, _ = call(U + '/api/claim/attest',
                            {'key': KEY, 'expert': 'eien86', 'member': 'newuser',
-                            'identity': 'SomeAuthor', 'method': 'trust me'})
+                            'identity': 'SomeAuthor', 'method': 'x'})
             ck('an attestation needs a real method', c == 400 and 'how you verified' in r.get('error', ''),
                str(r))
             c, r, _ = call(U + '/api/claim/attest',
@@ -4133,7 +4138,7 @@ def main():
             ck('a member cannot delete a movie', c == 403, str(r))
             c, r, _ = call(U + '/api/run/delete',
                            {'key': KEY, 'expert': 'groupexpert', 'run': 'M900010',
-                            'reason': 'no'})
+                            'reason': 'x'})
             ck('a deletion without a reason is refused', c == 400, str(r))
             # a single run first: its announce topic closes with the reason,
             # and Discord hears of the deletion
@@ -4191,7 +4196,7 @@ def main():
             ck('every deletion is in the log with who and why',
                {(e['kind'], e['key']) for e in dlog} >= {('run', 'M900010'),
                                                          ('game', 'nes/pinball')}
-               and all(e['by'] and len(e['reason']) >= 8 for e in dlog), str(dlog))
+               and all(e['by'] and len(e['reason']) >= 2 for e in dlog), str(dlog))
 
             # --- member deletion: the Committee, but never on its own kind ---
             c, r, _ = call(U + '/api/member/delete',

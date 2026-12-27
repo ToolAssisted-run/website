@@ -89,7 +89,7 @@ function mountClaimsBoard(ids, msg) {
     answer(true);
   });
   document.getElementById(ids.no).addEventListener('click', function () {
-    if ((form.querySelector('[name=note]').value || '').trim().length < 8) {
+    if ((form.querySelector('[name=note]').value || '').trim().length < 2) {
       note(msg, 'Denying needs a reason: the person is told it.', false);
       return;
     }

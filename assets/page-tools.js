@@ -677,10 +677,10 @@ function initCatalogCurator() {
       e.preventDefault();
       if (msg) msg.hidden = true;
       var reason = (reasonInp ? reasonInp.value : '').trim();
-      if (reason.length < 8) {
+      if (reason.length < 2) {
         if (msg) {
           msg.textContent =
-            'Please provide a public reason of at least 8 characters explaining the changes.';
+            'Please provide a public reason of at least 2 characters explaining the changes.';
           msg.hidden = false;
         }
         if (reasonInp) reasonInp.focus();

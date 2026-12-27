@@ -342,12 +342,12 @@ if ((expertMenu || curateFold) && emuDataEl && sysKeyEl) {
       saveBtn.addEventListener('click', function (e) {
         e.preventDefault();
         var reason = (reasonInp ? reasonInp.value : '').trim();
-        if (reason.length < 8 || reason.length > 500) {
+        if (reason.length < 2 || reason.length > 500) {
           if (msgEl) {
             msgEl.hidden = false;
             msgEl.className = 'rules fullw enc-bad';
             msgEl.textContent =
-              'Please enter a public reason between 8 and 500 characters.';
+              'Please enter a public reason between 2 and 500 characters.';
           }
           setMark(saveBtn, 'bad', 'Reason required');
           return;

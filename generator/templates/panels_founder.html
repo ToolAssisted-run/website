@@ -12,7 +12,7 @@ deciding by poll, exists alongside this and keeps its thresholds.</p></div></hea
 <form id="f-seat" class="actform">
   <input type="hidden" name="action" value="granted">
   <label>Member <input name="target" required placeholder="type to find a member"></label>
-  <label>Why them <input name="reason" required minlength="8" maxlength="500"
+  <label>Why them <input name="reason" required minlength="2" maxlength="500"
     placeholder="published with the decision"></label>
   <button class="btn">Seat</button>
 </form></section>
@@ -20,7 +20,7 @@ deciding by poll, exists alongside this and keeps its thresholds.</p></div></hea
 <form id="f-unseat" class="actform">
   <input type="hidden" name="action" value="revoked">
   <label>Member <select name="target">{% for m in committee_members %}<option>{{ m }}</option>{% endfor %}</select></label>
-  <label>Why <input name="reason" required minlength="8" maxlength="500"
+  <label>Why <input name="reason" required minlength="2" maxlength="500"
     placeholder="published with the decision, and they are told it"></label>
   <button class="btn quiet">Unseat</button>
 </form></section>

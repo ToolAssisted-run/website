@@ -266,9 +266,9 @@ function enterMoveMode(gameData, form) {
         agreePanel.classList.toggle('folded', !ready);
         agreePanel.classList.toggle(
           'done',
-          ready && why.value.trim().length >= 8
+          ready && why.value.trim().length >= 2
         );
-        submitBtn.disabled = !(ready && why.value.trim().length >= 8);
+        submitBtn.disabled = !(ready && why.value.trim().length >= 2);
       }
       function fillGoals(items) {
         goal.innerHTML = '';
@@ -3144,7 +3144,7 @@ if (submitForm) {
     function panelWhy(step) {
       if (isAuthorsOnlyEdit()) {
         if (step === 2) return 'name at least one author';
-        if (step === 6) return 'say why, publicly (at least 8 characters)';
+        if (step === 6) return 'say why, publicly (at least 2 characters)';
         return '';
       }
       if (step === 1) {
@@ -3171,7 +3171,7 @@ if (submitForm) {
         return 'write your notes, or press Preview to go on without any';
       if (step === 6)
         return editRunId
-          ? 'say why, publicly (at least 8 characters)'
+          ? 'say why, publicly (at least 2 characters)'
           : 'tick the agreement';
       return '';
     }
@@ -3189,7 +3189,7 @@ if (submitForm) {
           return Boolean(submitForm.querySelector('[name=authors]').value);
         if (step === 6)
           return (
-            submitForm.querySelector('[name=reason]').value.trim().length >= 8
+            submitForm.querySelector('[name=reason]').value.trim().length >= 2
           );
         return true;
       }
@@ -3242,7 +3242,7 @@ if (submitForm) {
         return editRunId
           ? editMay && editMay.author
             ? true
-            : submitForm.querySelector('[name=reason]').value.trim().length >= 8
+            : submitForm.querySelector('[name=reason]').value.trim().length >= 2
           : submitForm.querySelector('[name=consent]').checked;
       return false;
     }

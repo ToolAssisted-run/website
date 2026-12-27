@@ -552,8 +552,8 @@ def register(app, *, DISCUSSION_CACHE, ENCODE_CACHE, INSPECT_CACHE, _helper_gate
         body = (reply_form.get('body') or '').strip()
         if topic_id <= 0:
             return fail('topic is required')
-        if len(body) < 5:
-            return fail('a reply needs at least a few words')
+        if len(body) < 2:
+            return fail('a reply needs at least 2 characters')
         if len(body.encode()) > 32 * 1024:
             return fail('reply exceeds 32 KB')
         post_body = urllib.parse.urlencode({'topic_id': topic_id, 'raw': body}).encode()
