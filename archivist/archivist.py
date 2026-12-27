@@ -75,6 +75,7 @@ from settings import (
     RECONCILE_SECONDS,
     ROLE_2FA_FROM,
     SELF_URL,
+    SESSION_RENEW_AFTER,
     SESSION_TTL,
     SHOT_MAX_EACH,
     USERNAME_RE,
@@ -102,6 +103,7 @@ from identity import (
     roles_suspended,
     run_authors_now,
     second_factor_asked,
+    session_fields,
     session_second_factor,
     session_token,
     session_user,
@@ -498,18 +500,39 @@ def me():
         forum says of two-factor authentication on their account
     Answers: {ok, user, loggedIn, avatar}, and for a role holder also
         roles2fa: {state ('on', 'off' or 'unknown'), from (the day the rule
-        takes force, absent when it never does), enforced, suspended}
+        takes force, absent when it never does), enforced, suspended}.
+        When a valid same-origin session cookie is older than
+        SESSION_RENEW_AFTER, slides its expiry forward by SESSION_TTL.
     """
-    username = session_user()
+    fields = session_fields()
+    username = current_name(fields[0]) if fields else None
     answer = {'ok': True, 'user': username, 'loggedIn': bool(username),
               'avatar': avatar_for(username) if username else None}
     # only a role holder is told, and only they are asked about: the rule
     # says nothing to a member with no role
+    roles_state = None
     if username and re.fullmatch(r'\d{4}-\d{2}-\d{2}', ROLE_2FA_FROM) and holds_any_role(username):
-        answer['roles2fa'] = {'state': session_second_factor(), 'from': ROLE_2FA_FROM,
+        roles_state = session_second_factor()
+        answer['roles2fa'] = {'state': roles_state, 'from': ROLE_2FA_FROM,
                               'enforced': role_2fa_enforced(),
                               'suspended': roles_suspended(username)}
-    return jsonify(answer)
+    resp = make_response(jsonify(answer))
+    if (fields and origin_ok()
+            and int(fields[2]) - int(time.time()) < SESSION_TTL - SESSION_RENEW_AFTER):
+        sf = {'1': True, '0': False}.get(fields[3], None)
+        if roles_state == 'on':
+            sf = True
+        elif roles_state == 'off':
+            sf = False
+        resp.set_cookie(
+            'tar_session',
+            session_token(username, fields[1], sf),
+            max_age=SESSION_TTL,
+            secure=True,
+            httponly=True,
+            samesite='Lax',
+        )
+    return resp
 
 def auth_precheck(form):
     """Cheap auth gate to run BEFORE any git work: a valid session or the

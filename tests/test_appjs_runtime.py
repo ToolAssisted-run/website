@@ -1793,6 +1793,134 @@ console.log(JSON.stringify({
                    '26-Dec-2026 03:37:41',
                ], str(rres['sortedAsc']))
 
+        # --- Auth freshness checks (#129): bfcache restore, cross-tab sync, draft safety ---
+        auth_test = td / 'auth_sync_test.mjs'
+        auth_test.write_text(r"""
+const winHandlers = {};
+const docHandlers = {};
+const channels = [];
+class FakeBroadcastChannel {
+  constructor(name) {
+    this.name = name;
+    this.listeners = [];
+    channels.push(this);
+  }
+  addEventListener(ev, fn) { if (ev === 'message') this.listeners.push(fn); }
+  postMessage(data) {
+    for (const ch of channels) {
+      if (ch !== this && ch.name === this.name) {
+        for (const fn of ch.listeners) fn({ data });
+      }
+    }
+  }
+}
+const appended = [];
+let reloads = 0;
+let dirtyFields = [];
+const storage = new Map();
+global.sessionStorage = {
+  getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+  setItem(k, v) { storage.set(k, String(v)); },
+  removeItem(k) { storage.delete(k); },
+};
+global.window = {
+  TAR: { api: 'https://archivist.test', rel: '../', v: 'testv' },
+  TARApp: {},
+  BroadcastChannel: FakeBroadcastChannel,
+  addEventListener(ev, fn) { (winHandlers[ev] ||= []).push(fn); },
+};
+global.location = {
+  pathname: '/runs/M1/',
+  search: '',
+  hash: '',
+  origin: 'https://toolassisted.run',
+  href: 'https://toolassisted.run/runs/M1/',
+  reload() { reloads += 1; },
+};
+global.document = {
+  hidden: false,
+  readyState: 'complete',
+  body: { appendChild(n) { appended.push(n); } },
+  documentElement: { setAttribute() {}, removeAttribute() {} },
+  getElementById() { return null; },
+  querySelector() { return null; },
+  querySelectorAll(sel) { return sel === 'main textarea, main input' ? dirtyFields : []; },
+  createElement(tag) {
+    return {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      style: {},
+      dataset: {},
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+    };
+  },
+  addEventListener(ev, fn) { (docHandlers[ev] ||= []).push(fn); },
+};
+
+let serverAuth = { ok: true, loggedIn: false, user: null, avatar: null };
+let meCalls = 0;
+global.fetch = (url) => {
+  if (String(url).endsWith('/api/me')) {
+    meCalls += 1;
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(serverAuth) });
+  }
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+};
+
+const mod = await import(""" + json.dumps(module_url(assets_dir, 'app.js')) + r""");
+await mod.mePromise;
+await new Promise((r) => setTimeout(r, 20));
+
+// 1) A matching broadcast from another tab must NOT re-fetch or reload.
+const peer = new FakeBroadcastChannel('tar-archive');
+peer.postMessage({ type: 'auth', loggedIn: false, user: '' });
+await new Promise((r) => setTimeout(r, 20));
+const callsAfterMatchingBroadcast = meCalls;
+const reloadsAfterMatchingBroadcast = reloads;
+
+// 2) bfcache restore (pageshow persisted=true) after login reloads cleanly when no form is dirty.
+serverAuth = { ok: true, loggedIn: true, user: 'Alice', avatar: 'https://a.test/1.png' };
+for (const fn of (winHandlers.pageshow || [])) fn({ persisted: true });
+await new Promise((r) => setTimeout(r, 20));
+const reloadsAfterPageshow = reloads;
+const cachedUser = JSON.parse(storage.get('tar-me-nav') || '{}').user || '';
+
+// 3) Cross-tab logout while a form holds unsaved input shows a refresh pill instead of wiping it.
+dirtyFields = [{ type: 'textarea', value: 'unsaved reply draft', defaultValue: '', disabled: false }];
+serverAuth = { ok: true, loggedIn: false, user: null, avatar: null };
+peer.postMessage({ type: 'auth', loggedIn: false, user: '' });
+await new Promise((r) => setTimeout(r, 20));
+const reloadsAfterDirtyLogout = reloads;
+const pillTexts = appended.map((n) => n.textContent || '');
+
+console.log(JSON.stringify({
+  callsAfterMatchingBroadcast,
+  reloadsAfterMatchingBroadcast,
+  reloadsAfterPageshow,
+  cachedUser,
+  reloadsAfterDirtyLogout,
+  pillTexts,
+}));
+""", encoding='utf-8')
+        ar = subprocess.run([node, str(auth_test)], capture_output=True, text=True,
+                            encoding='utf-8', errors='replace', timeout=30)
+        ck('auth freshness checks run cleanly (#129)',
+           ar.returncode == 0, ar.stderr[-300:])
+        if ar.returncode == 0:
+            ares = json.loads(ar.stdout.strip().splitlines()[-1])
+            ck('matching cross-tab auth broadcast causes no extra /api/me or reload (#129)',
+               ares['callsAfterMatchingBroadcast'] == 1
+               and ares['reloadsAfterMatchingBroadcast'] == 0, str(ares))
+            ck('bfcache pageshow after login reloads cleanly and refreshes nav cache (#129)',
+               ares['reloadsAfterPageshow'] == 1 and ares['cachedUser'] == 'Alice', str(ares))
+            ck('cross-tab auth change with an unsaved draft shows a refresh pill instead of reloading (#129)',
+               ares['reloadsAfterDirtyLogout'] == 1
+               and any('login status changed' in t.lower() for t in ares['pillTexts']), str(ares))
+
     print('---', len(failures), 'failures')
     sys.exit(1 if failures else 0)
 

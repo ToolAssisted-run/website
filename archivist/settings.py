@@ -124,6 +124,9 @@ SITE_ORIGINS = tuple(dict.fromkeys(
     + [o.strip() for o in os.environ.get('SITE_ORIGINS_EXTRA', '').split(',') if o.strip()]))
 
 SESSION_TTL = 14 * 24 * 3600
+# Refresh an active session cookie once this much of its lifetime has elapsed
+# so returning visitors stay signed in alongside their longer Discourse session.
+SESSION_RENEW_AFTER = 24 * 3600
 
 # From this day on, a role (expert, Committee, Founder) is only in
 # force for a session whose forum account has two-factor authentication on.

@@ -3778,8 +3778,34 @@ def main():
             ck('so the archive still validates, which is what CI gates on',
                v_.returncode == 0, v_.stdout[-300:])
 
-            c, r, _ = call(U + '/api/me', cookie=cookie)
+            c, r, h_me = call(U + '/api/me', cookie=cookie)
             ck('session identity', r.get('user') == 'ssouser')
+            ck('a fresh session cookie is not re-minted on every /api/me (#129)',
+               'tar_session=' not in (h_me.get('Set-Cookie') or ''), str(h_me.get('Set-Cookie')))
+
+            # Sliding session renewal (#129): a valid cookie with more than a day
+            # elapsed gets slid forward to a fresh 14-day window on /api/me.
+            aged_exp = int(time.time()) + 10 * 24 * 3600
+            aged_body = f'ssouser|7|{aged_exp}|1'
+            aged_sig = hmac.new(b'testsessionsecret', aged_body.encode(), hashlib.sha256).hexdigest()
+            aged_cookie = f'tar_session={aged_body}|{aged_sig}'
+            c_ag, r_ag, h_ag = call(U + '/api/me', cookie=aged_cookie)
+            sc_ag = h_ag.get('Set-Cookie') or ''
+            m_ag = re.match(r'tar_session=([^;]+)', sc_ag)
+            renewed_exp = int(m_ag.group(1).split('|')[2]) if m_ag else 0
+            ck('an aging session cookie slides forward on /api/me (#129)',
+               c_ag == 200 and r_ag.get('loggedIn') is True and bool(m_ag)
+               and renewed_exp > aged_exp + 3 * 24 * 3600
+               and 'HttpOnly' in sc_ag and 'Secure' in sc_ag and 'SameSite=Lax' in sc_ag,
+               f'{c_ag} {sc_ag!r}')
+            c_ag2, r_ag2, _ = call(U + '/api/me', cookie=f'tar_session={m_ag.group(1)}' if m_ag else '')
+            ck('and the renewed session cookie is accepted on the next /api/me (#129)',
+               c_ag2 == 200 and r_ag2.get('user') == 'ssouser', str(r_ag2))
+            c_xorg, _, h_xorg = call(U + '/api/me', cookie=aged_cookie,
+                                     headers={'Origin': 'https://evil.example'})
+            ck('a cross-origin /api/me never slides the session cookie (#129)',
+               c_xorg == 200 and 'tar_session=' not in (h_xorg.get('Set-Cookie') or ''),
+               str(h_xorg.get('Set-Cookie')))
 
             # a reply the forum refuses says why, under a status the proxy in
             # front passes through: a 502 there is swapped for its own page,

@@ -117,7 +117,7 @@ export function profileSlug(name) {
 export var mePromise = fetchWithTimeout(
   `${api}/api/me`,
   { credentials: 'include' },
-  5000
+  8000
 )
   .then((r) => {
     if (!r || !r.ok) {
@@ -812,6 +812,163 @@ export function postProgress(path, fd, btn, onProgress) {
   });
 })();
 
+// ---- auth freshness: keep open tabs and bfcache restores in sync (#129) ----
+// Re-verify /api/me on bfcache restore (pageshow), when returning to a tab
+// after at least a minute (which also slides the session cookie on long-lived
+// tabs), when connectivity returns after an unreachable check, and when
+// another tab broadcasts a different login state. Reload cleanly when the auth
+// state changed and no form holds unsaved input; otherwise show a refresh pill
+// so in-progress drafts are never discarded.
+(() => {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  let authSnap = null;
+  let lastAuthCheck = Date.now();
+  let authBusy = false;
+  let authPillShown = false;
+
+  function hasUnsavedFormInput() {
+    if (typeof document.querySelectorAll !== 'function') return false;
+    const fields = document.querySelectorAll('main textarea, main input');
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      if (!f || f.disabled) continue;
+      const t = String(f.type || '').toLowerCase();
+      if (
+        t === 'hidden' ||
+        t === 'button' ||
+        t === 'submit' ||
+        t === 'reset' ||
+        t === 'checkbox' ||
+        t === 'radio'
+      ) {
+        continue;
+      }
+      if (t === 'file') {
+        if (f.files && f.files.length > 0) return true;
+        continue;
+      }
+      const val = typeof f.value === 'string' ? f.value.trim() : '';
+      const def =
+        typeof f.defaultValue === 'string' ? f.defaultValue.trim() : '';
+      if (val && val !== def) return true;
+    }
+    return false;
+  }
+
+  function showAuthRefreshPill() {
+    if (authPillShown || !document.body) return;
+    authPillShown = true;
+    const pill = el(
+      'button',
+      'freshpill',
+      'Your login status changed · Refresh'
+    );
+    pill.type = 'button';
+    pill.addEventListener('click', () => {
+      if (
+        typeof location !== 'undefined' &&
+        typeof location.reload === 'function'
+      ) {
+        location.reload();
+      }
+    });
+    document.body.appendChild(pill);
+  }
+
+  function recheckAuth(force) {
+    if (!authSnap || authBusy || viewAsActive()) return;
+    const now = Date.now();
+    if (!force && now - lastAuthCheck < 60000) return;
+    lastAuthCheck = now;
+    authBusy = true;
+    fetchWithTimeout(`${api}/api/me`, { credentials: 'include' }, 8000)
+      .then((r) => (r && r.ok ? r.json().catch(() => null) : null))
+      .then((fresh) => {
+        if (!fresh || typeof fresh !== 'object') return;
+        const nextLoggedIn = !!fresh.loggedIn;
+        const nextUser = String(fresh.user || '').toLowerCase();
+        if (nextLoggedIn && fresh.user) {
+          safeSessionSet(
+            'tar-me-nav',
+            JSON.stringify({
+              user: fresh.user,
+              avatar: fresh.avatar || '',
+              at: Date.now(),
+            })
+          );
+        } else {
+          safeSessionRemove('tar-me-nav');
+        }
+        const changed =
+          authSnap.unreachable ||
+          nextLoggedIn !== authSnap.loggedIn ||
+          nextUser !== authSnap.user;
+        if (!changed) return;
+        authSnap = {
+          loggedIn: nextLoggedIn,
+          user: nextUser,
+          unreachable: false,
+        };
+        if (
+          !hasUnsavedFormInput() &&
+          typeof location !== 'undefined' &&
+          typeof location.reload === 'function'
+        ) {
+          location.reload();
+        } else {
+          showAuthRefreshPill();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        authBusy = false;
+      });
+  }
+
+  mePromise.then((d) => {
+    lastAuthCheck = Date.now();
+    if (!d || d.viewingAs || viewAsActive()) return;
+    authSnap = {
+      loggedIn: !!d.loggedIn,
+      user: String(d.user || '').toLowerCase(),
+      unreachable: !!d.unreachable,
+    };
+    if (!d.unreachable) {
+      broadcastArchive({
+        type: 'auth',
+        loggedIn: authSnap.loggedIn,
+        user: authSnap.user,
+      });
+    }
+  });
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pageshow', (ev) => {
+      if (ev && ev.persisted) recheckAuth(true);
+    });
+    window.addEventListener('online', () => {
+      if (authSnap && authSnap.unreachable) recheckAuth(true);
+    });
+  }
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) recheckAuth(false);
+    });
+  }
+  onArchiveBroadcast((msg) => {
+    if (!msg || msg.type !== 'auth' || !authSnap) return;
+    const msgLoggedIn = !!msg.loggedIn;
+    const msgUser = String(msg.user || '').toLowerCase();
+    if (
+      authSnap.unreachable ||
+      msgLoggedIn !== authSnap.loggedIn ||
+      msgUser !== authSnap.user
+    ) {
+      recheckAuth(true);
+    }
+  });
+})();
+
 // ---- roles need two-factor authentication ----
 // A member who holds a role is told where they stand, on every page, until
 // their forum account has a second factor: before the rule takes force, the
@@ -928,7 +1085,7 @@ mePromise.then(function (d) {
       retrying = true;
       offlineNote.disabled = true;
       offlineNote.textContent = 'retrying…';
-      fetchWithTimeout(`${api}/api/me`, { credentials: 'include' }, 5000)
+      fetchWithTimeout(`${api}/api/me`, { credentials: 'include' }, 8000)
         .then((r) => {
           if (!r?.ok) throw new Error(`HTTP ${r ? r.status : 0}`);
           return r.json();
@@ -1133,6 +1290,7 @@ mePromise.then(function (d) {
     try {
       sessionStorage.removeItem('tar-me-nav');
     } catch (_e) {}
+    broadcastArchive({ type: 'auth', loggedIn: false, user: '' });
   });
   menu.appendChild(logoutItem);
   avatarBtn.addEventListener('click', function (ev) {

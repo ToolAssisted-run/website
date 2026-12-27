@@ -163,7 +163,7 @@ def second_factor_lookup(username, external_id):
             raw = forum_http(
                 path,
                 headers={'Api-Key': DISCOURSE_KEY, 'Api-Username': DISCOURSE_ADMIN_USER},
-                timeout=6,
+                timeout=3.5,
                 use_circuit=True,
             )
             doc = json.loads(raw or b'{}')

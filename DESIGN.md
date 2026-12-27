@@ -1110,11 +1110,19 @@ A category defines what it ranks by.
 
 - **Accounts are forum accounts** (Discourse, DiscourseConnect SSO). An
   account is a username, an email, a password (bcrypt). The site sets one
-  session cookie (`tar_session`, signed, 14 days, Secure/HttpOnly/
+  session cookie (`tar_session`, signed, 14 days sliding — renewed by `/api/me`
+  once a day of its lifetime has elapsed, Secure/HttpOnly/
   SameSite=Lax, since `toolassisted.run` and `forum.toolassisted.run` are
   same-site) after the SSO round-trip, which binds a short-lived
   `tar_sso_nonce` cookie (Secure/HttpOnly/SameSite=Lax) to prevent login
-  CSRF; no cookie before starting login; no analytics anywhere. Signup requires agreeing to the four constitutional
+  CSRF; no cookie before starting login; no analytics anywhere. Open tabs
+  re-check `/api/me` when restored from bfcache (`pageshow`), when returning to
+  focus after a minute (`visibilitychange`, which also slides the cookie on
+  long-lived tabs), on network `online` recovery after an unreachable state,
+  and when another tab broadcasts a login or logout on
+  `BroadcastChannel('tar-archive')` (reloading cleanly if the auth state
+  changed and no form holds unsaved input, or offering a refresh pill if a
+  draft is in progress). Signup requires agreeing to the four constitutional
   sections and the age floor (13, or the country's higher digital-consent
   age).
 - **Held names**: every author name from the imported corpus (~1,284) is
@@ -1863,7 +1871,7 @@ archivist, module responsibilities). What matters designwise:
   in `app.js` boots inside an isolated error boundary and reads embedded
   JSON blobs and `sessionStorage`/`localStorage` safely (surviving
   private-browsing `SecurityError` and blocked cookies). All client API
-  fetches and uploads enforce explicit deadlines (5 s auth check, 8 s
+  fetches and uploads enforce explicit deadlines (8 s auth check, 8 s
   shelf/feed fetches, 45 s form writes, 180 s upload timeout with a 60 s
   stall watchdog). Non-2xx JSON errors from `/api/me` classify the
   archivist as unreachable (activating the `#navoffline` retry pill with
