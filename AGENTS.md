@@ -365,19 +365,21 @@ public logs carry attribution). Keep copy and mock-ups consistent with it.
 ### 8.1 What CI does (`.github/workflows/deploy.yml`)
 
 - **scope** diffs the push against the previous one, records the exact
-  tested `website_sha`, and decides which suites the push needs (code,
-  archivist, layout).
-- **test** runs the fast suites against a fresh checkout of archive
-  `main`: generator, incremental build, output invariants, validator
-  negatives, movie parsers, derivations (with validator case parity),
-  notes language (`test_markup.py`, `test_notes_upgrade.py`,
-  `test_wikitext.py`), preview parity, blurhash, news feed, video
-  platforms, layout (real Chrome, when layout files changed), client
-  runtime, deploy script, and security and robustness when the archivist
-  changed.
-- **test-archivist** runs the archivist end to end (real git commits
-  against a sandboxed archive), in parallel, when the archivist or its
-  harness changed.
+  tested `website_sha`, and decides which parallel test jobs the push needs
+  (`code`, `generator`, `archivist`, `layout`).
+- **Parallel test jobs** run against a fresh checkout of archive `main`
+  (with cached hash-locked pip/npm deps):
+  - `test-unit`: validator negatives, derivations (with validator case
+    parity), movie parsers, notes language (`test_markup.py`,
+    `test_notes_upgrade.py`, `test_wikitext.py`), preview parity, blurhash,
+    news feed, video platforms, client runtime, deploy script, and real
+    Chrome layout tests (when `layout=true`), parallelized across vCPUs.
+  - `test-output`, `test-generator`, `test-incremental`: full-archive
+    output invariants, generator rendering, and cold-vs-warm incremental
+    build parity (when `generator=true`).
+  - `test-archivist-sec` and `test-archivist`: security + robustness in
+    parallel, and end-to-end archivist integration against a curated
+    archive slice (when `archivist=true`).
 - **mark-green** fast-forwards the `pages-green` tag on `main` once every
   required test job passes, so archive-content dispatches and scheduled
   rebuilds always deploy a CI-verified website commit rather than raw

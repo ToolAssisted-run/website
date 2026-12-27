@@ -33,10 +33,9 @@ permissions: {}
 
 jobs:
   # What this push touched, and the exact website SHA every downstream job
-  # tests and deploys. The archivist suite is several minutes of real git
-  # commits; a push that changes neither the archivist nor that suite's own
-  # harness does not wait for it. Anything unclear (no base, a force push)
-  # counts as touched: the slow path is the safe one.
+  # tests and deploys. Test suites fan out in parallel across jobs and only
+  # run when the push could affect them; anything unclear (no base, force push,
+  # manual dispatch) runs every suite.
   scope:
     if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
     runs-on: ubuntu-latest
@@ -45,6 +44,7 @@ jobs:
       contents: read
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      generator: ${{ steps.diff.outputs.generator }}
       archivist: ${{ steps.diff.outputs.archivist }}
       layout: ${{ steps.diff.outputs.layout }}
       sha: ${{ steps.diff.outputs.sha }}
@@ -62,6 +62,7 @@ jobs:
           if [ "${{ github.event_name }}" != "push" ] || [ -z "$BEFORE" ] \
              || ! git cat-file -e "$BEFORE" 2>/dev/null; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "generator=true" >> "$GITHUB_OUTPUT"
             echo "archivist=true" >> "$GITHUB_OUTPUT"
             echo "layout=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -72,6 +73,11 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$changed" | grep -qE '^(generator/|assets/|archivist/(providers|markup|notes_upgrade)\.py|archivist/(wikitext|movieparse)/|tests/test_(output|generator|incremental_build|appjs_runtime|layout|blurhash|markup|notes_upgrade|wikitext|preview_parity|providers)\.py|tests/mkarchive\.py|\.github/workflows/|\.htaccess|requirements-lock\.txt|tools/golden_diff\.py)'; then
+            echo "generator=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "generator=false" >> "$GITHUB_OUTPUT"
           fi
           if echo "$changed" | grep -qE '^(archivist/|tests/test_archivist\.py|tests/test_robustness\.py|tests/test_security\.py|tests/mkarchive\.py|\.github/workflows/|requirements-lock\.txt)'; then
             echo "archivist=true" >> "$GITHUB_OUTPUT"
@@ -84,17 +90,116 @@ jobs:
             echo "layout=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # Gate: nothing deploys unless the test suites pass. Skipped when no code
-  # changed, i.e. on the scheduled rebuild and on the archive's own content
-  # dispatch (which check out the last CI-verified pages-green tag instead of
-  # raw main). The fast suites run here; the archivist suite has a job of its
-  # own, in parallel, so the two never queue behind each other.
-  test:
+  # Fast unit, parser, derivation, notes, client runtime, deploy-script, and
+  # browser layout suites — run in parallel across the runner's vCPUs.
+  test-unit:
     needs: scope
     if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
         && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout website
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: website
+          ref: ${{ needs.scope.outputs.sha }}
+          persist-credentials: false
+
+      - name: Checkout archive (shallow)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ToolAssisted-run/archive
+          path: archive
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
+
+      - name: Install hash-locked test dependencies
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+
+      - name: Set up Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: website/tests/layout-deps/package-lock.json
+
+      - name: Install locked browser driver
+        if: needs.scope.outputs.layout == 'true'
+        run: npm ci --prefix website/tests/layout-deps --silent --no-audit --no-fund
+
+      - name: Run unit, runtime, deploy-script, and layout suites in parallel
+        env:
+          RUN_LAYOUT: ${{ needs.scope.outputs.layout }}
+          SCRATCH_NODE_MODULES: ${{ github.workspace }}/website/tests/layout-deps
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          trap 'rm -rf "$logs"' EXIT
+          pids=()
+          names=()
+
+          launch() {
+            local name="$1"; shift
+            names+=("$name")
+            (
+              export BLURHASH_CACHE_PATH="$logs/bh-${name}.json"
+              "$@"
+            ) > "$logs/${name}.log" 2>&1 &
+            pids+=($!)
+          }
+
+          launch derivation python3 website/tests/test_derivation.py archive
+          launch validate python3 website/tests/test_validate.py archive
+          launch appjs_runtime python3 website/tests/test_appjs_runtime.py
+          launch fast_bundle bash -c '
+            set -euo pipefail
+            python3 website/tests/test_movieparse.py
+            python3 website/tests/test_markup.py
+            python3 website/tests/test_notes_upgrade.py
+            python3 website/tests/test_blurhash.py
+            python3 website/tests/test_preview_parity.py
+            python3 website/tests/test_wikitext.py
+            python3 website/tests/test_bskyfeed.py
+            python3 website/tests/test_providers.py
+            python3 website/tests/test_deploy_script.py
+          '
+          if [ "$RUN_LAYOUT" = "true" ]; then
+            launch layout python3 website/tests/test_layout.py
+          fi
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            name="${names[$i]}"
+            if wait "${pids[$i]}"; then
+              echo "=== PASS $name ==="
+              tail -n 3 "$logs/${name}.log"
+            else
+              echo "::error::Suite $name failed"
+              echo "=== FAIL $name ==="
+              cat "$logs/${name}.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  # Output invariants across synthetic builds and the full real archive.
+  test-output:
+    needs: scope
+    if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
+        && needs.scope.outputs.generator == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -118,9 +223,11 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
 
       - name: Install hash-locked test dependencies
-        run: pip install --quiet --no-cache-dir --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
 
       - name: Cache Blurhash
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -135,80 +242,16 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install locked browser driver      # for the layout tests
-        if: needs.scope.outputs.layout == 'true'
-        run: npm ci --prefix website/tests/layout-deps --silent --no-audit --no-fund
-
-      - name: Generator tests
-        run: python3 website/tests/test_generator.py archive
-
-      - name: Incremental build golden-diff tests
-        run: python3 website/tests/test_incremental_build.py archive
-
       - name: Output invariant tests
         run: python3 website/tests/test_output.py archive
 
-      - name: Validator negative tests
-        run: python3 website/tests/test_validate.py archive
-
-      - name: Movie parser tests
-        run: python3 website/tests/test_movieparse.py
-
-      - name: Derivation tests
-        run: python3 website/tests/test_derivation.py archive
-
-      - name: Security tests
-        if: needs.scope.outputs.archivist == 'true'
-        run: PYTHONPATH=$(python3 -m site --user-site) python3 website/tests/test_security.py archive
-
-      - name: Markup language tests
-        run: python3 website/tests/test_markup.py
-
-      - name: Notes upgrade tests
-        run: python3 website/tests/test_notes_upgrade.py
-
-      - name: Blurhash tests
-        run: python3 website/tests/test_blurhash.py
-
-      - name: Preview parity tests
-        run: python3 website/tests/test_preview_parity.py
-
-      - name: Notes dialect tests
-        run: python3 website/tests/test_wikitext.py
-
-      - name: News feed tests
-        run: python3 website/tests/test_bskyfeed.py
-
-      - name: Video platform tests
-        run: python3 website/tests/test_providers.py
-
-      - name: Layout tests
-        # ubuntu-latest ships Chrome; emits a workflow warning if Chrome fails
-        # to launch so a runner flake does not silently masquerade as unseen
-        if: needs.scope.outputs.layout == 'true'
-        env:
-          SCRATCH_NODE_MODULES: ${{ github.workspace }}/website/tests/layout-deps
-        run: python3 website/tests/test_layout.py
-
-      - name: Client runtime tests
-        run: python3 website/tests/test_appjs_runtime.py
-
-      # The script the sync-vps job below runs as root on the live origin.
-      - name: Deploy script tests
-        run: python3 website/tests/test_deploy_script.py
-
-      - name: Robustness tests
-        if: needs.scope.outputs.archivist == 'true'
-        run: PYTHONPATH=$(python3 -m site --user-site) python3 website/tests/test_robustness.py archive
-
-  # The archivist suite: the write side, end to end, against a sandboxed
-  # archive. Runs in parallel with the fast suites, and only when the push
-  # could have changed what it tests (see scope).
-  test-archivist:
+  # Full-archive generator rendering suite.
+  test-generator:
     needs: scope
-    if: needs.scope.outputs.archivist == 'true'
+    if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
+        && needs.scope.outputs.generator == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -232,9 +275,167 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
 
       - name: Install hash-locked test dependencies
-        run: pip install --quiet --no-cache-dir --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+
+      - name: Cache Blurhash
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: website/.cache/blurhash.json
+          key: blurhash-v2-${{ runner.os }}-${{ hashFiles('archive/games/**/thumbnail.*', 'archive/games/**/thumb.*', 'archive/games/**/alt-*') }}
+          restore-keys: |
+            blurhash-v2-${{ runner.os }}-
+
+      - name: Generator tests
+        run: python3 website/tests/test_generator.py archive
+
+  # Full-archive cold vs warm incremental build golden-diff suite.
+  test-incremental:
+    needs: scope
+    if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
+        && needs.scope.outputs.generator == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout website
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: website
+          ref: ${{ needs.scope.outputs.sha }}
+          persist-credentials: false
+
+      - name: Checkout archive
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ToolAssisted-run/archive
+          path: archive
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
+
+      - name: Install hash-locked test dependencies
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+
+      - name: Cache Blurhash
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: website/.cache/blurhash.json
+          key: blurhash-v2-${{ runner.os }}-${{ hashFiles('archive/games/**/thumbnail.*', 'archive/games/**/thumb.*', 'archive/games/**/alt-*') }}
+          restore-keys: |
+            blurhash-v2-${{ runner.os }}-
+
+      - name: Incremental build golden-diff tests
+        run: python3 website/tests/test_incremental_build.py archive
+
+  # Archivist security and robustness suites in parallel.
+  test-archivist-sec:
+    needs: scope
+    if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
+        && needs.scope.outputs.archivist == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout website
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: website
+          ref: ${{ needs.scope.outputs.sha }}
+          persist-credentials: false
+
+      - name: Checkout archive (shallow)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ToolAssisted-run/archive
+          path: archive
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
+
+      - name: Install hash-locked test dependencies
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+
+      - name: Run security and robustness suites in parallel
+        run: |
+          set -euo pipefail
+          logs=$(mktemp -d)
+          trap 'rm -rf "$logs"' EXIT
+          PYTHONPATH=$(python3 -m site --user-site) python3 website/tests/test_security.py archive > "$logs/security.log" 2>&1 &
+          p1=$!
+          PYTHONPATH=$(python3 -m site --user-site) python3 website/tests/test_robustness.py archive > "$logs/robustness.log" 2>&1 &
+          p2=$!
+          failed=0
+          for pair in "security:$p1" "robustness:$p2"; do
+            name="${pair%%:*}"
+            pid="${pair##*:}"
+            if wait "$pid"; then
+              echo "=== PASS $name ==="
+              tail -n 3 "$logs/${name}.log"
+            else
+              echo "::error::Suite $name failed"
+              echo "=== FAIL $name ==="
+              cat "$logs/${name}.log"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+  # The archivist suite: the write side, end to end, against a sandboxed
+  # archive slice. Runs in parallel with the other test jobs.
+  test-archivist:
+    needs: scope
+    if: github.event_name != 'schedule' && github.event.inputs.reason != 'archive-content'
+        && needs.scope.outputs.archivist == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout website
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: website
+          ref: ${{ needs.scope.outputs.sha }}
+          persist-credentials: false
+
+      - name: Checkout archive (shallow)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ToolAssisted-run/archive
+          path: archive
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
+
+      - name: Install hash-locked test dependencies
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
 
       - name: Archivist tests
         # The suite launches the archivist with a stripped env (fresh HOME), so
@@ -247,13 +448,17 @@ jobs:
   # commit on main to the GitHub Pages standby. Never moves backwards if two
   # pushes finish out of order.
   mark-green:
-    needs: [scope, test, test-archivist]
+    needs: [scope, test-unit, test-output, test-generator, test-incremental, test-archivist-sec, test-archivist]
     if: ${{ !cancelled()
         && github.ref == 'refs/heads/main'
         && github.event_name != 'schedule'
         && github.event.inputs.reason != 'archive-content'
         && needs.scope.result == 'success'
-        && (needs.test.result == 'success' || needs.test.result == 'skipped')
+        && (needs.test-unit.result == 'success' || needs.test-unit.result == 'skipped')
+        && (needs.test-output.result == 'success' || needs.test-output.result == 'skipped')
+        && (needs.test-generator.result == 'success' || needs.test-generator.result == 'skipped')
+        && (needs.test-incremental.result == 'success' || needs.test-incremental.result == 'skipped')
+        && (needs.test-archivist-sec.result == 'success' || needs.test-archivist-sec.result == 'skipped')
         && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -288,13 +493,17 @@ jobs:
   # the VPS archivist already rebuilds the site locally on every commit
   # (preventing an archive dispatch from pulling untested website commits).
   sync-vps:
-    needs: [scope, test, test-archivist]
+    needs: [scope, test-unit, test-output, test-generator, test-incremental, test-archivist-sec, test-archivist]
     if: ${{ !cancelled()
         && github.ref == 'refs/heads/main'
         && github.event_name != 'schedule'
         && github.event.inputs.reason != 'archive-content'
         && needs.scope.result == 'success'
-        && (needs.test.result == 'success' || needs.test.result == 'skipped')
+        && (needs.test-unit.result == 'success' || needs.test-unit.result == 'skipped')
+        && (needs.test-output.result == 'success' || needs.test-output.result == 'skipped')
+        && (needs.test-generator.result == 'success' || needs.test-generator.result == 'skipped')
+        && (needs.test-incremental.result == 'success' || needs.test-incremental.result == 'skipped')
+        && (needs.test-archivist-sec.result == 'success' || needs.test-archivist-sec.result == 'skipped')
         && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -346,11 +555,15 @@ jobs:
   # dispatch: it is the hot standby. One DNS change brings the site back if
   # the live origin dies (see infra/vps/RESTORE.md for Cloudflare SSL mode).
   deploy:
-    needs: [scope, test, test-archivist]
+    needs: [scope, test-unit, test-output, test-generator, test-incremental, test-archivist-sec, test-archivist]
     if: ${{ !cancelled()
         && (github.event_name == 'schedule' || github.event.inputs.reason == 'archive-content' || github.ref == 'refs/heads/main')
         && (needs.scope.result == 'success' || needs.scope.result == 'skipped')
-        && (needs.test.result == 'success' || needs.test.result == 'skipped')
+        && (needs.test-unit.result == 'success' || needs.test-unit.result == 'skipped')
+        && (needs.test-output.result == 'success' || needs.test-output.result == 'skipped')
+        && (needs.test-generator.result == 'success' || needs.test-generator.result == 'skipped')
+        && (needs.test-incremental.result == 'success' || needs.test-incremental.result == 'skipped')
+        && (needs.test-archivist-sec.result == 'success' || needs.test-archivist-sec.result == 'skipped')
         && (needs.test-archivist.result == 'success' || needs.test-archivist.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -404,9 +617,11 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: website/requirements-lock.txt
 
       - name: Install hash-locked build dependencies
-        run: pip install --quiet --no-cache-dir --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
+        run: pip install --quiet --ignore-installed --no-deps --require-hashes -r website/requirements-lock.txt
 
       - name: Cache Blurhash
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -493,10 +708,14 @@ jobs:
 
   # Alert the private ops channel when any job in the workflow fails.
   notify-failure:
-    needs: [scope, test, test-archivist, mark-green, sync-vps, deploy]
+    needs: [scope, test-unit, test-output, test-generator, test-incremental, test-archivist-sec, test-archivist, mark-green, sync-vps, deploy]
     if: ${{ !cancelled() && (
         needs.scope.result == 'failure' ||
-        needs.test.result == 'failure' ||
+        needs.test-unit.result == 'failure' ||
+        needs.test-output.result == 'failure' ||
+        needs.test-generator.result == 'failure' ||
+        needs.test-incremental.result == 'failure' ||
+        needs.test-archivist-sec.result == 'failure' ||
         needs.test-archivist.result == 'failure' ||
         needs.mark-green.result == 'failure' ||
         needs.sync-vps.result == 'failure' ||
@@ -511,7 +730,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RESULTS: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-archivist=${{ needs.test-archivist.result }} mark-green=${{ needs.mark-green.result }} sync-vps=${{ needs.sync-vps.result }} deploy=${{ needs.deploy.result }}
+          RESULTS: scope=${{ needs.scope.result }} unit=${{ needs.test-unit.result }} output=${{ needs.test-output.result }} gen=${{ needs.test-generator.result }} inc=${{ needs.test-incremental.result }} sec=${{ needs.test-archivist-sec.result }} arch=${{ needs.test-archivist.result }} mark-green=${{ needs.mark-green.result }} sync-vps=${{ needs.sync-vps.result }} deploy=${{ needs.deploy.result }}
         run: |
           if [ -z "$WEBHOOK" ]; then
             echo "OPS_DISCORD_WEBHOOK_URL not configured; skipping ops alert"

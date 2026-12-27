@@ -1966,18 +1966,21 @@ archivist, module responsibilities). What matters designwise:
   permissions and explicit job timeouts, pins Python 3.12 via
   `actions/setup-python`, installs hash-locked Python dependencies from
   `requirements-lock.txt` and hash-locked `puppeteer-core` via `npm ci`
-  (`tests/layout-deps/package-lock.json`), and scopes concurrency to the
+  (`tests/layout-deps/package-lock.json`), fans out tests into six parallel
+  scoped jobs (`test-unit`, `test-output`, `test-generator`,
+  `test-incremental`, `test-archivist-sec`, `test-archivist`, with pip/npm
+  and Blurhash caching), and scopes concurrency to the
   deploy jobs (`mark-green`, `sync-vps`, and `deploy`) so archive content
   dispatches never cancel queued push test runs. The `scope` job captures the
-  exact website SHA every downstream job tests and deploys; once `scope`,
-  `test`, and `test-archivist` pass on `main`, `mark-green` fast-forwards the
+  exact website SHA every downstream job tests and deploys; once all
+  required test jobs pass on `main`, `mark-green` fast-forwards the
   `pages-green` tag (never moving backwards) so archive-content dispatches and
   six-hourly scheduled rebuilds deploy the last CI-verified website commit
   rather than raw untested `main`. `deploy` monitors the GitHub Pages 1 GB
   size ceiling (warning at 700 MB, refusing at 980 MB) and verifies Pages
   publication independently of the VPS origin, while `notify-failure` alerts
   the private `OPS_DISCORD_WEBHOOK_URL` channel on any CI failure. The
-  `sync-vps` job runs ONLY after `scope`, `test`, and `test-archivist` succeed
+  `sync-vps` job runs ONLY after `scope` and all required test jobs succeed
   on code pushes (failing loudly if `VPS_SYNC_KEY` is missing, never on
   archive-content dispatches or scheduled rebuilds, since the VPS archivist
   already rebuilds locally on every archive commit) and reaches the VPS

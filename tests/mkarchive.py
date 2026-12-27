@@ -183,6 +183,164 @@ def copy_lightened(src, dst, keep_under=1024 * 1024):
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns('.git'), copy_function=_copy)
 
 
+def copy_archivist_slice(src, dst, keep_games=('nes/pinball',), keep_under=1024 * 1024):
+    """Copy a minimal, self-consistent slice of a real archive for test_archivist.py.
+
+    Keeps the real validator, schema, systems catalog, requested games, plus at
+    most one game with a real imported run and one with a forum-topic run so
+    every archivist endpoint and sitebuild check runs identically in a fraction
+    of the time (full-archive builds are covered by test_output, test_generator,
+    and test_incremental_build).
+    """
+    import shutil
+    src = pathlib.Path(src)
+    dst = pathlib.Path(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+
+    def _copy(s, d):
+        sp = pathlib.Path(s)
+        if sp.suffix.lower() in MOVIE_EXTS and sp.stat().st_size > keep_under:
+            with open(d, 'wb') as f:
+                f.write(b'PK\x03\x04 placeholder for a movie the tests never read')
+        else:
+            shutil.copy2(s, d)
+
+    for name in ('validate.py', 'systems.json', 'emulators.json', 'LICENSE', 'README.md'):
+        p = src / name
+        if p.is_file():
+            shutil.copy2(p, dst / name)
+    if (src / 'schema').is_dir():
+        shutil.copytree(src / 'schema', dst / 'schema')
+
+    selected = []
+    for gk in keep_games:
+        if (src / 'games' / gk).is_dir() and gk not in selected:
+            selected.append(gk)
+
+    def _game_flags(gkey):
+        has_imp, has_topic = False, False
+        for rj in (src / 'games' / gkey / 'runs').glob('*/run.json'):
+            try:
+                d = json.loads(rj.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if d.get('imported') and not any(
+                    (a.get('user') or '').lower() == 'fan' for a in d.get('authors', [])):
+                has_imp = True
+            if (d.get('forum') or {}).get('topicId') and not d.get('withdrawn'):
+                has_topic = True
+        return has_imp, has_topic
+
+    need_imp, need_topic = True, True
+    for gk in selected:
+        hi, ht = _game_flags(gk)
+        if hi:
+            need_imp = False
+        if ht:
+            need_topic = False
+
+    if (need_imp or need_topic) and (src / 'games').is_dir():
+        for gjson in sorted((src / 'games').glob('*/*/game.json')):
+            gk = f'{gjson.parent.parent.name}/{gjson.parent.name}'
+            if gk in selected:
+                continue
+            hi, ht = _game_flags(gk)
+            if (need_imp and hi) or (need_topic and ht):
+                selected.append(gk)
+                if hi:
+                    need_imp = False
+                if ht:
+                    need_topic = False
+                if not (need_imp or need_topic):
+                    break
+
+    for gk in selected:
+        shutil.copytree(src / 'games' / gk, dst / 'games' / gk, copy_function=_copy)
+
+    # Collect every username referenced by kept games/runs so claimed author records
+    # (and their claimedBy aliases) stay valid under validate.py.
+    ref_users = set()
+    kept_rids = set()
+    for gk in selected:
+        gj_path = dst / 'games' / gk / 'game.json'
+        if gj_path.is_file():
+            try:
+                gd = json.loads(gj_path.read_text(encoding='utf-8'))
+                if gd.get('createdBy'):
+                    ref_users.add(gd['createdBy'].lower())
+            except (OSError, ValueError):
+                pass
+        for rj in (dst / 'games' / gk / 'runs').glob('*/run.json'):
+            try:
+                rd = json.loads(rj.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if rd.get('id'):
+                kept_rids.add(rd['id'])
+            for a in rd.get('authors', []):
+                if a.get('user'):
+                    ref_users.add(a['user'].lower())
+            if rd.get('submittedBy'):
+                ref_users.add(rd['submittedBy'].lower())
+            for roster in ('reproductions', 'verifications', 'likes', 'comments'):
+                for item in rd.get(roster, []):
+                    if item.get('user'):
+                        ref_users.add(item['user'].lower())
+                    inv = item.get('invalidated') or {}
+                    if inv.get('by'):
+                        ref_users.add(inv['by'].lower())
+            for rep in rd.get('reports', []):
+                for k in ('by', 'resolvedBy'):
+                    if rep.get(k):
+                        ref_users.add(rep[k].lower())
+            for case in rd.get('cases', []):
+                if case.get('openedBy'):
+                    ref_users.add(case['openedBy'].lower())
+                for v in case.get('verifiers', []):
+                    ref_users.add(v.lower())
+                for r_ in case.get('reaffirmations', []):
+                    if r_.get('user'):
+                        ref_users.add(r_['user'].lower())
+
+    # Drop dangling cross-game related run pointers so sitebuild stays clean.
+    for gk in selected:
+        for rj in (dst / 'games' / gk / 'runs').glob('*/run.json'):
+            try:
+                rd = json.loads(rj.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if rd.get('related'):
+                kept_rel = [rid for rid in rd['related'] if rid in kept_rids]
+                if kept_rel != rd['related']:
+                    if kept_rel:
+                        rd['related'] = kept_rel
+                    else:
+                        rd.pop('related', None)
+                    rj.write_text(json.dumps(rd, indent=1) + '\n', encoding='utf-8')
+
+    (dst / 'authors').mkdir(exist_ok=True)
+    if (src / 'authors').is_dir():
+        for af in sorted((src / 'authors').glob('*.json')):
+            try:
+                rec = json.loads(af.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if not rec.get('claimed'):
+                continue
+            ul = (rec.get('username') or '').lower()
+            cb = (rec.get('claimedBy') or '').lower()
+            if ul in ref_users or (cb and cb in ref_users):
+                shutil.copy2(af, dst / 'authors' / af.name)
+
+    # Fresh logs and empty groups so live archive drift (like nes/pinball joining
+    # a real group) never breaks the suite.
+    (dst / 'groups.json').write_text('{"groups": []}\n', encoding='utf-8')
+    (dst / 'edits.json').write_text('{"events": []}\n', encoding='utf-8')
+    (dst / 'deletions.json').write_text('{"events": []}\n', encoding='utf-8')
+    (dst / 'claims.json').write_text('{"requests": []}\n', encoding='utf-8')
+    (dst / 'roles.json').write_text('{"events": []}\n', encoding='utf-8')
+
+
 def temp_dir():
     """A TemporaryDirectory that picks a location with enough free space.
 

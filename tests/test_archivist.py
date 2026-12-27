@@ -139,9 +139,13 @@ def main():
 
     with mkarchive.temp_dir() as td:
         td = pathlib.Path(td)
-        # scratch remote seeded from the real archive + one native run
+        # scratch remote seeded from a minimal real-archive slice + synthetic runs
+        # (set ARCHIVIST_FULL_ARCHIVE=1 to run against the entire copied archive)
         seed = td / 'seed'
-        mkarchive.copy_lightened(ARCHIVE, seed)
+        if os.environ.get('ARCHIVIST_FULL_ARCHIVE') == '1':
+            mkarchive.copy_lightened(ARCHIVE, seed)
+        else:
+            mkarchive.copy_archivist_slice(ARCHIVE, seed)
         # authors/ holds members only; a copy of an archive that predates that
         # rule would fail its own validator before the suite tested anything
         for af in (seed / 'authors').glob('*.json'):

@@ -139,6 +139,11 @@ def main():
        and "trap 'rm -f sync_key known_hosts' EXIT" in wf
        and r'tools/golden_diff\.py' in wf
        and 'test_derivation.py archive' in wf)
+    ck('CI fans out tests into parallel jobs with pip cache and gates deploy jobs on all of them',
+       all(f'{j}:' in wf for j in ('test-unit', 'test-output', 'test-generator',
+                                   'test-incremental', 'test-archivist-sec', 'test-archivist'))
+       and "cache: 'pip'" in wf
+       and wf.count('needs: [scope, test-unit, test-output, test-generator, test-incremental, test-archivist-sec, test-archivist]') == 3)
     ck('CI enforces built site size budget and reports failures to ops webhook',
        'size_mb' in wf and 'OPS_DISCORD_WEBHOOK_URL' in wf)
     ck('Dependabot keeps pinned GitHub Actions SHAs and layout deps fresh',
