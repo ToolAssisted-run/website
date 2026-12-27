@@ -4049,6 +4049,35 @@ if (submitForm) {
         expertish = editMay.expert;
       const canEditRun = Boolean(editMay.author || editMay.expert);
       const canEditAuthors = Boolean(editMay.authors || editMay.author);
+      const pickedMovie = movieInput.files?.[0];
+      const hasMovieUpload = Boolean(
+        pickedMovie && (editMay.author || editMay.expert)
+      );
+      const hasAttUpload = Boolean(
+        editMay.author &&
+          (replacedAttachments.size > 0 || stagedAttachments.length > 0)
+      );
+      const hasFileChanges = hasMovieUpload || hasAttUpload;
+      // Authors and covering experts submit movie additions or replacements through
+      // the ordinary revision.
+      const newGoal = expertish
+        ? goalSelect.value + (subWrap.hidden ? '' : `/${subSelect.value}`)
+        : null;
+      const oldGoal =
+        run.category.goal + (run.category.sub ? `/${run.category.sub}` : '');
+      // another GAME is a relocation, not a field edit: the run folder moves
+      // and its category is chosen from the new game's own. It carries the
+      // category change with it, so it voids what a category change voids.
+      const moveGame =
+        editMay.expert && gameSelect.value && gameSelect.value !== run.game
+          ? gameSelect.value
+          : null;
+      const moveGoal =
+        !moveGame && newGoal && newGoal !== oldGoal ? newGoal : null;
+      const leavingUnclassified =
+        run.category.goal === 'unclassified' &&
+        goalSelect.value !== 'unclassified';
+
       function revision(dry) {
         var fd = new FormData();
         fd.append('run', editRunId);
@@ -4061,20 +4090,21 @@ if (submitForm) {
         const why = submitForm.querySelector('[name=reason]').value.trim();
         if (why) fd.append('reason', why);
         if (!canEditRun) return fd;
-        [
-          'encode',
-          'emulator',
-          'completed',
-          'notes',
-          'goal_description',
-        ].forEach(function (n) {
+        if (moveGoal) fd.append('goal', moveGoal);
+        ['encode', 'emulator', 'completed', 'notes'].forEach(function (n) {
           var e = submitForm.querySelector('[name=' + n + ']');
-          if (e)
-            fd.append(
-              n === 'goal_description' ? 'goalDescription' : n,
-              e.value
-            );
+          if (e) fd.append(n, e.value);
         });
+        const descInput = submitForm.querySelector('[name=goal_description]');
+        if (descInput) {
+          if (moveGoal && leavingUnclassified) {
+            // Leaving Unclassified clears its custom description atomically
+            // in the same /api/edit commit as the category change.
+            fd.append('goalDescription', '');
+          } else if (!(moveGame && leavingUnclassified)) {
+            fd.append('goalDescription', descInput.value);
+          }
+        }
         // the notes were shown in the current formatting, and come back so
         if (editRecord.notesFormat)
           fd.append('notesFormat', editRecord.notesFormat);
@@ -4105,11 +4135,13 @@ if (submitForm) {
         submitForm.querySelectorAll('[name=file_sha1]').forEach(function (i) {
           fd.append('file_sha1', i.value);
         });
-        submitForm
-          .querySelectorAll('input[name^=metric_]')
-          .forEach(function (h) {
-            fd.append(h.name, h.value);
-          });
+        if (!moveGame) {
+          submitForm
+            .querySelectorAll('input[name^=metric_]')
+            .forEach(function (h) {
+              fd.append(h.name, h.value);
+            });
+        }
         if (timeStatedNeeded()) fd.append('time', byIdS('s-time').value);
         // Never upload large movie or attachment blobs during dry_run:
         // voiding rules for a movie replacement are deterministic from
@@ -4133,31 +4165,6 @@ if (submitForm) {
         }
         return fd;
       }
-      const pickedMovie = movieInput.files?.[0];
-      const hasMovieUpload = Boolean(
-        pickedMovie && (editMay.author || editMay.expert)
-      );
-      const hasAttUpload = Boolean(
-        editMay.author &&
-          (replacedAttachments.size > 0 || stagedAttachments.length > 0)
-      );
-      const hasFileChanges = hasMovieUpload || hasAttUpload;
-      // Authors and covering experts submit movie additions or replacements through
-      // the ordinary revision.
-      const newGoal = expertish
-        ? goalSelect.value + (subWrap.hidden ? '' : `/${subSelect.value}`)
-        : null;
-      const oldGoal =
-        run.category.goal + (run.category.sub ? `/${run.category.sub}` : '');
-      // another GAME is a relocation, not a field edit: the run folder moves
-      // and its category is chosen from the new game's own. It carries the
-      // category change with it, so it voids what a category change voids.
-      const moveGame =
-        editMay.expert && gameSelect.value && gameSelect.value !== run.game
-          ? gameSelect.value
-          : null;
-      const moveGoal =
-        !moveGame && newGoal && newGoal !== oldGoal ? newGoal : null;
       const liveVerifications = (run.verifications || []).filter(
         (v) => !v.invalidated
       ).length;
@@ -4198,7 +4205,7 @@ if (submitForm) {
           note(msg, res.j.error || 'something went wrong', false);
           return;
         }
-        if ((moveGame || moveGoal) && liveVerifications)
+        if (moveGame && liveVerifications && wv.indexOf('verifications') < 0)
           wv = wv.concat(['verifications']);
         if (
           hasMovieUpload &&
@@ -4235,20 +4242,6 @@ if (submitForm) {
                 'Moved to the game it belongs to.'
             );
             return post('/api/run/move', fd, submitBtn);
-          });
-        if (moveGoal)
-          steps.push(function () {
-            var fd = new FormData();
-            fd.append('kind', 'run');
-            fd.append('target', editRunId);
-            fd.append('field', 'goal');
-            fd.append('value', moveGoal);
-            fd.append(
-              'reason',
-              submitForm.querySelector('[name=reason]').value.trim() ||
-                'Moved to the right category.'
-            );
-            return post('/api/expert/edit', fd, submitBtn);
           });
         if (!steps.length) {
           submitting = false;

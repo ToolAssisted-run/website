@@ -994,6 +994,59 @@ def main():
             ck('Site-wide expert can edit run author list with public reason',
                code == 200 and r_sa.get('would_change') == ['authors'], f'{code} {r_sa}')
 
+            # Atomic category transitions in /api/edit: unclassified <-> defined category
+            code, r_g403, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'Ada', 'run': 'M900401',
+                'goal': 'unclassified', 'goalDescription': 'Author trying category change.',
+                'dry_run': '1',
+            })
+            ck('non-expert author cannot change run category via /api/edit',
+               code == 403, f'{code} {r_g403}')
+            code, r_u0, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'NesExpert', 'run': 'M900401',
+                'goal': 'unclassified', 'goalDescription': '',
+                'reason': 'Trying to unclassify without a description.',
+                'dry_run': '1',
+            })
+            ck('moving to unclassified via /api/edit requires a goalDescription',
+               code == 400 and 'goalDescription' in str(r_u0), f'{code} {r_u0}')
+            code, r_to_u, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'NesExpert', 'run': 'M900401',
+                'goal': 'unclassified', 'goalDescription': 'Playaround demo run.',
+                'reason': 'Move run to unclassified with description.',
+            })
+            ck('expert can move run to unclassified with description in one /api/edit commit',
+               code == 200 and 'goal' in r_to_u.get('changed', [])
+               and 'goalDescription' in r_to_u.get('changed', []), f'{code} {r_to_u}')
+            code, r_keep_u, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'NesExpert', 'run': 'M900401',
+                'goalDescription': '',
+                'reason': 'Trying to blank description while staying unclassified.',
+                'dry_run': '1',
+            })
+            ck('staying unclassified still refuses clearing goalDescription',
+               code == 400 and 'cannot lose' in str(r_keep_u), f'{code} {r_keep_u}')
+            code, r_from_u, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'NesExpert', 'run': 'M900401',
+                'goal': 'high-score', 'goalDescription': '', 'metric_score': '4200',
+                'reason': 'Categorizing unclassified run into High Score.',
+            })
+            ck('expert can move unclassified run to scored category while clearing description',
+               code == 200 and 'goal' in r_from_u.get('changed', [])
+               and 'goalDescription' in r_from_u.get('changed', [])
+               and 'metric:score' in r_from_u.get('changed', []), f'{code} {r_from_u}')
+            r401_doc = json.loads((work / 'games/nes/testgame/runs/M900401/run.json').read_text())
+            ck('categorized run cleared goalDescription and saved destination category metric',
+               r401_doc.get('category') == {'goal': 'high-score'}
+               and 'goalDescription' not in r401_doc
+               and (r401_doc.get('metrics') or {}).get('score') == 4200.0,
+               str(r401_doc))
+            # Restore M900401 back to fastest so downstream checks stay clean
+            call(U + '/api/edit', {
+                'key': KEY, 'user': 'NesExpert', 'run': 'M900401',
+                'goal': 'fastest', 'reason': 'Restore M900401 category after test.',
+            })
+
             # Non-mutating POSTs (/api/visit, /api/preview) carry no spurious serial
             code, rv, _ = call(U + '/api/visit', {'run': 'M900401'})
             ck('visit POST carries no spurious archive serial',

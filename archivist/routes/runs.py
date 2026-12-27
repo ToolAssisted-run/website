@@ -803,7 +803,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         run['duration'] = new_value
         return old_value, value, None
 
-    def _expert_run_goal(run, run_dir, value, field, dry_run):
+    def _expert_run_goal(run, run_dir, value, field, dry_run, incoming_description=None):
         """Validate and apply the expert correction to the run's goal."""
         categories = json.loads((run_dir.parent.parent / 'categories.json').read_text())
         goal_value, _, sub_value = value.partition('/')
@@ -816,6 +816,11 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return fail('this run holds live verifications, which are bound '
                         'to its goal; unclassifying it would void them, and '
                         'that is not an edit')
+        if goal_value == 'unclassified':
+            eff_desc = (incoming_description if incoming_description is not None
+                        else run.get('goalDescription') or '').strip()
+            if not eff_desc:
+                return fail('an Unclassified run must state its own goal (goalDescription)')
         old_category = dict(run.get('category') or {})
         old_value = old_category.get('goal', '') + ('/' + old_category['sub'] if old_category.get('sub') else '')
         new_category = {'goal': goal_value}
@@ -826,6 +831,10 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if old_value == value:
             return fail('that is already its goal')
         run['category'] = new_category
+        if (old_category.get('goal') == 'unclassified'
+                and goal_value != 'unclassified'
+                and incoming_description is None):
+            run.pop('goalDescription', None)
         return old_value, value, None
 
     def _retake_thumbnail(run, run_dir, encode_provider, dry_run):
@@ -2067,6 +2076,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
 
         run['game'] = target_game
         run['category'] = new_category
+        if old_category.get('goal') == 'unclassified' and goal != 'unclassified':
+            run.pop('goalDescription', None)
         voided = void_acts_for(run, ['goal'], actor)
         (run_dir / 'run.json').write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1) + '\n')
@@ -2166,6 +2177,29 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if not new_authors:
             return None, fail('a run needs at least one author')
         return new_authors, None
+
+    def _edit_goal(edit_form, run, run_dir, run_id, user, is_expert, dry_run, changed, befores):
+        """Validate and apply a covering expert's category/subcategory change."""
+        if 'goal' not in edit_form:
+            return None
+        raw_goal = (edit_form.get('goal') or '').strip()
+        if not raw_goal:
+            return None
+        old_category = dict(run.get('category') or {})
+        old_value = (old_category.get('goal', '')
+                     + ('/' + old_category['sub'] if old_category.get('sub') else ''))
+        if raw_goal == old_value:
+            return None
+        if not is_expert:
+            return fail("only a covering expert may change a run's category", 403)
+        outcome = _expert_run_goal(
+            run, run_dir, raw_goal, 'goal', dry_run,
+            incoming_description=edit_form.get('goalDescription'))
+        if not isinstance(outcome, tuple) or len(outcome) != 3:
+            return outcome
+        befores['goal'] = outcome[0]
+        changed.append('goal')
+        return None
 
     def _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores):
         """Validate and apply the run's authors revision, if supplied."""
@@ -2463,6 +2497,11 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         """Validate and apply the run's time revision, if supplied."""
         option_metrics = (option or {}).get('metrics')
         option_wants_time = option_metrics is None or any(mm['key'] == 'time' for mm in option_metrics)
+        if not option_wants_time and run.get('videoOnly') and run.get('duration') is not None:
+            befores['duration'] = str(run.get('duration'))
+            run.pop('duration', None)
+            changed.append('duration')
+            return None
         stated_time = (edit_form.get('time') or '').strip()
         # a legacy run that never stated a duration still ranks by its
         # frames; an empty time on one means "keep deriving", never an error
@@ -2590,6 +2629,9 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                       str((run.get('metrics') or {}).get(field.split(':', 1)[1], '')
                           if field.startswith('metric:') else
                           {'authors': ', '.join(a['user'] for a in run.get('authors', [])),
+                           'goal': ((run.get('category') or {}).get('goal', '')
+                                    + ('/' + (run.get('category') or {}).get('sub')
+                                       if (run.get('category') or {}).get('sub') else '')),
                            'emulator': run.get('contract', {}).get('emulator', ''),
                            'completed': run.get('completed', ''),
                            'goalDescription': run.get('goalDescription', ''),
@@ -2622,8 +2664,13 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                     paths=[run_dir, 'edits.json', 'authors'])
 
     def _apply_edit_fields(edit_form, run, run_dir, run_id, user, is_author,
-                           can_edit_authors, dry_run, changed, befores):
+                           is_expert, can_edit_authors, dry_run, changed, befores):
         """Apply requested run fields in order, stopping at the first invalid edit."""
+        # Category change runs first so goalDescription, metrics, and duration
+        # validate against the destination category in the same atomic revision.
+        error = _edit_goal(edit_form, run, run_dir, run_id, user, is_expert, dry_run, changed, befores)
+        if error is not None:
+            return None, None, error
         error = _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores)
         if error is not None:
             return None, None, error
@@ -2728,7 +2775,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             deleted_files_to_remove, new_attachments = [], []
         else:
             notes, option, error = _apply_edit_fields(
-                edit_form, run, run_dir, run_id, user, is_author, can_edit_authors, dry_run, changed, befores)
+                edit_form, run, run_dir, run_id, user, is_author, is_expert, can_edit_authors, dry_run, changed, befores)
             if error is not None:
                 return error
             deleted_files_to_remove, new_attachments, error = _edit_attachments(
@@ -2737,7 +2784,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                 return error
         if not changed:
             return fail('nothing to change: every value sent already matches the '
-                        'record (send authors, notes, emulator, completed, goalDescription, '
+                        'record (send goal, authors, notes, emulator, completed, goalDescription, '
                         'encode, alternate encodes, attachments, or time)')
         # what this revision would void (the form asks before sending)
         preview = _preview_run_edit(run, changed, dry_run)

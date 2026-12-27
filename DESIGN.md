@@ -774,7 +774,11 @@ This is what keeps replacing a video link from touching the scoring.
 - **One "Edit run" panel serves authors, covering experts, and the Steering
   Committee** (`/api/edit`):
   notes, emulator, completion date, goal description, encode, stated time
-  (whenever the category ranks by it), metric values, and the movie file.
+  (whenever the category ranks by it), metric values, the movie file, and
+  (for covering experts) same-game category/subcategory changes (`goal`,
+  applied atomically before description, metrics, and time so transitions
+  between Unclassified and defined categories validate and clear stale
+  unclassified descriptions in one commit).
   Authors may also revise the author list (refused if it would credit somebody
   who already acted on the run) and manage **supplementary files** (add new,
   replace, or delete existing attachments; same validation and caps as
