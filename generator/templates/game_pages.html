@@ -88,7 +88,8 @@
 </tbody></table></div>
 {% endif %}
 {% if c.history %}
-<h3 class="histh">History: earlier runs superseded by the same authors</h3><div class="tblwrap"><table class="sortable paginated" data-pagesize-key="game-history" data-item-label="historical run"><thead><tr><th class="rank"></th><th>Author</th><th class="num">Frames</th><th class="num">Behind</th><th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
+<details class="secfold menufold"><summary>History: earlier runs superseded by the same authors</summary>
+<div class="tblwrap"><table class="sortable paginated" data-pagesize-key="game-history" data-item-label="historical run"><thead><tr><th class="rank"></th><th>Author</th><th class="num">Frames</th><th class="num">Behind</th><th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
 {% for r, dtxt in c.history %}
 <tr {{ row.row_href(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
 {{ row.frames_cell(r, rel) }}
@@ -98,6 +99,7 @@
 {{ row.state_cells(r) }}</tr>
 {% endfor %}
 </tbody></table></div>
+</details>
 {% endif %}
 {% else %}
 <p class="emptynote">No runs archived yet in this combination.</p>

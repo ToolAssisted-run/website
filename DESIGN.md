@@ -660,9 +660,9 @@ are never pending.
 
 **One run per author set per category** is derived, not stored: the fastest
 ranked run per exact author set counts; slower ones render in a History
-subsection with frame deltas. A faster submission supersedes; nothing is
-erased. Ranked tables sort by seconds (`run_seconds()` unifies frames/fps and
-stated duration).
+fold with frame deltas, closed by default. A faster submission supersedes;
+nothing is erased. Ranked tables sort by seconds (`run_seconds()` unifies
+frames/fps and stated duration).
 
 **Every event carries its arrival second**: beside the human-readable
 `date` (day), event records (acts, invalidations, withdrawals, reports,

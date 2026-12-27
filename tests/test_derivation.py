@@ -380,6 +380,9 @@ def main():
         build(arch, out)
         game = (out / 'games/nes/testgame/index.html').read_text()
         head, _, tail = game.partition('History:')
+        ck('history is a closed-by-default fold',
+           head.endswith('<details class="secfold menufold"><summary>'))
+        tail, _, _ = tail.partition('</details>')
         ck('slower run by the same authors moves to History',
            'M900331' in rows_of(tail) and 'M900331' not in rows_of(head), '')
         ck('faster run by the same authors stays ranked', 'M900332' in rows_of(head))
