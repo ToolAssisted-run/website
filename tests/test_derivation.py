@@ -467,7 +467,7 @@ def main():
            order[:2] == ['M900371', 'M900372'], str(order))
 
         # ---------------- Random picks: the overlooked shelf ----------------
-        # Fifty runs, one of them starred: eight start Freshly archived, the
+        # Fifty runs, one of them starred: sixteen start Freshly archived, the
         # starred one fills Most liked, and what is left is exactly the pool
         # the reader's browser draws from: the shard files hold all of it,
         # each run once, and the page ships a few of them for a reader
@@ -547,8 +547,8 @@ def main():
         fresh_sec10 = home10.split('Freshly archived')[1].split('<section')[0]
         fresh_cards10 = re.findall(r'<a class="card" href="runs/(M\d+)/', fresh_sec10)
         tile10 = re.search(r'<a class="card moretile" href="([^"]+)" data-run="(M\d+)"', fresh_sec10)
-        ck('a list grid starts with seven cards and the more tile over the eighth run',
-           len(fresh_cards10) == 7 and tile10 is not None and tile10.group(2) not in fresh_cards10,
+        ck('Freshly archived starts with fifteen cards and the more tile over the sixteenth run',
+           len(fresh_cards10) == 15 and tile10 is not None and tile10.group(2) not in fresh_cards10,
            fresh_sec10[:300])
         ck("the list's title and its tile link to the runs list sorted the same way",
            '<h2><a href="browse/?sort=archived"' in home10 and tile10 and tile10.group(1) == 'browse/?sort=archived',
@@ -593,6 +593,11 @@ def main():
         shards11 = sorted((out11 / 'assets' / 'picks').glob('*.json'))
         pool11 = shard_ids(out11)
         shown11 = set(shelf_ids(home11, 'Freshly archived')) | set(shelf_ids(home11, 'Most liked'))
+        liked_sec11 = home11.split('Most liked')[1].split('<section')[0]
+        liked_cards11 = re.findall(r'<a class="card" href="runs/(M\d+)/', liked_sec11)
+        ck('Most liked keeps seven cards and the more tile over the eighth run',
+           len(liked_cards11) == 7 and 'moretile' in liked_sec11,
+           f'{len(liked_cards11)} cards')
         quiet11 = {r['id'] for r in many_runs if not r.get('likes')} - shown11
         waiting11 = {r['id'] for r in many_runs if r.get('likes')} - shown11
         ck('a large pool is split into shards of at most 72 cards',

@@ -534,9 +534,11 @@ wraps down below the player as a horizontal scrolling reel.
 arrival first), Most liked (every starred run, most stars first) and Most
 viewed (every visited run, most visits first, only where visit counts
 live), then Random picks. None scrolls sideways: each is a grid four across
-(two on a phone) that starts with a few rows (eight slots for the lists:
-two rows of four, four of two on a phone; 32 for Random picks: eight rows
-of four, sixteen of two). No grid grows by itself as the reader scrolls.
+(two on a phone) that starts with a few rows (16 slots for Freshly
+archived: four rows of four, eight of two on a phone; eight slots for Most
+liked and Most viewed: two rows of four, four of two on a phone; 32 for
+Random picks: eight rows of four, sixteen of two). No grid grows by itself
+as the reader scrolls.
 Each sits under a title that stands out however deep the grid above it
 was opened: a wide gap, then the title large beside the ▶| mark, over a
 frame ruler. Its bottom-right
@@ -549,18 +551,19 @@ list's title links to the runs list sorted the same way (`browse/?sort=`
 `archived`, `stars` or `views`; the runs list offers those orders, ties to
 the newer arrival as here, and keeps the order in its address), and so does
 its tile for a reader without scripting (with it, a press that asks for a
-new tab still opens the list). The lists ship their first seven cards and
-the tile in the page; the rest (capped at 840 cards per list, i.e. 10 pages
-of 84 cards each; the full list lives at `browse/`) is written in order as
-files of ready-made cards (`assets/shelves/<list>/<n>.json`, 84 cards each,
-starting with the run under the tile), read one after another as far as the
-reader goes.
+new tab still opens the list). Freshly archived ships its first 15 cards
+and the tile in the page, and Most liked / Most viewed ship their first
+seven cards and the tile; the rest (capped at 840 cards per list, i.e. 10
+pages of 84 cards each; the full list lives at `browse/`) is written in
+order as files of ready-made cards (`assets/shelves/<list>/<n>.json`, 84
+cards each, starting with the run under the tile), read one after another
+as far as the reader goes.
 
 **Random picks** (home page) is the grid for the runs the others never
 reach: Most liked and Most viewed only show what already has attention, so a
 run nobody has starred or opened has nowhere else to appear once it leaves
 Freshly archived. Its pool is every run the other grids do not start with
-(their first eight slots) with no
+(their initial slots) with no
 stars and no visits (the rest join, quiet ones first, only while fewer than
 72 quiet runs remain), and only ever the best run of a category, the one its
 board puts first (an obsoleted run, a pending one or an author's slower

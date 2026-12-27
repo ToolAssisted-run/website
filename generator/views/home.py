@@ -31,7 +31,8 @@ def viewed_selection(all_runs, slots=None):
                                        r.get('submitted') or '', r['id']),
                   reverse=True)[:slots]
 
-HOME_START = 8       # slots each list grid starts with: two rows of four, four of two on a phone
+HOME_FRESH_START = 16  # slots Freshly archived starts with: four rows of four, eight of two on a phone
+HOME_START = 8         # slots Most liked and Most viewed start with: two rows of four, four of two on a phone
 SHELF_CHUNK = 84     # cards in one file of a list, read in order as its more tile is pressed
 SHELF_MAX_REST = SHELF_CHUNK * 10  # cap home expansion at 840 cards; browse/ carries the full archive
 PICKS_SHOWN = 32     # slots Random picks starts with: eight rows of four, sixteen of two on a phone
@@ -139,15 +140,15 @@ def write_shelf_files(key, rest):
         stamp.update(blob.encode())
     return count, stamp.hexdigest()[:12]
 
-def home_shelf(key, title, sort, full):
-    """One list grid as the page starts it: the first HOME_START slots, the
+def home_shelf(key, title, sort, full, start=HOME_START):
+    """One list grid as the page starts it: the first `start` slots, the
     last of them the more tile over the run that comes next, or every run as
     a card when they all fit. `sort` is the runs list's order for the same
     criterion: the title links there, and so does the tile without script."""
-    if len(full) <= HOME_START:
+    if len(full) <= start:
         cards, nxt, rest = full, None, []
     else:
-        cards, nxt, rest = full[:HOME_START - 1], full[HOME_START - 1], full[HOME_START - 1:HOME_START - 1 + SHELF_MAX_REST]
+        cards, nxt, rest = full[:start - 1], full[start - 1], full[start - 1:start - 1 + SHELF_MAX_REST]
     files, stamp = write_shelf_files(key, rest) if rest else (0, '')
     return {'key': key, 'title': title, 'href': f'browse/?sort={sort}', 'cards': cards,
             'next': nxt, 'files': files, 'stamp': stamp}
@@ -155,13 +156,13 @@ def home_shelf(key, title, sort, full):
 _fresh = fresh_selection(runs)
 _liked = liked_selection(runs)
 _viewed = viewed_selection(runs) if visits_known else []
-_shelves = [home_shelf('fresh', 'Freshly archived', 'archived', _fresh)]
+_shelves = [home_shelf('fresh', 'Freshly archived', 'archived', _fresh, HOME_FRESH_START)]
 if _liked:
     _shelves.append(home_shelf('liked', 'Most liked', 'stars', _liked))
 if _viewed:
     _shelves.append(home_shelf('viewed', 'Most viewed', 'views', _viewed))
 # what the page shows of each list at first: Random picks is for the rest
-_shown = _fresh[:HOME_START] + _liked[:HOME_START] + _viewed[:HOME_START]
+_shown = _fresh[:HOME_FRESH_START] + _liked[:HOME_START] + _viewed[:HOME_START]
 _pool = random_selection(runs, _shown)
 _shards, _shard_stamp = write_pick_shards(_pool)
 _wall = compose_wall(wall_slice(wall_order(), 0, WALL_COLS * HOME_WALL_ROWS),
