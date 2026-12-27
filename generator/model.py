@@ -486,13 +486,14 @@ CLASSIC_METRICS = [{'key': 'time', 'label': 'Time', 'type': 'time',
 
 def run_metric_defs(r):
     """The metric hierarchy of the run's category. The first entry is the
-    primary metric, shown wherever time shows classically."""
+    primary metric, shown wherever time shows classically. An empty list
+    means the category has no metric (artistic: ranked purely by stars)."""
     if is_unclassified(r):
         return CLASSIC_METRICS
     for d in r['_game']['categories']['dimensions']:
         o = next((o for o in d['options']
                   if o['key'] == r['category'].get(d['key'])), None)
-        if o and o.get('metrics'):
+        if o and o.get('metrics') is not None:
             return o['metrics']
     return CLASSIC_METRICS
 
@@ -508,10 +509,14 @@ def rank_key(r):
     """Leaderboard order within one category: walk the metric hierarchy in
     order, direction-aware; an unstated value sorts after every real value at
     its level whichever way the metric points (a blank is never a winning
-    result) and falls through to the next metric. The final tie-break is the
-    submission date, earlier wins, so ranks are always plain 1, 2, 3."""
+    result) and falls through to the next metric. A category with no metrics
+    ranks purely by stars descending. The final tie-break is the submission
+    date, earlier wins, so ranks are always plain 1, 2, 3."""
+    mdefs = run_metric_defs(r)
+    if not mdefs:
+        return ([(0, -nlikes(r))], r.get('submitted') or '9999-99-99', r['id'])
     parts = []
-    for m in run_metric_defs(r):
+    for m in mdefs:
         v = metric_value(r, m)
         parts.append((1, 0) if v is None else
                      (0, v if m['better'] == 'lower' else -v))

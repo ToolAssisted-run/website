@@ -74,18 +74,23 @@ def combo_section(g, combo):
              if all(r['category'].get(d['key']) == o['key']
                     and (s is None or r['category'].get('sub') == s['key'])
                     for d, o, s in combo)]
-    mdefs = next((o.get('metrics') for _, o, _s in combo if o.get('metrics')),
-                 None) or CLASSIC_METRICS
+    mdefs = next((o['metrics'] for _, o, _s in combo if o.get('metrics') is not None),
+                 CLASSIC_METRICS)
     ranked_all = sorted([r for r in allrs if is_ranked(r)], key=rank_key)
-    # one run per author (set) per category: fastest counts, rest is history
-    table_runs, history, seen_sets = [], [], set()
-    for r in ranked_all:
-        aset = author_set(r)
-        if aset in seen_sets:
-            history.append(r)
-        else:
-            seen_sets.add(aset)
-            table_runs.append(r)
+    if not mdefs:
+        # no-metric artistic category: every verified run stays on the board,
+        # ranked purely by stars (no author-set superseding into History)
+        table_runs, history = ranked_all, []
+    else:
+        # one run per author (set) per category: fastest counts, rest is history
+        table_runs, history, seen_sets = [], [], set()
+        for r in ranked_all:
+            aset = author_set(r)
+            if aset in seen_sets:
+                history.append(r)
+            else:
+                seen_sets.add(aset)
+                table_runs.append(r)
     pend = sorted([r for r in allrs if not is_ranked(r)],
                   key=lambda r: r.get('submitted') or '', reverse=True)
     hist = []

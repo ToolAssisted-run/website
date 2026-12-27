@@ -465,7 +465,7 @@ def make_archive(root, runs, systems=None, experts=None, authors_extra=None, rat
                                         'label': spec['goal'].replace('-', ' '),
                                         'rule': 'Test rule.',
                                         **({'metrics': spec['goal_metrics']}
-                                           if spec.get('goal_metrics') else {})})
+                                           if spec.get('goal_metrics') is not None else {})})
         # how the selectors are offered (buttons by default, or a dropdown)
         if spec.get('selector'):
             goal_dim['selector'] = spec['selector']

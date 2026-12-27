@@ -1007,7 +1007,12 @@ A category defines what it ranks by.
   movie file or the encode on demand; metrics and the movie are fully
   decoupled. **Absent `metrics`
   means the implicit classic metric** (real time, lower better): zero
-  migration. Runs store stated values in `run.json` `metrics: {key: number}`
+  migration. **An explicit empty list `metrics: []` means no metric**: a
+  purely artistic category that still requires verification to rank
+  (pending runs wait in Pending), stores no stated time or metric values,
+  ranks verified runs purely by ★ stars descending (earlier submission
+  breaks ties), and shows every verified run on the board without
+  author-set History hiding. Runs store stated values in `run.json` `metrics: {key: number}`
   (times as seconds); `0` means "not yet stated", renders as the dash and
   sorts LAST at its level regardless of direction, falling through to the
   next metric. The final tie-break is the submission date (imports: original
@@ -1025,7 +1030,9 @@ A category defines what it ranks by.
   (segmented h/m/s/ms for time-types, number+unit otherwise; posted
   as `metric_<key>`, times as seconds). The stated-time input appears
   whenever `time` is among the category's metrics, whatever the movie holds;
-  a time-less category stores no duration at all (schema + validator enforce).
+  a time-less or no-metric category stores no duration at all (schema +
+  validator enforce), and a no-metric category hides the dashed box and
+  notes that verified runs rank by ★ stars alone.
 - **Creation is everybody's; curation is the experts'**: any logged-in
   member creates a game (`/create-game/`: title, system, plus the first
   category) or a category (`/create-category/?game=<key>`, game locked).
@@ -1035,8 +1042,11 @@ A category defines what it ranks by.
   in the creation form and one on narrow screens, with short name/unit
   examples and vertically centered controls; time is a row like any other,
   locked to type time and lower-is-better with a reserved badge, and a row
-  labeled Time becomes the run's classic time; keys derive from labels;
-  `unclassified` refused; skipping metrics yields the classic category). Entry points: "Create a game" on `/games/`,
+  labeled Time becomes the run's classic time; a **No metric** checkbox
+  disables the rows and sends `[]` for a purely artistic stars-only category;
+  keys derive from labels;
+  `unclassified` refused; skipping metrics with No metric unticked yields
+  the classic category). Entry points: "Create a game" on `/games/`,
   "Create a category" on every game page, and a question + button BESIDE
   the submit form's selectors ("Game not there? Create it") opening in a
   new tab so a half-filled submission survives. The selectors themselves
@@ -1048,16 +1058,21 @@ A category defines what it ranks by.
   correct them via the author edit path (`metric_<key>` fields); experts
   via `/api/expert/edit` field `metric:<key>` on a run, both logged.
   Experts manage a category's metric definitions in the game editor
-  (field `metrics`, JSON): adding a metric writes an explicit `0` onto
+  (field `metrics`, JSON: empty string for classic, `[]` for no metric,
+  array for custom): adding a metric writes an explicit `0` onto
   every run of that category in the same commit (nothing is unranked;
-  experts fill values and the board re-sorts); removing one keeps stored
-  run values, they just stop being read.
+  experts fill values and the board re-sorts); switching away from time
+  clears unused `duration` on video-only runs in that category; switching
+  to a time-ranked definition is refused while video-only or unparsed runs
+  in that category have no stated duration; removing a custom metric keeps
+  stored run values, they just stop being read.
 - **Leaderboards**: one column per metric of the category (classic shows
-  the single Time column, unchanged); a "Ranked by:" line names the
-  hierarchy; History deltas are direction-aware on the primary metric
+  the single Time column, unchanged; no-metric shows zero metric columns);
+  a "Ranked by:" line names the
+  hierarchy (or "★ stars (no metric)"); History deltas are direction-aware on the primary metric
   (frames against frames when time rules and both sides are movies).
   Browse coalesces Frames/Time into one untitled column showing each run's
-  own primary metric; a flat cross-category list has no honest metric sort,
+  own primary metric (`Stars` / `—` for no-metric categories); a flat cross-category list has no honest metric sort,
   so browse orders by date/stars/title only. Browse filters by system, game
   group, status and **tool**. A run states its tool in its own words, so the
   filter reads a family out of them at build time and stores nothing: the

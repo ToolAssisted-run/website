@@ -335,6 +335,9 @@ def main():
         (pages / 'thumbs' / 'videoonly002').mkdir(parents=True)
         (pages / 'thumbs' / 'videoonly002' / 'maxresdefault.jpg').write_bytes(
             b'\xff\xd8\xff' + b'\0' * 80)
+        (pages / 'thumbs' / 'artisticvo1').mkdir(parents=True)
+        (pages / 'thumbs' / 'artisticvo1' / 'maxresdefault.jpg').write_bytes(
+            b'\xff\xd8\xff' + b'\0' * 80)
         (pages / 'thumbs' / 'goodvid12346').mkdir(parents=True)
         (pages / 'thumbs' / 'goodvid12346' / 'maxresdefault.jpg').write_bytes(
             b'\xff\xd8\xff' + b'\0' * 60)
@@ -1697,6 +1700,98 @@ def main():
                c == 200 and r.get('changed') == ['emulator'], str(r)[:200])
             subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
             ck('the quote is still in the file', '> a quote the author wrote' in (vs_dir / 'notes.md').read_text())
+
+            # --- no-metric (purely artistic, stars-only) categories ---
+            # Explicit metrics="[]" stores "metrics": [] (distinct from absent = classic time);
+            # runs need no time/metrics, still verify normally, and are guarded on category edits.
+            c, r, _ = call(U + '/api/category/add',
+                           {'key': KEY, 'user': 'TestAuthor', 'game': 'nes/pinball',
+                            'label': 'artistic playaround', 'rule': 'Entertain the viewer.',
+                            'metrics': '[]'})
+            ck('a no-metric artistic category is created with metrics="[]"',
+               c == 200 and r.get('key') == 'artistic-playaround', str(r)[:200])
+            subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
+            cj_art = json.loads((work / 'games/nes/pinball/categories.json').read_text())
+            art_opt = next(o for d in cj_art['dimensions'] for o in d['options']
+                           if o['key'] == 'artistic-playaround')
+            ck('no-metric category stores explicit empty list in categories.json',
+               art_opt.get('metrics') == [], str(art_opt))
+            c, r, _ = call(U + '/api/category/add',
+                           {'key': KEY, 'user': 'TestAuthor', 'game': 'nes/pinball',
+                            'parent': 'artistic-playaround', 'label': 'glitchless', 'rule': '',
+                            'metrics': '[]'})
+            ck('a subcategory refuses explicit empty metrics=[] too',
+               c == 400 and 'metrics' in r.get('error', ''), str(r)[:200])
+            c, r, _ = call(U + '/api/game/create',
+                           {'key': KEY, 'user': 'TestAuthor', 'system': 'nes',
+                            'title': 'Artistic Showcase', 'cat_label': 'Playaround',
+                            'cat_rule': 'Purely artistic playaround.', 'metrics': '[]'})
+            ck('create-game accepts metrics="[]" for its first category',
+               c == 200 and r.get('game') == 'nes/artistic-showcase', str(r)[:200])
+            subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
+            cj_as = json.loads((work / 'games/nes/artistic-showcase/categories.json').read_text())
+            ck('create-game stores explicit empty metrics list on the first category',
+               cj_as['dimensions'][0]['options'][0].get('metrics') == [], str(cj_as))
+            c, r, _ = call(U + '/api/submit', dict(vsub, game='nes/pinball',
+                                                   goal='artistic-playaround',
+                                                   encode='https://youtu.be/artisticvo1'),
+                           files={})
+            ck('a video-only run in a no-metric category needs neither time nor metrics',
+               c == 200, str(r)[:200])
+            art_vo_id = r.get('id')
+            c, r, _ = call(U + '/api/submit',
+                           dict({k: v for k, v in sub.items() if k != 'time'},
+                                game='nes/pinball', goal='artistic-playaround',
+                                dry_run='0', encode='https://youtu.be/goodvid12345'),
+                           uniq_files())
+            ck('a movie run in a no-metric category needs neither time nor metrics',
+               c == 200, str(r)[:200])
+            art_mv_id = r.get('id')
+            subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
+            art_vo_doc = json.loads((work / f'games/nes/pinball/runs/{art_vo_id}/run.json').read_text())
+            art_mv_doc = json.loads((work / f'games/nes/pinball/runs/{art_mv_id}/run.json').read_text())
+            ck('no-metric runs store neither duration nor metrics',
+               'duration' not in art_vo_doc and 'metrics' not in art_vo_doc
+               and 'duration' not in art_mv_doc and 'metrics' not in art_mv_doc,
+               f'{art_vo_doc.get("duration")} {art_mv_doc.get("duration")}')
+            c, r, _ = call(U + '/api/verify',
+                           {'key': KEY, 'user': 'VerifierOne', 'run': art_vo_id,
+                            'notes': 'Achieves the artistic category goal.'})
+            ck('a run in a no-metric category can be verified normally',
+               c == 200 and r.get('ok'), str(r)[:200])
+            c, r, _ = call(U + '/api/expert/edit',
+                           {'key': KEY, 'expert': 'groupexpert', 'kind': 'category',
+                            'target': 'nes/pinball:artistic-playaround',
+                            'field': 'metrics', 'value': '',
+                            'reason': 'attempt switch to classic time with undated video-only run'})
+            ck('switching no-metric to classic time is refused when a video-only run lacks duration',
+               c == 400 and 'duration' in r.get('error', ''), str(r)[:200])
+            c, r, _ = call(U + '/api/game/edit-batch',
+                           {'key': KEY, 'expert': 'groupexpert', 'game': 'nes/artistic-showcase',
+                            'reason': 'switch empty artistic category back to classic time',
+                            'ops': json.dumps([
+                                {'op': 'category_edit', 'option': 'playaround',
+                                 'field': 'metrics', 'value': ''}
+                            ])})
+            ck('edit-batch switches empty no-metric category back to classic time',
+               c == 200 and r.get('ok'), str(r)[:200])
+            subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
+            cj_as2 = json.loads((work / 'games/nes/artistic-showcase/categories.json').read_text())
+            ck('classic switch removes metrics key from categories.json',
+               'metrics' not in cj_as2['dimensions'][0]['options'][0], str(cj_as2))
+            c, r, _ = call(U + '/api/game/edit-batch',
+                           {'key': KEY, 'expert': 'groupexpert', 'game': 'nes/artistic-showcase',
+                            'reason': 'switch classic category back to no-metric artistic',
+                            'ops': json.dumps([
+                                {'op': 'category_edit', 'option': 'playaround',
+                                 'field': 'metrics', 'value': '[]'}
+                            ])})
+            ck('edit-batch switches classic category to no-metric artistic',
+               c == 200 and r.get('ok'), str(r)[:200])
+            subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
+            cj_as3 = json.loads((work / 'games/nes/artistic-showcase/categories.json').read_text())
+            ck('no-metric switch writes metrics=[] into categories.json',
+               cj_as3['dimensions'][0]['options'][0].get('metrics') == [], str(cj_as3))
 
             # --- expert edits: anything in the jurisdiction, all of it logged ---
             c, r, _ = call(U + '/api/expert/edit',

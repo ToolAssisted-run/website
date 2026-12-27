@@ -1563,13 +1563,20 @@ document.querySelectorAll('.filerows').forEach(function (box) {
 // ---- create-game / create-category pages ----
 // The metrics editor both forms share: up to 4 rows, order = tie-break
 // hierarchy; time is a row like any other (a row labeled Time is the
-// run's classic time).
+// run's classic time). An empty array `[]` (via the No metric checkbox)
+// means purely artistic: verifiable, ranked by stars alone.
 export function initMetricsEd(root, initial) {
-  var rowsEl = root.querySelector('.mrows');
-  var addBtn = root.querySelector('.med-add');
-  var metricsField = root.querySelector('[name=metrics]');
-  var rows = []; // {label,type,better,unit,badge,updateTimeLock}; time is a metric like any other
+  const rowsEl = root.querySelector('.mrows');
+  const addBtn = root.querySelector('.med-add');
+  const noneBox = root.querySelector('.med-none');
+  const metricsField = root.querySelector('[name=metrics]');
+  let noMetric = Array.isArray(initial) && initial.length === 0;
+  let rows = []; // {label,type,better,unit,badge,updateTimeLock}; time is a metric like any other
   function serialize() {
+    if (noMetric) {
+      metricsField.value = '[]';
+      return;
+    }
     var arr = rows
       .map(function (row) {
         var isTime = (row.label.value || '').trim().toLowerCase() === 'time';
@@ -1589,6 +1596,14 @@ export function initMetricsEd(root, initial) {
     metricsField.value = arr.length ? JSON.stringify(arr) : '';
   }
   function paint() {
+    if (noneBox) noneBox.checked = noMetric;
+    rowsEl.hidden = noMetric;
+    addBtn.hidden = noMetric;
+    if (noMetric) {
+      addBtn.disabled = true;
+      serialize();
+      return;
+    }
     rowsEl.innerHTML = '';
     rows.forEach(function (row, i) {
       row.updateTimeLock();
@@ -1698,11 +1713,25 @@ export function initMetricsEd(root, initial) {
     row.unit.addEventListener('input', serialize);
     return row;
   }
-  addBtn.addEventListener('click', function () {
-    if (rows.length >= 4) return;
+  if (noneBox) {
+    noneBox.addEventListener('change', () => {
+      noMetric = noneBox.checked;
+      paint();
+    });
+  }
+  addBtn.addEventListener('click', () => {
+    if (noMetric || rows.length >= 4) return;
     rows.push(makeRow(null));
     paint();
   });
+  const ownerForm = root.closest('form');
+  if (ownerForm) {
+    ownerForm.addEventListener('reset', () => {
+      noMetric = false;
+      rows = [];
+      setTimeout(paint, 0);
+    });
+  }
   (initial || []).forEach(function (def) {
     // the stored reserved form {key:'time'} is just a Time row here: the
     // label Time slugifies back to the same key on save
@@ -1721,6 +1750,7 @@ export function initMetricsEd(root, initial) {
     value: function () {
       return metricsField.value;
     },
+    sync: paint,
   };
 }
 // ---- mobile navigation ----

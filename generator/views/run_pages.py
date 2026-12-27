@@ -338,7 +338,8 @@ for r in runs:
                      + f' by {who} · {cl}')
         state_word = ('Verified' if (is_leg or is_ranked(r)) else 'Pending verification')
         seo_desc = (f'{g["title"]} ({sysname}) tool-assisted speedrun, {cl}, '
-                    f'{pmt} by {who}. {state_word}. Watch the encode'
+                    + (f'{pmt} ' if pmt and pmt != '—' else '')
+                    + f'by {who}. {state_word}. Watch the encode'
                     + ('' if r.get('videoOnly') else ' and download the movie file')
                     + ' on toolAssisted.run.')
         ld = [breadcrumb_ld([('Games', 'games/'), (sysname, f'systems/{g["system"]}/'),

@@ -31,7 +31,7 @@ function wireCreateForm(form, loginEl, msgEl, endpoint, done) {
       return;
     }
     form.hidden = false;
-    initMetricsEd(form.querySelector('.metriced'));
+    form._metricsEd = initMetricsEd(form.querySelector('.metriced'));
     let inFlight = false;
     let formDirty = false;
     form.addEventListener('input', (ev) => {
@@ -175,6 +175,7 @@ if (createCatForm) {
         .forEach(function (e) {
           e.disabled = isSub;
         });
+      if (!isSub && createCatForm._metricsEd) createCatForm._metricsEd.sync();
       var ruleIn = createCatForm.querySelector('[name=rule]');
       ruleIn.required = !isSub;
       ruleIn.placeholder = isSub

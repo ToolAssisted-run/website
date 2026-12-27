@@ -43,7 +43,7 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         parent = option_in(categories, parent_key)
         if not parent:
             return fail(f'{game_key} defines no category {parent_key!r}', 404)
-        if metric_defs:
+        if metric_defs is not None:
             return fail('a subcategory ranks by its category\'s metrics; define those on the category')
         subs = parent.setdefault('subcategories', [])
         if any(s['key'] == option_key for s in subs):
@@ -138,7 +138,7 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'key': option_key})
         goal_dimension['options'].append({'key': option_key, 'label': label, 'rule': rule,
-                               **({'metrics': metric_defs} if metric_defs else {})})
+                               **({'metrics': metric_defs} if metric_defs is not None else {})})
         categories_file.write_text(json.dumps(categories, indent=1) + '\n')
         log_edit('category', f'{game_key}:{option_key}', 'added', '', label, expert,
                  (category_form.get('reason') or 'Created it.').strip()[:500])
@@ -644,7 +644,7 @@ def register(app, *, GAME_PROPERTY_FIELDS, SYSTEM_FPS_DEFAULT, SYSTEM_FPS_MAX, S
         if not cat_key or cat_key == 'unclassified':
             return fail('bad first-category key')
         first_category = {'key': cat_key, 'label': cat_label, 'rule': cat_rule,
-                     **({'metrics': metric_defs} if metric_defs else {})}
+                     **({'metrics': metric_defs} if metric_defs is not None else {})}
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'would_create': game_key,
                             'game': game, 'category': first_category,

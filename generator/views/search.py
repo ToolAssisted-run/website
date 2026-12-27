@@ -95,13 +95,18 @@ for r in runs:
     st = ('imported' if rs == 'imported' else
           'unclassified' if is_unclassified(r) else
           'verified' if is_ranked(r) else 'pending')
-    mdef = run_metric_defs(r)[0]
-    mtxt = primary_metric_text(r)
-    munit = mdef.get('unit') or ''
-    if munit and mtxt.endswith(' ' + munit):
-        mval = mtxt[:-(len(munit) + 1)]
+    mdefs = run_metric_defs(r)
+    if mdefs:
+        mdef = mdefs[0]
+        mtxt = primary_metric_text(r)
+        munit = mdef.get('unit') or ''
+        if munit and mtxt.endswith(' ' + munit):
+            mval = mtxt[:-(len(munit) + 1)]
+        else:
+            mval, munit = mtxt, ''
     else:
-        mval, munit = mtxt, ''
+        mdef = {'label': 'Stars', 'unit': ''}
+        mval, munit = '—', ''
     s_runs.append({
         'id': r['id'],
         't': g['title'],

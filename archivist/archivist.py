@@ -1011,7 +1011,9 @@ def parse_metric_defs(raw):
     JSON array, at most 4 entries of {key?, label, type, better, unit?};
     keys derive from labels; 'time' is the reserved derived metric and may
     appear as a bare {"key": "time"} row placed anywhere in the hierarchy.
-    An empty/absent value means the classic category (no metrics field)."""
+    An empty/absent string means the classic category (no metrics field,
+    implicit real time); an explicit empty JSON array "[]" means no metric
+    (artistic category, verifiable and ranked purely by stars)."""
     raw = (raw or '').strip()
     if not raw:
         return None, None
@@ -1030,7 +1032,7 @@ def parse_metric_defs(raw):
             return None, f'duplicate metric key {metric["key"]!r}'
         seen.add(metric['key'])
         defs.append(metric)
-    return (defs or None), None
+    return defs, None
 
 
 def _category_gate(form, need_expert=True):

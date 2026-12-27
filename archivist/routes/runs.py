@@ -803,7 +803,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         run['duration'] = new_value
         return old_value, value, None
 
-    def _expert_run_goal(run, run_dir, value, field, dry_run, incoming_description=None):
+    def _expert_run_goal(run, run_dir, value, field, dry_run,
+                         incoming_description=None, standalone=True):
         """Validate and apply the expert correction to the run's goal."""
         categories = json.loads((run_dir.parent.parent / 'categories.json').read_text())
         goal_value, _, sub_value = value.partition('/')
@@ -830,6 +831,16 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                 return fail(sub_error)
         if old_value == value:
             return fail('that is already its goal')
+        if standalone and goal_value != 'unclassified':
+            dest_opt = option_in(categories, goal_value)
+            dest_wants_time = _category_wants_time((dest_opt or {}).get('metrics'))
+            needs_stated = (run.get('videoOnly')
+                            or not (run.get('movie') or {}).get('frames'))
+            if dest_wants_time and needs_stated and not run.get('duration'):
+                return fail('the destination category ranks by time, so use Edit run '
+                            'to state its time along with the category change')
+            if not dest_wants_time and run.get('videoOnly') and run.get('duration') is not None:
+                run.pop('duration', None)
         run['category'] = new_category
         if (old_category.get('goal') == 'unclassified'
                 and goal_value != 'unclassified'
@@ -1288,18 +1299,50 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         return jsonify({'ok': True, 'kind': kind, 'key': target, 'field': field,
                         'from': old_value, 'to': value})
 
-    def _seed_category_metrics(game_key, option_key, fresh):
-        """Initialize newly added scoring metrics on matching archived runs."""
+    def _describe_metrics(defs):
+        """Human-readable audit summary of a category's metric definition."""
+        if defs is None:
+            return '(classic: time)'
+        if not defs:
+            return '(none: stars only)'
+        return json.dumps(defs)
+
+    def _category_wants_time(defs):
+        """Whether a category metric definition ranks by real time."""
+        return defs is None or any(m['key'] == 'time' for m in defs)
+
+    def _missing_duration_runs(runs_iter, option_key):
+        """Runs in `option_key` that need a stated duration if time becomes ranked."""
+        missing = []
+        for rdoc in runs_iter:
+            if (rdoc.get('category') or {}).get('goal') != option_key:
+                continue
+            needs_stated = (rdoc.get('videoOnly')
+                            or not (rdoc.get('movie') or {}).get('frames'))
+            if needs_stated and not rdoc.get('duration'):
+                missing.append(rdoc.get('id', '?'))
+        return missing
+
+    def _seed_category_metrics(game_key, option_key, fresh, drop_video_duration=False):
+        """Initialize newly added scoring metrics (and drop unused video-only
+        durations when switching to a time-less category) on matching runs."""
         touched = 0
-        if fresh:
+        if fresh or drop_video_duration:
             for run_json_path in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json'):
                 category_run = json.loads(run_json_path.read_text())
                 if (category_run.get('category') or {}).get('goal') != option_key:
                     continue
+                changed_run = False
                 for fresh_key in fresh:
-                    category_run.setdefault('metrics', {}).setdefault(fresh_key, 0)
-                run_json_path.write_text(json.dumps(category_run, indent=1) + '\n')
-                touched += 1
+                    if fresh_key not in (category_run.get('metrics') or {}):
+                        category_run.setdefault('metrics', {})[fresh_key] = 0
+                        changed_run = True
+                if drop_video_duration and category_run.get('videoOnly') and category_run.get('duration') is not None:
+                    category_run.pop('duration', None)
+                    changed_run = True
+                if changed_run:
+                    run_json_path.write_text(json.dumps(category_run, indent=1) + '\n')
+                    touched += 1
         return touched
 
     def _expert_category_metrics(game_key, option_key, sub_key, value, option, categories, categories_file, target, actor, reason, dry_run, kind, field):
@@ -1308,14 +1351,23 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if metric_error:
             return fail(metric_error)
         old_defs = option.get('metrics')
-        old_value = json.dumps(old_defs) if old_defs else '(classic: time)'
-        new_value = json.dumps(metric_defs) if metric_defs else '(classic: time)'
+        old_value = _describe_metrics(old_defs)
+        new_value = _describe_metrics(metric_defs)
         if old_value == new_value:
             return fail('that is already its metric definition')
+        new_wants_time = _category_wants_time(metric_defs)
+        if new_wants_time:
+            existing_runs = [json.loads(rp.read_text())
+                             for rp in (ARCHIVE / 'games' / game_key / 'runs').glob('*/run.json')]
+            missing = _missing_duration_runs(existing_runs, option_key)
+            if missing:
+                shown = ', '.join(sorted(missing)[:5])
+                return fail(f'cannot add a time metric while video-only or unparsed runs '
+                            f'in this category have no stated duration ({shown})')
         if dry_run:
             return jsonify({'ok': True, 'dry_run': True, 'field': field,
                             'from': old_value, 'to': new_value})
-        if metric_defs:
+        if metric_defs is not None:
             option['metrics'] = metric_defs
         else:
             option.pop('metrics', None)
@@ -1326,7 +1378,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         old_keys = {metric_def['key'] for metric_def in (old_defs or [])}
         fresh = [metric_def['key'] for metric_def in (metric_defs or [])
                  if metric_def['key'] != 'time' and metric_def['key'] not in old_keys]
-        touched = _seed_category_metrics(game_key, option_key, fresh)
+        touched = _seed_category_metrics(game_key, option_key, fresh,
+                                         drop_video_duration=not new_wants_time)
         log_edit('category', target, field, old_value[:300], new_value[:300],
                  actor, reason)
         ensure_member(actor)
@@ -1619,7 +1672,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                 if any(o['key'] == opt_key for d in categories['dimensions'] for o in d['options']):
                     return fail(f'{opt_key!r} already exists on this game', 409)
                 dim['options'].append({'key': opt_key, 'label': label, 'rule': rule,
-                                       **({'metrics': metric_defs} if metric_defs else {})})
+                                       **({'metrics': metric_defs} if metric_defs is not None else {})})
                 cats_dirty = True
                 audit_entries.append(('category', f'{game_key}:{opt_key}', 'added', '', label, actor, reason))
                 changed_summary.append(f'+{opt_key}')
@@ -1665,11 +1718,18 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                     if metric_err:
                         return fail(metric_err)
                     old_defs = opt.get('metrics')
-                    old_v = json.dumps(old_defs) if old_defs else '(classic: time)'
-                    new_v = json.dumps(metric_defs) if metric_defs else '(classic: time)'
+                    old_v = _describe_metrics(old_defs)
+                    new_v = _describe_metrics(metric_defs)
                     if old_v == new_v:
                         return fail('that is already its metric definition')
-                    if metric_defs:
+                    new_wants_time = _category_wants_time(metric_defs)
+                    if new_wants_time:
+                        missing = _missing_duration_runs(game_runs.values(), opt_key)
+                        if missing:
+                            shown = ', '.join(sorted(missing)[:5])
+                            return fail(f'cannot add a time metric while video-only or unparsed runs '
+                                        f'in this category have no stated duration ({shown})')
+                    if metric_defs is not None:
                         opt['metrics'] = metric_defs
                     else:
                         opt.pop('metrics', None)
@@ -1677,14 +1737,21 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                     fresh = [m['key'] for m in (metric_defs or [])
                              if m['key'] != 'time' and m['key'] not in old_keys]
                     seeded = 0
-                    if fresh:
+                    if fresh or not new_wants_time:
                         for rp, rdoc in game_runs.items():
                             if (rdoc.get('category') or {}).get('goal') != opt_key:
                                 continue
+                            changed_run = False
                             for fk in fresh:
-                                rdoc.setdefault('metrics', {}).setdefault(fk, 0)
-                            dirty_runs.add(rp)
-                            seeded += 1
+                                if fk not in (rdoc.get('metrics') or {}):
+                                    rdoc.setdefault('metrics', {})[fk] = 0
+                                    changed_run = True
+                            if not new_wants_time and rdoc.get('videoOnly') and rdoc.get('duration') is not None:
+                                rdoc.pop('duration', None)
+                                changed_run = True
+                            if changed_run:
+                                dirty_runs.add(rp)
+                                seeded += 1
                     cats_dirty = True
                     audit_entries.append(('category', f'{game_key}:{opt_key}', 'metrics',
                                           old_v[:300], new_v[:300], actor, reason))
@@ -2194,7 +2261,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             return fail("only a covering expert may change a run's category", 403)
         outcome = _expert_run_goal(
             run, run_dir, raw_goal, 'goal', dry_run,
-            incoming_description=edit_form.get('goalDescription'))
+            incoming_description=edit_form.get('goalDescription'),
+            standalone=False)
         if not isinstance(outcome, tuple) or len(outcome) != 3:
             return outcome
         befores['goal'] = outcome[0]

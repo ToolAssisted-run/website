@@ -346,7 +346,7 @@ if (gameEditEl && gameEditData) {
           label: o.label,
           rule: o.rule || '',
           runs: o.runs,
-          metrics: JSON.stringify(o.metrics || []),
+          metrics: o.metrics == null ? '' : JSON.stringify(o.metrics),
           subSelector: o.subSelector || 'buttons',
           subs: (o.subcategories || []).map(function (x) {
             return {
@@ -686,16 +686,15 @@ if (gameEditEl && gameEditData) {
       metricsRoot.innerHTML = byId('med-skeleton').innerHTML;
       var metricsBox = metricsRoot.firstElementChild;
       body.appendChild(metricsBox);
-      var metricsEd = initMetricsEd(
-        metricsBox,
-        (() => {
-          try {
-            return JSON.parse(c.metrics || '[]');
-          } catch (_e) {
-            return [];
-          }
-        })()
-      );
+      var initialMetrics = null;
+      if (c.metrics) {
+        try {
+          initialMetrics = JSON.parse(c.metrics);
+        } catch (_e) {
+          initialMetrics = null;
+        }
+      }
+      var metricsEd = initMetricsEd(metricsBox, initialMetrics);
       c.metricsEd = metricsEd;
       // the baseline takes the editor's own spelling of the same metrics,
       // so an untouched category never reads as changed
@@ -708,6 +707,10 @@ if (gameEditEl && gameEditData) {
         });
       c.metrics = metricsEd.value();
       metricsBox.addEventListener('input', function () {
+        c.metrics = metricsEd.value();
+        refresh();
+      });
+      metricsBox.addEventListener('change', function () {
         c.metrics = metricsEd.value();
         refresh();
       });
@@ -1048,7 +1051,7 @@ if (gameEditEl && gameEditData) {
         label: label.trim(),
         rule: '',
         runs: 0,
-        metrics: '[]',
+        metrics: '',
         subs: [],
         isNew: true,
         _open: true,
@@ -1068,16 +1071,19 @@ if (gameEditEl && gameEditData) {
       return s;
     }
     function summarizeMetrics(mStr) {
+      if (mStr === null || mStr === undefined || mStr === '')
+        return '(classic time)';
       try {
-        var arr = typeof mStr === 'string' ? JSON.parse(mStr || '[]') : mStr;
-        if (!arr || !arr.length) return '(classic time)';
+        var arr = typeof mStr === 'string' ? JSON.parse(mStr) : mStr;
+        if (!arr) return '(classic time)';
+        if (!arr.length) return '(no metric: stars only)';
         return arr
           .map(function (m) {
             var name = m.label || m.name || 'unnamed';
             return name + (m.unit ? ' (' + m.unit + ')' : '');
           })
           .join(', ');
-      } catch (e) {
+      } catch (_e) {
         return mStr || '(classic time)';
       }
     }
@@ -1280,7 +1286,9 @@ if (gameEditEl && gameEditData) {
           return c.isNew && !c.deleted;
         })
         .forEach(function (c) {
-          const metricsVal = c.metricsEd ? c.metricsEd.value() : '[]';
+          const metricsVal = c.metricsEd
+            ? c.metricsEd.value()
+            : c.metrics || '';
           ops.push({
             what: 'add ' + c.label,
             target: c.label || '(new category)',
@@ -1300,7 +1308,7 @@ if (gameEditEl && gameEditData) {
                 slugify(c.label) ||
                 'cat-' + c.tmp;
               c.isNew = false;
-              c.metrics = c.metricsEd ? c.metricsEd.value() : c.metrics || '[]';
+              c.metrics = c.metricsEd ? c.metricsEd.value() : c.metrics || '';
               base.cats.push({
                 key: c.key,
                 label: c.label,

@@ -767,6 +767,87 @@ def main():
             ck('the fact box states the score and no time',
                '1,250' in fact and '<dt>Time</dt>' not in fact, '')
 
+        # ---------------- no-metric (artistic, stars-only) categories ----------------
+        # An empty metrics list (`"metrics": []`) defines a purely artistic
+        # category: still requires verification to rank (pending runs stay in
+        # Pending), ranks purely by stars descending (earlier submission breaks
+        # ties), and shows every verified run on the board (no History hiding).
+        art_runs = [
+            # Fastest movie (500f), fewest stars (1) -> ranks 4th
+            mkarchive.run_spec('M900361', game='nes/artistic', goal='playaround',
+                               goal_metrics=[], authors=['Ada'],
+                               frames=500, likes=[{'user': 'L1', 'date': d(1)}],
+                               submitted=d(40) + 'T00:00:00Z', **ver(1)),
+            # Slowest movie (9000f), most stars (3) -> ranks 1st
+            mkarchive.run_spec('M900362', game='nes/artistic', goal='playaround',
+                               goal_metrics=[], authors=['Bo'],
+                               frames=9000,
+                               likes=[{'user': f'L{i}', 'date': d(1)} for i in range(1, 4)],
+                               submitted=d(10) + 'T00:00:00Z', **ver(2)),
+            # Same author as M900361 (Ada), 2 stars, submitted earlier -> ranks 2nd,
+            # and M900361 stays on the board (no History hiding in no-metric categories)
+            mkarchive.run_spec('M900363', game='nes/artistic', goal='playaround',
+                               goal_metrics=[], authors=['Ada'],
+                               frames=4000,
+                               likes=[{'user': 'L1', 'date': d(1)},
+                                      {'user': 'L2', 'date': d(1)}],
+                               submitted=d(30) + 'T00:00:00Z', **ver(3)),
+            # Video-only run with no duration, tied at 2 stars, submitted later -> ranks 3rd
+            mkarchive.run_spec('M900364', game='nes/artistic', goal='playaround',
+                               goal_metrics=[], authors=['Cy'],
+                               videoOnly=True,
+                               likes=[{'user': 'L1', 'date': d(1)},
+                                      {'user': 'L2', 'date': d(1)}],
+                               submitted=d(5) + 'T00:00:00Z', **ver(4)),
+            # Unverified run with 5 stars -> must stay in Pending, not ranked!
+            mkarchive.run_spec('M900365', game='nes/artistic', goal='playaround',
+                               goal_metrics=[], authors=['Dee'],
+                               frames=1200,
+                               likes=[{'user': f'L{i}', 'date': d(1)} for i in range(1, 6)],
+                               submitted=d(20) + 'T00:00:00Z'),
+        ]
+        arch_art = mkarchive.make_archive(td / 'a9art', art_runs)
+        if VALIDATOR.exists():
+            vr = subprocess.run([sys.executable, str(VALIDATOR), str(arch_art)],
+                                capture_output=True, text=True)
+            ck('no-metric archive validates cleanly', vr.returncode == 0, vr.stderr[-400:])
+        out_art = td / 'o9art'
+        r = build(arch_art, out_art)
+        ck('no-metric build succeeds', r.returncode == 0, r.stderr[-400:])
+        if r.returncode == 0:
+            art_game = (out_art / 'games/nes/artistic/index.html').read_text(encoding='utf-8')
+            ranked_html, _, pend_html = art_game.partition('Pending: awaiting verification')
+            art_order = [rid for rid in rows_of(ranked_html) if rid.startswith('M90036')]
+            art_first = [x for x, _ in sorted(
+                {rid: art_order.index(rid) for rid in dict.fromkeys(art_order)}.items(),
+                key=lambda kv: kv[1])]
+            ck('no-metric category ranks verified runs by stars desc, earlier submission breaks ties, '
+               'and keeps all runs by the same author on the board',
+               art_first == ['M900362', 'M900363', 'M900364', 'M900361'],
+               str(art_first))
+            ck('no-metric category does not hide same-author runs in History',
+               'History: earlier runs' not in art_game, '')
+            ck('unverified run in no-metric category stays in Pending despite higher stars',
+               'M900365' in rows_of(pend_html) and 'M900365' not in art_first, '')
+            ck('no-metric board says Ranked by stars (no metric) with no Time column',
+               'Ranked by:' in art_game and 'stars (no metric)' in art_game
+               and '<th class="num">Time</th>' not in art_game, '')
+            art_browse = (out_art / 'browse/index.html').read_text(encoding='utf-8')
+            ck('browse renders no-metric runs cleanly with Stars label',
+               '"metric":"Stars"' in art_browse or '"metric": "Stars"' in art_browse, '')
+            art_search = (out_art / 'assets/search-index.json').read_text(encoding='utf-8')
+            ck('search index renders no-metric runs cleanly with Stars label',
+               '"m":"Stars"' in art_search, '')
+            art_home = (out_art / 'index.html').read_text(encoding='utf-8')
+            # card thumbnail omits the empty duration badge for no-metric runs
+            c_idx = art_home.find('runs/M900362/')
+            card_slice = art_home[c_idx:c_idx + 900] if c_idx >= 0 else ''
+            ck('no-metric run card omits the duration badge',
+               bool(card_slice) and 'class="dur"' not in card_slice, card_slice[:200])
+            p364 = (out_art / 'runs/M900364/index.html').read_text(encoding='utf-8')
+            ck('no-metric video-only run page has no Time fact and clean SEO description',
+               '<dt>Time</dt>' not in p364 and '— by Cy' not in p364, '')
+
         # ---------------- case resolution parity ----------------
         if ARCHIVIST.exists() and VALIDATOR.exists():
             a_fn = extract_function(ARCHIVIST, 'case_derived_status')

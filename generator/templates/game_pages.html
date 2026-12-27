@@ -57,7 +57,7 @@
 <div class="rulesmd notes">{{ md_html(c.rules) }}</div>
 <div class="btnrow"><button type="button" class="btn rulesclose">Close</button></div></div></dialog>{% endif %}
 {% if c.custom_metrics %}
-<p class="rules"><b>Ranked by:</b> {% for m in c.mdefs %}{{ m['label'] }} ({{ 'lower' if m['better'] == 'lower' else 'higher' }} is better){% if not loop.last %}, then {% endif %}{% endfor %}</p>
+<p class="rules"><b>Ranked by:</b> {% if c.mdefs %}{% for m in c.mdefs %}{{ m['label'] }} ({{ 'lower' if m['better'] == 'lower' else 'higher' }} is better){% if not loop.last %}, then {% endif %}{% endfor %}{% else %}<span class="starglyph">★</span> stars (no metric){% endif %}</p>
 {% endif %}
 {% if c.allrs %}
 {% if c.table_runs %}

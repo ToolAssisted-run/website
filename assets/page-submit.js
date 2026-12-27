@@ -2513,14 +2513,20 @@ if (submitForm) {
       if (secs) secs.required = stated;
       paintTimeImport();
       var n = statedDefs().length;
+      var metricsBox = document.getElementById('s-metrics');
+      var noMetrics = goalSelect.value !== 'unclassified' && !stated && n === 0;
+      if (metricsBox)
+        metricsBox.hidden = goalSelect.value === 'unclassified' || noMetrics;
       scoreNote.textContent =
         goalSelect.value === 'unclassified'
           ? 'Unclassified runs rank by likes alone: nothing to score'
-          : stated
-            ? n
-              ? 'This category ranks by time, which you state, and by the values below'
-              : 'This category ranks by time, which you state'
-            : 'This category ranks by the values below';
+          : noMetrics
+            ? 'No scoring metrics: verified runs in this category rank by ★ stars alone'
+            : stated
+              ? n
+                ? 'This category ranks by time, which you state, and by the values below'
+                : 'This category ranks by time, which you state'
+              : 'This category ranks by the values below';
       // Segment inputs compose themselves on input. Do not compose here:
       // category loading can run after edit mode restores the archived time,
       // and an empty set of segments would otherwise erase that value.
@@ -2612,7 +2618,7 @@ if (submitForm) {
               goals.push({
                 key: o.key,
                 label: o.label,
-                metrics: o.metrics || null,
+                metrics: Array.isArray(o.metrics) ? o.metrics : null,
                 subcategories: o.subcategories || [],
               });
             });
@@ -2667,7 +2673,8 @@ if (submitForm) {
         return g.key === goalSelect.value;
       })[0];
       paintSub(picked);
-      curMetrics = (picked && picked.metrics) || null;
+      curMetrics =
+        picked && Array.isArray(picked.metrics) ? picked.metrics : null;
       buildMetricFields();
       paintKind();
       autoFill(); // a project already read fills the new category's fields

@@ -15,7 +15,7 @@
 {% macro card_body(r, counts_in_thumb=false, eager=false) %}
 {% set g = r['_game'] %}
 {% set rs, vs = eff_state(r) %}
-{% set dur %}<span class="dur">{{ primary_metric_text(r) }}</span>{% endset %}
+{% set dur %}{% if run_metric_defs(r) %}<span class="dur">{{ primary_metric_text(r) }}</span>{% endif %}{% endset %}
 {% set metrics -%}
 {%- if counts_in_thumb -%}
 <span class="card-metrics"><span class="card-likes"><span class="starglyph">★</span>{{ nlikes(r) }}</span>{{ card_views(nvisits(r), show_unknown=counts_in_thumb) }}</span>

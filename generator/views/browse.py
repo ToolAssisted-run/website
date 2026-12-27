@@ -41,13 +41,18 @@ for r in sorted(runs, key=lambda r: (board_date(r), r.get('submitted') or ''), r
     tool_key = tool_key or 'none'
     tool_names.setdefault(tool_key, tool_name or 'Not stated')
     tool_counts[tool_key] = tool_counts.get(tool_key, 0) + 1
-    mdef = run_metric_defs(r)[0]
-    mtxt = primary_metric_text(r)
-    munit = mdef.get('unit') or ''
-    if munit and mtxt.endswith(' ' + munit):
-        mval = mtxt[:-(len(munit) + 1)]
+    mdefs = run_metric_defs(r)
+    if mdefs:
+        mdef = mdefs[0]
+        mtxt = primary_metric_text(r)
+        munit = mdef.get('unit') or ''
+        if munit and mtxt.endswith(' ' + munit):
+            mval = mtxt[:-(len(munit) + 1)]
+        else:
+            mval, munit = mtxt, ''
     else:
-        mval, munit = mtxt, ''
+        mdef = {'label': 'Stars', 'unit': ''}
+        mval, munit = '—', ''
     index.append({
         'id': r['id'], 'title': g['title'], 'sys': g['system'],
         'sysname': systems[g['system']]['name'], 'cat': cat_label(r),

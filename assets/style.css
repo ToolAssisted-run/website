@@ -3831,6 +3831,11 @@ footer a {
   margin-top: 12px;
 }
 
+.metriced .med-none-wrap {
+  margin: 10px 0 4px;
+  font-weight: 500;
+}
+
 .mtime-chip {
   font-family: ui-monospace, monospace;
   font-size: 0.72rem;

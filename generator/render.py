@@ -223,7 +223,8 @@ def clock(frames, fps):
 # app.js (initMetricsEd) builds the rows and keeps the hidden input as JSON
 METRICS_ED = '''<div class="metricsbox metriced">
   <h4 class="medtitle">Metrics</h4>
-  <p class="rules fullw medhint">Ranks by up to 4 metrics, in tie-break order, the first shown where a time shows; leave empty for classic: real time, lower wins. A metric named Time is the run's classic time, stated by the author (importable from the movie or the encode on demand).</p>
+  <p class="rules fullw medhint">Ranks by up to 4 metrics, in tie-break order, the first shown where a time shows; leave empty for classic: real time, lower wins. A metric named Time is the run's classic time, stated by the author (importable from the movie or the encode on demand). Tick No metric for a purely artistic category that still requires verification and ranks by stars alone.</p>
+  <label class="check med-none-wrap"><input type="checkbox" class="med-none"> No metric (artistic: ranked by ★ stars only)</label>
   <div class="mrows"></div>
   <div class="medbtns">
     <button type="button" class="btn quiet med-add">+ Add a metric</button>
@@ -255,12 +256,18 @@ def fmt_metric(v, mdef):
 def primary_metric_html(r):
     """The run's primary metric, rendered: what the coalesced browse column,
     thumbnail badges and leaderboards lead with."""
-    m = run_metric_defs(r)[0]
+    mdefs = run_metric_defs(r)
+    if not mdefs:
+        return '—'
+    m = mdefs[0]
     return fmt_metric(metric_value(r, m), m)
 
 def primary_metric_text(r):
     """Same, plain text (thumbnail badges, meta descriptions)."""
-    m = run_metric_defs(r)[0]
+    mdefs = run_metric_defs(r)
+    if not mdefs:
+        return '—'
+    m = mdefs[0]
     v = metric_value(r, m)
     if v is None:
         return '—'
@@ -1239,6 +1246,7 @@ def run_card_fp(r):
         r['_game']['system'],
         cat_label(r),
         r.get('goalDescription') if is_unclassified(r) else None,
+        bool(run_metric_defs(r)),
         primary_metric_text(r),
         [a['user'] for a in r['authors']],
         eff_state(r),
