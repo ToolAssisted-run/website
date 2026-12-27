@@ -1,7 +1,7 @@
 {# The contribute page: the public worklist (needs verification / reproduction), the tAr points table, latest acts, open cases. #}
 {% macro run_cell(r) %}<td><b><a class="row-link" href="../runs/{{ r['id'] }}/" target="_blank" rel="noopener">{{ r['_game']['title'] }}</a></b><span class="bcat">{{ cat_label(r) }}</span></td>
 <td>{{ systems[r['_game']['system']]['name'] }}</td>
-<td>{{ r['authors']|map(attribute='user')|join(', ') }}</td>
+<td{% if r.get('derivedFrom') %} title="{{ derived_tip(r) }}"{% endif %}>{{ authors_text(r) }}</td>
 {% endmacro %}
 {% macro capped(scroll, cap, key, label) %}
 <div id="{{ scroll }}-pag" class="pag-wrap"></div>

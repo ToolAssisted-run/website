@@ -23,7 +23,7 @@
 var RUNS = {{ json_blob(index) }};
 for (var ri = 0; ri < RUNS.length; ri++) {
   var _r = RUNS[ri];
-  _r._hay = (_r.title + ' ' + _r.cat + ' ' + (_r.authors || []).join(' ') + ' ' + _r.id).toLowerCase();
+  _r._hay = (_r.title + ' ' + _r.cat + ' ' + (_r.authors || []).join(' ') + ' ' + (_r.derived || '') + ' ' + _r.id).toLowerCase();
 }
 var q = document.getElementById('bq'), sysf = document.getElementById('bsys'),
     grpf = document.getElementById('bgrp'), toolf = document.getElementById('btool'),
@@ -184,7 +184,7 @@ function render(resetPage){
     return '<tr data-row-href="../runs/' + rid + '/">' +
       '<td><b><a class="row-link" href="../runs/' + rid + '/">' + escHtml(r.title) + '</a></b><span class="bcat">' + escHtml(r.cat) + '</span></td>' +
       '<td class="bsys">' + escHtml(r.sysname) + '</td>' +
-      '<td>' + escHtml((r.authors || []).join(', ')) + '</td>' +
+      '<td' + (r.derived ? ' title="' + escHtml(r.derived) + '"' : '') + '>' + escHtml((r.authors || []).join(', ') + (r.derived ? ' and others' : '')) + '</td>' +
       '<td class="bsys">' + escHtml(r.metric) + '</td>' +
       '<td class="num">' + resHtml + '</td>' +
       '<td class="num"><span class="starglyph">★</span>' + (Number(r.stars) || 0) + '</td>' +

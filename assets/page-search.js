@@ -384,8 +384,10 @@ function initSearchPage() {
           '<td class="bsys">' +
           escapeHtml(r.sn) +
           '</td>' +
-          '<td>' +
-          escapeHtml(r.a.join(', ')) +
+          '<td' +
+          (r.df ? ' title="' + escapeHtml(r.df) + '"' : '') +
+          '>' +
+          escapeHtml(r.a.join(', ') + (r.df ? ' and others' : '')) +
           '</td>' +
           '<td class="bsys">' +
           escapeHtml(r.m) +

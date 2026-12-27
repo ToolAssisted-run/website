@@ -788,15 +788,27 @@ This is what keeps replacing a video link from touching the scoring.
   submission's attachments, counted together; stored under `attachments/` with
   role `supplementary`).
   **Steering Committee members and site-wide experts** may also revise a run's
-  author list through `/api/edit`, with a mandatory public reason (8–500 chars)
+  author list through `/api/edit`, with a mandatory public reason (2–500 chars)
   logged with the before/after author names in `edits.json` (and still subject
   to the same non-author self-act conflict check); a Committee member without a
-  covering expert scope edits the author list alone. Scoped (game, group, or
-  system) experts using the panel must state a public reason (8–500 chars) and
-  never touch the author list or the uploads; their changes log exactly like
-  `/api/expert/edit` ones. Replacing a movie invalidates the live reproductions
-  that synced the old file, but keeps those historical acts in the roster
-  marked **Obsoleted**; the run then needs reproduction again.
+  covering expert scope edits the author list and derivative-work attribution
+  alone. **Derivative-work attribution** (`derivedFrom`, free-text Markdown,
+  2–1000 chars) may be declared optionally by the submitter on `/submit/` to
+  credit source movie URLs, original authors, license, and changes without
+  attaching unwilling original authors to `authors`; after archival, only
+  covering experts and the Steering Committee may add, edit, or clear it via
+  `/api/edit` (logged in `edits.json`, voiding no acts). Whenever `derivedFrom`
+  is set, the generator appends `and others` (with a hover preview) everywhere
+  the author list renders (cards, leaderboards, browse, search, contribute,
+  run header, run log, SEO) and renders a prominent Derivative work callout
+  below the run page's video player with auto-linked URLs/run references and a
+  standard notice that the original authors did not co-submit the run and may
+  claim co-authorship or request name removal under Terms 4.9. Scoped (game,
+  group, or system) experts using the panel must state a public reason (2–500
+  chars) and never touch the author list or the uploads; their changes log
+  exactly like `/api/expert/edit` ones. Replacing a movie invalidates the live
+  reproductions that synced the old file, but keeps those historical acts in
+  the roster marked **Obsoleted**; the run then needs reproduction again.
 - **Experts** additionally correct structural facts through
   `/api/expert/edit` (API; the old per-field run form is retired from the
   page): a run's goal (existing options; unclassified refused while live

@@ -365,7 +365,7 @@ def run_ref_sig(rid):
             r['_game']['title'],
             cat_label(r),
             primary_metric_text(r),
-            [a['user'] for a in r['authors']],
+            authors_text(r),
             thumb_url(r),
             bh,
             durl,
@@ -392,7 +392,7 @@ def run_ref_html(number, rel):
     pm = primary_metric_text(r)
     label = (f"{r['_game']['title']} · {cat_label(r)}"
              + (f' in {pm}' if pm != '—' else '')
-             + f" by {', '.join(a['user'] for a in r['authors'])}")
+             + f' by {authors_text(r)}')
     tu = thumb_url(r)
     bh, durl = _thumb_bh_durl(r)
     bh_attr = f' data-blurhash="{esc(bh)}"' if bh else ''
@@ -518,6 +518,28 @@ def resolve_refs(s, rel):
 
 def inline(s, rel='../../'):
     return wikitext.inline(s, refs=lambda t: resolve_refs(t, rel))
+
+def derived_tip(r):
+    """Single-line hover preview of a run's derivative-work attribution."""
+    df = (r.get('derivedFrom') or '').strip()
+    if not df:
+        return ''
+    tip = ' '.join(df.split())
+    return (tip[:177] + '…') if len(tip) > 180 else tip
+
+def authors_text(r):
+    """Plain-text byline for cards, SEO, alt text, and run references."""
+    who = ', '.join(a['user'] for a in r['authors'])
+    return f'{who} and others' if r.get('derivedFrom') else who
+
+def authors_html(r, rel):
+    """Author chips separated by middots, appending 'and others' with a
+    hover tooltip naming the derivative attribution when derivedFrom is set."""
+    out = ' · '.join(author_chip(a['user'], rel) for a in r['authors'])
+    tip = derived_tip(r)
+    if tip:
+        out += f' <span class="au-others" title="{esc(tip)}">and others</span>'
+    return out
 
 def author_chip(name, rel):
     """A credit. Members link to their profile; everyone else is their name,
@@ -913,8 +935,7 @@ def shot_data_url(r, rel_path):
 def thumb_alt(r):
     """What the thumbnail is, for image search and screen readers."""
     g = r['_game']
-    who = ', '.join(a['user'] for a in r['authors'])
-    return f'{g["title"]} ({g["system"].upper()}) TAS by {who}'
+    return f'{g["title"]} ({g["system"].upper()}) TAS by {authors_text(r)}'
 
 def card_thumb_webp(r):
     """Root-relative URL of the 480x270 WebP card thumbnail for a run, if built."""
@@ -1193,11 +1214,12 @@ TEMPLATES = pathlib.Path(__file__).resolve().parent / 'templates'
 
 _HTML_HELPERS = (
     'role_badges group_chip expert_line scope_badge card_views chip_views md_html run_date_cell '
-    'frames_html wiki_html notes_html inline author_chip member_chip thumb_html run_card_html '
+    'frames_html wiki_html notes_html inline author_chip authors_html member_chip thumb_html run_card_html '
     'tick state_chip medals dl_members dl_games '
     'primary_metric_html seo_head fmt_metric').split()
 _TEXT_HELPERS = (
     'format_date moment clock sec_clock run_clock release_text primary_metric_text thumb_url own_thumb_url '
+    'authors_text derived_tip '
     'card_thumb_webp game_card_webp thumb_alt shot_url breadcrumb_ld thumb_blurhash game_blurhash shot_blurhash '
     'thumb_data_url game_data_url shot_data_url').split()
 _HTML_CONSTANTS = ('METRICS_ED FULL_TICK NONE_TICK EYE_ICON RUNS_ICON GAMES_ICON '
@@ -1248,7 +1270,8 @@ def run_card_fp(r):
         r.get('goalDescription') if is_unclassified(r) else None,
         bool(run_metric_defs(r)),
         primary_metric_text(r),
-        [a['user'] for a in r['authors']],
+        authors_text(r),
+        derived_tip(r),
         eff_state(r),
         is_unclassified(r),
         nlikes(r),

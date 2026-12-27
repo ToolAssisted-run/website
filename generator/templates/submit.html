@@ -128,6 +128,14 @@ Honest attribution of every author is the one hard rule. Never upload ROMs.</spa
   </div>
   {# shown once a second author is on the list (app.js): the policy, discreetly #}
   <p class="rules coauthnote" hidden><a href="https://github.com/ToolAssisted-run#32-multiple-author-submission-policy" target="_blank" rel="noopener">Submitting a work with co-authors? Read the Multiple author submission policy first.</a></p>
+  <div class="derived-section" id="s-derived-section">
+    <label class="check"><input type="checkbox" id="s-derived-toggle"> Built upon an existing movie (derivative work)</label>
+    <div id="s-derived-wrap" hidden>
+      <label for="s-derived">Source attribution (public: link the source movie URL(s) or run ID, name the original authors, state the license if known, and describe what changed)</label>
+      <textarea id="s-derived" name="derived_from" rows="3" maxlength="1000" disabled placeholder="e.g. Built upon https://tasvideos.org/1234M by Alice and Bob (CC BY 2.0); AI-optimized final boss from frame 18,400 onward."></textarea>
+      <p class="rules" id="s-derived-lock" hidden>Only covering experts and the Steering Committee may edit or remove derivative attribution after archival.</p>
+    </div>
+  </div>
   <label>When was the run completed? (today unless you change it; a run finished
   long before it was submitted may say so, and the page shows both dates)</label>
   <div class="datepick" id="s-completed-pick" data-max="{{ today }}">

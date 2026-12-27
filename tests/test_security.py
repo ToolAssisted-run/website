@@ -994,6 +994,46 @@ def main():
             ck('Site-wide expert can edit run author list with public reason',
                code == 200 and r_sa.get('would_change') == ['authors'], f'{code} {r_sa}')
 
+            # Derivative-work attribution (derivedFrom): Experts & Steering Committee only after archival
+            for who_lbl, ck_cookie, exp_df in (
+                ('Ada (author)', session_cookie('Ada'), False),
+                ('NesExpert (scoped)', session_cookie('NesExpert'), True),
+                ('CommA (committee)', session_cookie('CommA'), True),
+                ('SiteExpert (site)', session_cookie('SiteExpert'), True),
+            ):
+                c_rec, r_rec, _ = call(U + '/api/run/record?run=M900401',
+                                       cookie=ck_cookie, method='GET')
+                ck(f'/api/run/record reports may.derivedFrom={exp_df} for {who_lbl}',
+                   c_rec == 200 and r_rec.get('may', {}).get('derivedFrom') is exp_df,
+                   f'{c_rec} {r_rec.get("may")}')
+            code, r_df403, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'Ada', 'run': 'M900401',
+                'derived_from': 'Built on https://tasvideos.org/1234M by Bob',
+                'dry_run': '1',
+            })
+            ck('non-expert author cannot edit derivative attribution after archival (403)',
+               code == 403, f'{code} {r_df403}')
+            code, r_df400, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'CommA', 'run': 'M900401',
+                'derived_from': 'x', 'reason': 'ok', 'dry_run': '1',
+            })
+            ck('1-char derivative attribution is refused with 400',
+               code == 400, f'{code} {r_df400}')
+            code, r_dfc, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'CommA', 'run': 'M900401',
+                'derived_from': 'Built on https://tasvideos.org/1234M by Bob (CC BY 2.0); AI ending.',
+                'reason': 'ok',
+            })
+            ck('Steering Committee can add derivative attribution with a 2-char reason without voiding acts',
+               code == 200 and r_dfc.get('changed') == ['derivedFrom'] and not r_dfc.get('voided'),
+               f'{code} {r_dfc}')
+            code, r_df_clr, _ = call(U + '/api/edit', {
+                'key': KEY, 'user': 'NesExpert', 'run': 'M900401',
+                'derived_from': '', 'reason': 'ok',
+            })
+            ck('covering expert can clear derivative attribution via /api/edit',
+               code == 200 and r_df_clr.get('changed') == ['derivedFrom'], f'{code} {r_df_clr}')
+
             # Atomic category transitions in /api/edit: unclassified <-> defined category
             code, r_g403, _ = call(U + '/api/edit', {
                 'key': KEY, 'user': 'Ada', 'run': 'M900401',

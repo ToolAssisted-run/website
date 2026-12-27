@@ -19,7 +19,7 @@ from model import (
     runs,
     systems,
 )
-from render import page, primary_metric_text, tpl
+from render import derived_tip, page, primary_metric_text, tpl
 
 # ---- Build compact search index dataset ----
 # Pre-group visible games and runs in O(N) to avoid quadratic scans as the archive grows.
@@ -114,6 +114,7 @@ for r in runs:
         'sn': (systems.get(g['system']) or {}).get('name', g['system'].upper()),
         'c': cat_label(r),
         'a': [a['user'] for a in r['authors']],
+        **({'df': derived_tip(r)} if r.get('derivedFrom') else {}),
         'm': mdef['label'],
         'res': mval,
         'resUnit': munit,

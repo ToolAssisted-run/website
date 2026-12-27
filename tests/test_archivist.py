@@ -1742,18 +1742,28 @@ def main():
             c, r, _ = call(U + '/api/submit',
                            dict({k: v for k, v in sub.items() if k != 'time'},
                                 game='nes/pinball', goal='artistic-playaround',
-                                dry_run='0', encode='https://youtu.be/goodvid12345'),
+                                dry_run='0', encode='https://youtu.be/goodvid12345',
+                                derived_from='x'),
                            uniq_files())
-            ck('a movie run in a no-metric category needs neither time nor metrics',
+            ck('a 1-char derivative attribution on submit is refused',
+               c == 400 and 'derivative' in r.get('error', ''), str(r)[:200])
+            c, r, _ = call(U + '/api/submit',
+                           dict({k: v for k, v in sub.items() if k != 'time'},
+                                game='nes/pinball', goal='artistic-playaround',
+                                dry_run='0', encode='https://youtu.be/goodvid12345',
+                                derived_from='Built upon https://tasvideos.org/1234M by Bob (CC BY 2.0).'),
+                           uniq_files())
+            ck('a movie run in a no-metric category needs neither time nor metrics and stores derivedFrom',
                c == 200, str(r)[:200])
             art_mv_id = r.get('id')
             subprocess.run(['git', 'pull', '-q'], cwd=work, check=False)
             art_vo_doc = json.loads((work / f'games/nes/pinball/runs/{art_vo_id}/run.json').read_text())
             art_mv_doc = json.loads((work / f'games/nes/pinball/runs/{art_mv_id}/run.json').read_text())
-            ck('no-metric runs store neither duration nor metrics',
+            ck('no-metric runs store neither duration nor metrics, and derivedFrom persists',
                'duration' not in art_vo_doc and 'metrics' not in art_vo_doc
-               and 'duration' not in art_mv_doc and 'metrics' not in art_mv_doc,
-               f'{art_vo_doc.get("duration")} {art_mv_doc.get("duration")}')
+               and 'duration' not in art_mv_doc and 'metrics' not in art_mv_doc
+               and art_mv_doc.get('derivedFrom') == 'Built upon https://tasvideos.org/1234M by Bob (CC BY 2.0).',
+               f'{art_vo_doc.get("duration")} {art_mv_doc.get("derivedFrom")}')
             c, r, _ = call(U + '/api/verify',
                            {'key': KEY, 'user': 'VerifierOne', 'run': art_vo_id,
                             'notes': 'Achieves the artistic category goal.'})

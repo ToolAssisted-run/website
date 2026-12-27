@@ -1,7 +1,7 @@
 {# Leaderboard row macros for a game page: the common author / frames /
    stars / date / ticks cells of a ranked, pending, history or unclassified row. #}
 {% macro authors(r, rel) %}
-{% for a in r['authors'] %}{{ author_chip(a['user'], rel) }}{% if not loop.last %} · {% endif %}{% endfor %}
+{{ authors_html(r, rel) }}
 {% endmacro %}
 
 {% macro row_href(r, rel) %}data-row-href="{{ rel }}runs/{{ r['id'] }}/"{% endmacro %}

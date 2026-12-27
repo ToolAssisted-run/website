@@ -246,13 +246,20 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if any(w not in CW_ALLOWED for w in content_warnings):
             return None, fail('unknown content warning flag')
 
+        # optional derivative-work attribution (free-text: source URLs, original
+        # authors, license, changes); editable after archival only by Experts/Committee
+        derived_from = (submission.get('derived_from')
+                        or submission.get('derivedFrom') or '').replace('\r\n', '\n').replace('\r', '\n').strip()
+        if derived_from and not (2 <= len(derived_from) <= 1000):
+            return None, fail('derivative attribution must be between 2 and 1000 characters')
+
         # the files the movie was made against (0 to n): ROMs, disc images,
         # executables, sources. Name and SHA1 only, hashed in the browser; the
         # old single rom_name/rom_sha1 pair is accepted as one row still
         files, files_error = _submission_files(submission)
         if files_error:
             return None, files_error
-        return (encode, encode_provider, thumb_bytes, thumb_ext, attachments, completed, notes, content_warnings, files), None
+        return (encode, encode_provider, thumb_bytes, thumb_ext, attachments, completed, notes, content_warnings, files, derived_from), None
 
     def _alternate_encodes(form, verify_provider, known=()):
         """Read the alternate encodes a form states, in the order it states them.
@@ -436,11 +443,13 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
     def _submission_record(run_id, system, slug, dim_keys, authors, stated_metrics,
                            video_only, duration, ext, movie_sha1, parsed, thumb_ext,
                            goal_description, content_warnings, files, submission,
-                           encode_provider, encode, attachments, completed, submitter):
+                           encode_provider, encode, attachments, completed, submitter,
+                           derived_from=''):
         """Assemble the immutable initial facts for a newly archived run."""
         run = {
             'id': run_id, 'game': f'{system}/{slug}', 'category': dim_keys,
             'authors': [{'user': a} for a in authors],
+            **({'derivedFrom': derived_from} if derived_from else {}),
             'tools': [],
             **({'metrics': stated_metrics} if stated_metrics else {}),
             **({'videoOnly': True,
@@ -519,7 +528,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if error:
             return error
         (encode, encode_provider, thumb_bytes, thumb_ext, attachments,
-         completed, notes, content_warnings, files) = metadata
+         completed, notes, content_warnings, files, derived_from) = metadata
         # --- alternate encodes beside the main one, each with its own frame ---
         alternates_data, error = _alternate_encodes(submission, encode_provider)
         if error:
@@ -545,7 +554,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                                              stated_metrics, video_only, duration, ext, movie_sha1,
                                              parsed, thumb_ext, goal_description, content_warnings,
                                              files, submission, encode_provider, encode, attachments,
-                                             completed, submitter)
+                                             completed, submitter, derived_from=derived_from)
                     run['encodes'] += alternates
                     return jsonify({'ok': True, 'dry_run': True, 'would_be': run_id, 'run': run,
                                     'game_key': f'{system}/{slug}'})
@@ -577,7 +586,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                                          stated_metrics, video_only, duration, ext, movie_sha1,
                                          parsed, thumb_ext, goal_description, content_warnings,
                                          files, submission, encode_provider, encode, attachments,
-                                         completed, submitter)
+                                         completed, submitter, derived_from=derived_from)
                 run['encodes'] += alternates
                 _save_submission(submitter, run_dir, run, run_id, video_only, ext,
                                  movie_bytes, thumb_ext, thumb_bytes, notes,
@@ -2269,6 +2278,30 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         changed.append('goal')
         return None
 
+    def _edit_derived_from(edit_form, run, can_edit_derived, changed, befores):
+        """Validate and apply a covering expert's or Committee member's derivative attribution edit."""
+        if 'derived_from' in edit_form:
+            raw = edit_form.get('derived_from') or ''
+        elif 'derivedFrom' in edit_form:
+            raw = edit_form.get('derivedFrom') or ''
+        else:
+            return None
+        new_val = raw.replace('\r\n', '\n').replace('\r', '\n').strip()
+        old_val = (run.get('derivedFrom') or '').strip()
+        if new_val == old_val:
+            return None
+        if not can_edit_derived:
+            return fail('only covering experts and the Steering Committee may edit or remove derivative attribution', 403)
+        if new_val and not (2 <= len(new_val) <= 1000):
+            return fail('derivative attribution must be between 2 and 1000 characters')
+        befores['derivedFrom'] = old_val[:300]
+        if new_val:
+            run['derivedFrom'] = new_val
+        else:
+            run.pop('derivedFrom', None)
+        changed.append('derivedFrom')
+        return None
+
     def _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores):
         """Validate and apply the run's authors revision, if supplied."""
         if 'authors' in edit_form:
@@ -2697,6 +2730,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                       str((run.get('metrics') or {}).get(field.split(':', 1)[1], '')
                           if field.startswith('metric:') else
                           {'authors': ', '.join(a['user'] for a in run.get('authors', [])),
+                           'derivedFrom': run.get('derivedFrom', ''),
                            'goal': ((run.get('category') or {}).get('goal', '')
                                     + ('/' + (run.get('category') or {}).get('sub')
                                        if (run.get('category') or {}).get('sub') else '')),
@@ -2732,7 +2766,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                     paths=[run_dir, 'edits.json', 'authors'])
 
     def _apply_edit_fields(edit_form, run, run_dir, run_id, user, is_author,
-                           is_expert, can_edit_authors, dry_run, changed, befores):
+                           is_expert, can_edit_authors, can_edit_derived, dry_run, changed, befores):
         """Apply requested run fields in order, stopping at the first invalid edit."""
         # Category change runs first so goalDescription, metrics, and duration
         # validate against the destination category in the same atomic revision.
@@ -2740,6 +2774,9 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if error is not None:
             return None, None, error
         error = _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores)
+        if error is not None:
+            return None, None, error
+        error = _edit_derived_from(edit_form, run, can_edit_derived, changed, befores)
         if error is not None:
             return None, None, error
         # Only what actually differs is a change (issue #38): the form sends
@@ -2822,7 +2859,8 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         is_expert = expert_covers(user, run['game'])
         is_comm = is_committee(user)
         can_edit_authors = is_author or is_comm or is_site_expert(user)
-        if not (is_author or is_expert or can_edit_authors):
+        can_edit_derived = is_expert or is_comm
+        if not (is_author or is_expert or can_edit_authors or can_edit_derived):
             return fail("only the run's authors, a covering expert, or the Steering Committee may edit it", 403)
         reason = (edit_form.get('reason') or '').strip()
         if not is_author and not (2 <= len(reason) <= 500):
@@ -2831,19 +2869,22 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         changed = []
         befores = {'emulator': run.get('contract', {}).get('emulator', '')}
         if not is_author and not is_expert:
-            # Steering Committee without a covering expert scope may revise the author list only.
-            allowed_keys = {'run', 'authors', 'reason', 'dry_run', 'key', 'user', 'expert', 'submitter'}
+            # Steering Committee without a covering expert scope may revise the author list and derivative attribution only.
+            allowed_keys = {'run', 'authors', 'derived_from', 'derivedFrom', 'reason', 'dry_run', 'key', 'user', 'expert', 'submitter'}
             extra_keys = [k for k in edit_form if k not in allowed_keys]
             if extra_keys or any(f.filename for f in request.files.values()):
-                return fail('without a covering expert scope, Steering Committee members may edit only the author list', 403)
+                return fail('without a covering expert scope, Steering Committee members may edit only the author list and derivative attribution', 403)
             error = _edit_authors(edit_form, run, run_dir, run_id, user, can_edit_authors, dry_run, changed, befores)
+            if error is not None:
+                return error
+            error = _edit_derived_from(edit_form, run, can_edit_derived, changed, befores)
             if error is not None:
                 return error
             notes = None
             deleted_files_to_remove, new_attachments = [], []
         else:
             notes, option, error = _apply_edit_fields(
-                edit_form, run, run_dir, run_id, user, is_author, is_expert, can_edit_authors, dry_run, changed, befores)
+                edit_form, run, run_dir, run_id, user, is_author, is_expert, can_edit_authors, can_edit_derived, dry_run, changed, befores)
             if error is not None:
                 return error
             deleted_files_to_remove, new_attachments, error = _edit_attachments(
@@ -2852,7 +2893,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
                 return error
         if not changed:
             return fail('nothing to change: every value sent already matches the '
-                        'record (send goal, authors, notes, emulator, completed, goalDescription, '
+                        'record (send goal, authors, derived_from, notes, emulator, completed, goalDescription, '
                         'encode, alternate encodes, attachments, or time)')
         # what this revision would void (the form asks before sending)
         preview = _preview_run_edit(run, changed, dry_run)
@@ -3000,6 +3041,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
             'expert': is_expert,
             'committee': is_comm,
             'authors': is_author or is_comm or (bool(who) and is_site_expert(who)),
+            'derivedFrom': is_expert or is_comm,
         }
         resp = jsonify({'ok': True, 'run': {k: v for k, v in run.items() if not k.startswith('_')},
                         'notes': notes, 'notesFormat': notefmt.CURRENT_FORMAT,

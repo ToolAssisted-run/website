@@ -1907,6 +1907,62 @@ img.blurhash-loaded {
   margin-bottom: 4px;
 }
 
+.derivedbox {
+  background: rgba(59, 130, 246, 0.07);
+  border: 2.5px solid rgba(59, 130, 246, 0.35);
+  border-left: 5px solid #2563eb;
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 0.88rem;
+  color: var(--ink);
+  margin-bottom: 20px;
+}
+
+.derivedbox > b {
+  display: block;
+  color: #1d4ed8;
+  margin-bottom: 6px;
+}
+
+.derivedbody p {
+  margin: 0 0 8px;
+}
+
+.derivedbody p:last-child {
+  margin-bottom: 0;
+}
+
+.derivedfoot {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+:root[data-theme="dark"] .derivedbox {
+  background: rgba(96, 165, 250, 0.08);
+  border-color: rgba(96, 165, 250, 0.35);
+  border-left-color: #60a5fa;
+}
+
+:root[data-theme="dark"] .derivedbox > b {
+  color: #93c5fd;
+}
+
+.au-others {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.derived-section {
+  margin-top: 12px;
+}
+
+.derived-section #s-derived-wrap {
+  margin-top: 8px;
+}
+
 .upheldchip {
   background: var(--diff-del-bg);
   border-color: var(--diff-del-border);

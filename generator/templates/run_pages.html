@@ -7,7 +7,7 @@
   <span class="chip">{{ cl }}</span>{{ state_chip(r) }}{% if open_case %}<span class="chip pendchip">Under dispute</span>{% endif %}
   <span class="visits" id="visitbadge" title="number of visits" hidden><svg class="eyeic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></svg>&nbsp;<span id="visitnum"></span></span></div>
   <h1>{{ g['title'] }}</h1>
-  <p class="authline">by {% for a in r['authors'] %}{% if not loop.first %} · {% endif %}{{ author_chip(a['user'], '../../') }}{% endfor %}</p>
+  <p class="authline">by {{ authors_html(r, '../../') }}</p>
   {% if r.get('goalDescription') %}<p class="gdesc">“{{ r['goalDescription'] }}”</p>{% endif %}</div>
   <div class="hbtns">
     <div class="likerow"><button id="likebtn" class="likestar" title="Like this run">
@@ -81,6 +81,11 @@
 </div>
 <div class="cols">
 <div class="main">
+  {% if r.get('derivedFrom') %}
+  <div class="derivedbox"><b>Derivative work</b>
+  <div class="derivedbody">{{ md_html(r['derivedFrom']) }}</div>
+  <p class="derivedfoot">The original authors of the source work did not co-submit this run. They are welcome to claim co-authorship or ask for their name to be removed under <a href="https://github.com/ToolAssisted-run/.github/blob/main/profile/README.md#4-terms-of-use">Terms 4.9</a>.</p></div>
+  {% endif %}
   {% if warns %}
   <div class="warnbox"><b>Content notes (disclosed by the author)</b>
   <div class="chips">{% for w in warns %}<span class="chip warnchip">{{ CW_LABELS.get(w, w) }}</span>{% endfor %}</div></div>

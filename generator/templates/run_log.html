@@ -7,7 +7,7 @@
   <div class="chips"><span class="chip">{{ systems[g['system']]['name'] }}</span>
   <span class="chip">{{ cl }}</span>{{ state_chip(r) }}{% if r.get('videoOnly') %}<span class="chip provchip" title="No input movie exists; the encode is the run">Video-only</span>{% endif %}</div>
   <h1>Log · {{ g['title'] }} ({{ r['id'] }})</h1>
-  <p class="authline">by {% for a in r['authors'] %}{% if not loop.first %} · {% endif %}{{ author_chip(a['user'], '../../../') }}{% endfor %}</p>
+  <p class="authline">by {{ authors_html(r, '../../../') }}</p>
   {% if r.get('goalDescription') %}<p class="gdesc">“{{ r['goalDescription'] }}”</p>{% endif %}
   <p class="rules fullw">Everything done to this run after it was archived: revisions, reports, disputes, and moderation actions. Every entry states who acted, when, and why. The full raw history lives in git and in the archive repository.</p>
   <p class="statline"><a href="../">← Back to run</a> · <a href="#edits">Edits ({{ totals.edits }})</a> · <a href="#reports">Reports ({{ totals.reports }})</a> · <a href="#cases">Cases ({{ totals.cases }})</a> · <a href="#moderation">Moderation ({{ totals.mods }})</a>{% if r_withdrawn %} · <a href="#withdrawn">Withdrawal</a>{% endif %} · <a href="#origin">Origin</a></p>

@@ -2683,6 +2683,39 @@ if (submitForm) {
 
     // the game picker: type to find, nothing rendered until you type, and
     // the way out is always offered ("Add a new game")
+    const derivedSection = document.getElementById('s-derived-section');
+    const derivedToggle = document.getElementById('s-derived-toggle');
+    const derivedWrap = document.getElementById('s-derived-wrap');
+    const derivedInput = document.getElementById('s-derived');
+    const derivedLock = document.getElementById('s-derived-lock');
+    let derivedReadOnly = false;
+    function derivedValid() {
+      if (!derivedToggle?.checked || derivedReadOnly) return true;
+      return (derivedInput?.value.trim().length ?? 0) >= 2;
+    }
+    function syncDerivedBox() {
+      if (!derivedToggle || !derivedWrap) return;
+      derivedWrap.hidden = !derivedToggle.checked;
+      if (derivedInput) {
+        derivedInput.disabled = derivedReadOnly || !derivedToggle.checked;
+        derivedInput.required = Boolean(
+          derivedToggle.checked && !derivedReadOnly
+        );
+      }
+    }
+    if (derivedToggle) {
+      derivedToggle.addEventListener('change', () => {
+        syncDerivedBox();
+        if (typeof paintPanels === 'function') paintPanels();
+      });
+    }
+    if (derivedInput) {
+      derivedInput.addEventListener('input', () => {
+        if (typeof paintPanels === 'function') paintPanels();
+      });
+    }
+    syncDerivedBox();
+
     // ---- the draft: what was typed survives a closed window. Saved to
     // this browser's localStorage on every change (never the movie file,
     // which browsers refuse to restore), restored on the next visit,
@@ -2762,6 +2795,11 @@ if (submitForm) {
             shaIns[i].dispatchEvent(new Event('input'));
           }
         });
+      }
+      if (!editRunId && derivedToggle && derivedInput && fields.derived_from) {
+        derivedToggle.checked = true;
+        derivedInput.value = String(fields.derived_from);
+        syncDerivedBox();
       }
       paintKind();
       // the rows are filled now: mark the one main_encode names
@@ -2855,7 +2893,8 @@ if (submitForm) {
           var run = j.run;
           const canEditRun = Boolean(editMay.author || editMay.expert);
           const canEditAuthors = Boolean(editMay.authors || editMay.author);
-          if (!(canEditRun || canEditAuthors)) {
+          const canEditDerived = Boolean(editMay.derivedFrom);
+          if (!(canEditRun || canEditAuthors || canEditDerived)) {
             byIdS('s-subtitle').textContent =
               'Only the authors of ' +
               editRunId +
@@ -2869,7 +2908,7 @@ if (submitForm) {
             ? ''
             : editMay.expert
               ? ' · expert mode'
-              : ' · committee mode (author list only)';
+              : ' · committee mode (authors & attribution)';
           byIdS('s-subtitle').textContent =
             editRunId +
             ' · ' +
@@ -2949,6 +2988,25 @@ if (submitForm) {
             pick.querySelectorAll('.authx').forEach(function (x) {
               x.disabled = true;
             });
+          }
+          if (derivedSection && derivedToggle && derivedInput) {
+            const existingDerived = (run.derivedFrom || '').trim();
+            derivedToggle.checked = Boolean(existingDerived);
+            derivedInput.value = existingDerived;
+            if (!canEditDerived) {
+              derivedReadOnly = true;
+              derivedToggle.disabled = true;
+              if (existingDerived) {
+                if (derivedLock) derivedLock.hidden = false;
+              } else {
+                derivedSection.hidden = true;
+              }
+            } else {
+              derivedReadOnly = false;
+              derivedToggle.disabled = false;
+              if (derivedLock) derivedLock.hidden = true;
+            }
+            syncDerivedBox();
           }
           var compInp = submitForm.querySelector('[name=completed]');
           if (compInp) {
@@ -3086,13 +3144,14 @@ if (submitForm) {
             }
           }
           paintKind();
-          if (!canEditRun && canEditAuthors) {
-            // Steering Committee without a covering expert scope edits only the author list.
+          if (!canEditRun && (canEditAuthors || canEditDerived)) {
+            // Steering Committee without a covering expert scope edits only the author list and derivative attribution.
             for (const ctrl of submitForm.querySelectorAll(
               'input, select, textarea, button'
             )) {
               if (
                 ctrl.closest('.authpick') ||
+                (canEditDerived && ctrl.closest('#s-derived-section')) ||
                 ctrl.name === 'reason' ||
                 ctrl.id === 's-submit' ||
                 ctrl.id === 's-clear'
@@ -3100,6 +3159,7 @@ if (submitForm) {
                 continue;
               ctrl.disabled = true;
             }
+            syncDerivedBox();
             movieWrap.hidden = true;
           }
           paintPanels();
@@ -3138,12 +3198,17 @@ if (submitForm) {
         editRunId &&
           editMay &&
           !(editMay.author || editMay.expert) &&
-          editMay.authors
+          (editMay.authors || editMay.derivedFrom)
       );
     }
     function panelWhy(step) {
       if (isAuthorsOnlyEdit()) {
-        if (step === 2) return 'name at least one author';
+        if (step === 2) {
+          if (!submitForm.querySelector('[name=authors]').value)
+            return 'name at least one author';
+          if (!derivedValid())
+            return 'describe the source work and original authors (at least 2 characters)';
+        }
         if (step === 6) return 'say why, publicly (at least 2 characters)';
         return '';
       }
@@ -3156,7 +3221,10 @@ if (submitForm) {
       if (step === 2)
         return document.getElementById('enc-status').className !== 'enc-good'
           ? 'the encode link is not valid'
-          : altsProblem() || 'name at least one author';
+          : altsProblem() ||
+              (!submitForm.querySelector('[name=authors]').value
+                ? 'name at least one author'
+                : 'describe the source work and original authors (at least 2 characters)');
       if (step === 3)
         return (
           movieInfo?.error ||
@@ -3186,7 +3254,10 @@ if (submitForm) {
     function panelDone(step) {
       if (isAuthorsOnlyEdit()) {
         if (step === 2)
-          return Boolean(submitForm.querySelector('[name=authors]').value);
+          return (
+            Boolean(submitForm.querySelector('[name=authors]').value) &&
+            derivedValid()
+          );
         if (step === 6)
           return (
             submitForm.querySelector('[name=reason]').value.trim().length >= 2
@@ -3205,7 +3276,8 @@ if (submitForm) {
         return (
           document.getElementById('enc-status').className === 'enc-good' &&
           !altsProblem() &&
-          !!submitForm.querySelector('[name=authors]').value
+          !!submitForm.querySelector('[name=authors]').value &&
+          derivedValid()
         );
       }
       if (step === 3) {
@@ -4056,6 +4128,7 @@ if (submitForm) {
         expertish = editMay.expert;
       const canEditRun = Boolean(editMay.author || editMay.expert);
       const canEditAuthors = Boolean(editMay.authors || editMay.author);
+      const canEditDerived = Boolean(editMay.derivedFrom);
       const pickedMovie = movieInput.files?.[0];
       const hasMovieUpload = Boolean(
         pickedMovie && (editMay.author || editMay.expert)
@@ -4093,6 +4166,11 @@ if (submitForm) {
           fd.append(
             'authors',
             submitForm.querySelector('[name=authors]').value
+          );
+        if (canEditDerived && derivedToggle && derivedInput)
+          fd.append(
+            'derived_from',
+            derivedToggle.checked ? derivedInput.value.trim() : ''
           );
         const why = submitForm.querySelector('[name=reason]').value.trim();
         if (why) fd.append('reason', why);
@@ -4178,7 +4256,7 @@ if (submitForm) {
       const liveReproductions = (run.reproductions || []).filter(
         (r) => !r.invalidated
       ).length;
-      const mayRevise = canEditRun || canEditAuthors;
+      const mayRevise = canEditRun || canEditAuthors || canEditDerived;
       function sendRevision() {
         const fd = revision(false);
         if (hasFileChanges) {

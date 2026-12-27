@@ -28,6 +28,7 @@ from model import (
 from render import (
     SHIPPED_ALT_THUMBS,
     SITE_URL,
+    authors_text,
     breadcrumb_ld,
     main_alternate,
     own_thumb_url,
@@ -327,7 +328,7 @@ for r in runs:
                    n_open_reports=len(act_data['openReports']),
                    act_data=act_data, like_data=like_data, needs_help=needs_help)
         crumb = tpl('run_pages_crumb.html', r=r, g=g).strip()
-        who = ', '.join(a['user'] for a in r['authors'])
+        who = authors_text(r)
         sysname = systems[g['system']]['name']
         secs = run_seconds(r)
         tu = thumb_url(r)

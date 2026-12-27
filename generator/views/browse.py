@@ -18,7 +18,7 @@ from model import (
     tool_family,
     visits_known,
 )
-from render import page, primary_metric_text, tpl
+from render import derived_tip, page, primary_metric_text, tpl
 
 # ---- browse page (client-side search / facets / sort) ----
 # each run's place in arrival order, newest first: the order of the home
@@ -59,6 +59,7 @@ for r in sorted(runs, key=lambda r: (board_date(r), r.get('submitted') or ''), r
         'groups': grps,
         'tool': tool_key,
         'authors': [a['user'] for a in r['authors']],
+        **({'derived': derived_tip(r)} if r.get('derivedFrom') else {}),
         'metric': mdef['label'],
         'result': mval,
         'resultUnit': munit,

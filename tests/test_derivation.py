@@ -853,6 +853,63 @@ def main():
             ck('no-metric video-only run page has no Time fact and clean SEO description',
                '<dt>Time</dt>' not in p364 and '— by Cy' not in p364, '')
 
+        # ---------------- derivative-work attribution (derivedFrom) ----------------
+        # A run built upon prior work carries free-text `derivedFrom`, appends
+        # "and others" everywhere authors render, and shows a prominent callout
+        # below the video player with linked URLs and the Terms 4.9 footer.
+        deriv_note = ('Built upon https://tasvideos.org/1234M by Bob and Carol '
+                      '(CC BY 2.0); AI-optimized final boss.')
+        deriv_runs = [
+            mkarchive.run_spec('M900375', game='nes/derived', goal='fastest',
+                               authors=['Ada'], frames=1500,
+                               derivedFrom=deriv_note,
+                               submitted=d(5) + 'T00:00:00Z', **ver(1)),
+            mkarchive.run_spec('M900376', game='nes/derived', goal='fastest',
+                               authors=['Dee'], frames=1600,
+                               derivedFrom='Based on M900375; new ending.',
+                               submitted=d(4) + 'T00:00:00Z'),
+            mkarchive.run_spec('M900377', game='nes/derived', goal='fastest',
+                               authors=['Ed'], frames=1700,
+                               submitted=d(3) + 'T00:00:00Z', **ver(2)),
+        ]
+        arch_df = mkarchive.make_archive(td / 'a9df', deriv_runs)
+        if VALIDATOR.exists():
+            vr = subprocess.run([sys.executable, str(VALIDATOR), str(arch_df)],
+                                capture_output=True, text=True)
+            ck('derivative archive validates cleanly', vr.returncode == 0, vr.stderr[-400:])
+        out_df = td / 'o9df'
+        r = build(arch_df, out_df)
+        ck('derivative build succeeds', r.returncode == 0, r.stderr[-400:])
+        if r.returncode == 0:
+            p375 = (out_df / 'runs/M900375/index.html').read_text(encoding='utf-8')
+            ck('derivative run page shows Derivative work callout with linked URL and Terms 4.9 footer',
+               'class="derivedbox"' in p375
+               and 'href="https://tasvideos.org/1234M"' in p375
+               and 'Terms 4.9' in p375
+               and 'did not co-submit this run' in p375, '')
+            ck('derivative run page appends "and others" in byline and title',
+               'class="au-others"' in p375 and 'Ada and others' in p375, '')
+            p377 = (out_df / 'runs/M900377/index.html').read_text(encoding='utf-8')
+            ck('regular run page omits Derivative work callout and "and others" on its own byline',
+               'class="derivedbox"' not in p377
+               and 'class="au-others"' not in p377
+               and 'Ed and others' not in p377, '')
+            g_df = (out_df / 'games/nes/derived/index.html').read_text(encoding='utf-8')
+            ck('game leaderboard appends "and others" with tooltip',
+               'class="au-others"' in g_df and 'AI-optimized final boss.' in g_df, '')
+            h_df = (out_df / 'index.html').read_text(encoding='utf-8')
+            ck('home card appends "and others" to author line',
+               '>Ada and others<' in h_df, '')
+            b_df = (out_df / 'browse/index.html').read_text(encoding='utf-8')
+            ck('browse index carries derivative marker',
+               '"derived"' in b_df and 'AI-optimized final boss.' in b_df, '')
+            s_df = (out_df / 'assets/search-index.json').read_text(encoding='utf-8')
+            ck('search index carries derivative marker',
+               '"df":' in s_df and 'AI-optimized final boss.' in s_df, '')
+            c_df = (out_df / 'contribute/index.html').read_text(encoding='utf-8')
+            ck('contribute worklist appends "and others" for pending derivative runs',
+               '>Dee and others<' in c_df, '')
+
         # ---------------- case resolution parity ----------------
         if ARCHIVIST.exists() and VALIDATOR.exists():
             a_fn = extract_function(ARCHIVIST, 'case_derived_status')
