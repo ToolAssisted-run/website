@@ -4,6 +4,7 @@ from config import ARCHIVE, OUT
 from model import (
     CLASSIC_METRICS,
     category_edits_by_game,
+    combo_iter,
     covering_experts,
     edits_of,
     games,
@@ -33,16 +34,6 @@ from render import (
 )
 
 # ---- game pages (leaderboards with category selector) ----
-def combo_iter(dims):
-    """Every leaderboard the game has, as lists of (dim, option, sub): the
-    cartesian combinations of dimension options, an option with
-    subcategories standing once per subcategory (sub is None otherwise)."""
-    combos = [[]]
-    for d in dims:
-        leaves = [(o, s) for o in d['options'] for s in (o.get('subcategories') or [None])]
-        combos = [c + [(d, o, s)] for c in combos for o, s in leaves]
-    return combos
-
 def leaf_key(o, s):
     return o['key'] + ('/' + s['key'] if s else '')
 

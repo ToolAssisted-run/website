@@ -523,9 +523,13 @@ chosen in the edit form through a search-as-you-type chips picker over
 `/api/search?kind=runs`, author- or expert-edited, presentation only so nothing
 is voided), then the same category in a different subcategory, the same game,
 the same group, the same system, then the site's most liked, most viewed and
-most recent. Within every computed bucket the verified come first, then the most
-liked, then the most recent; designated picks keep their designated order
-(`reel_for` in views/run_pages.py). On desktop viewports, the section sits in
+most recent. Computed buckets exclude obsoleted runs (any verified run beaten
+by a faster verified run on the same category board, and any pending run no
+faster than that board's verified leader), keeping the current fastest run of
+each category, unbeaten pending runs, and Unclassified runs; designated picks
+keep their designated order (`reel_for` in views/run_pages.py). Within every
+computed bucket the verified come first, then the most liked, then the most
+recent. On desktop viewports, the section sits in
 the space to the right of the video player in a vertical scrollable column
 (YouTube style) with compact horizontal cards; on mobile/tablet viewports, it
 wraps down below the player as a horizontal scrolling reel.

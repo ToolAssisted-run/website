@@ -3,8 +3,7 @@ import hashlib
 import json
 
 from config import OUT
-from model import archived_at, games, is_unclassified, nlikes, nvisits, runs, visits_known
-from views.game_pages import combo_iter, combo_section
+from model import archived_at, category_leaders, games, is_unclassified, nlikes, nvisits, runs, visits_known
 from render import (HOME_WALL_ROWS, SITE_URL, WALL_COLS, compose_wall, page,
                     run_card_html, tpl, wall_order, wall_slice)
 
@@ -72,17 +71,6 @@ def random_selection(all_runs, shown):
     if len(quiet) >= PICKS_SHARD:
         return scramble(quiet)
     return scramble(quiet) + scramble(loud)
-
-def category_leaders():
-    """The ids of the run each category board puts first, read with the game
-    pages' own ranking so the shelf and the boards cannot disagree."""
-    out = set()
-    for g in games.values():
-        for combo in combo_iter(g['categories']['dimensions']):
-            table = combo_section(g, combo)['table_runs']
-            if table:
-                out.add(table[0]['id'])
-    return out
 
 def movie_totals(all_runs):
     """The emulator readout over the hero: every frame and every rerecord in

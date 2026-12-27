@@ -19,6 +19,7 @@ from model import (
     is_unclassified,
     live,
     metric_value,
+    obsoleted_run_ids,
     run_metric_defs,
     run_seconds,
     runs,
@@ -68,8 +69,13 @@ def _bucket_order(cands):
     return sorted(c, key=is_ranked, reverse=True)
 
 
-# Pre-sort all buckets once in O(N log N) instead of re-sorting per run.
-_runs_ordered = _bucket_order(runs)
+# Pre-sort all computed buckets once in O(N log N) instead of re-sorting per
+# run. Computed buckets exclude obsoleted runs (slower entries in a category
+# that already has a faster verified leader); explicit author-designated
+# `related` picks read `_runs_by_id` and remain unfiltered.
+_obsoleted_ids = obsoleted_run_ids()
+_reel_runs = [r_ for r_ in runs if r_['id'] not in _obsoleted_ids]
+_runs_ordered = _bucket_order(_reel_runs)
 _runs_by_game = {}
 _runs_by_game_goal = {}
 _runs_by_group = {}
@@ -81,7 +87,7 @@ for r_ in _runs_ordered:
         _runs_by_group.setdefault(_gk, []).append(r_)
     _runs_by_system.setdefault(r_['game'].split('/')[0], []).append(r_)
 
-_rest_submitted = sorted(runs, key=lambda x: x.get('submitted') or '', reverse=True)
+_rest_submitted = sorted(_reel_runs, key=lambda x: x.get('submitted') or '', reverse=True)
 _fallback_liked = sorted(sorted(_rest_submitted, key=nlikes, reverse=True), key=is_ranked, reverse=True)
 _fallback_viewed = sorted(sorted(_rest_submitted, key=nvisits, reverse=True), key=is_ranked, reverse=True)
 _fallback_recent = sorted(_rest_submitted, key=is_ranked, reverse=True)

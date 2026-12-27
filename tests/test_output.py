@@ -398,6 +398,7 @@ def main():
             # labels and selector split accordingly, and only here
             mkarchive.run_spec('M900110', game='dos/subgame', goal='episode-1', sub='any',
                                frames=3000, authors=['Ada'],
+                               related=['M900129'],
                                status={'reproduced': 'none', 'verified': 'provisional'},
                                verifications=[{'user': 'Rep', 'date': '2026-02-09'}]),
             mkarchive.run_spec('M900111', game='dos/subgame', goal='episode-1', sub='100',
@@ -1244,11 +1245,29 @@ def main():
                'ccat cgoal' in card_ and 'Unclassified' not in card_, card_[:300])
 
         # ---------- you may also like ----------
+        def reel_ids(page_html):
+            sec = page_html.split('class="alsolike"', 1)[1].split('</section>', 1)[0]
+            return re.findall(r'class="card" href="\.\./(M\d+)/"', sec)
+
         reel_page = all_html[out / 'runs' / 'M900101' / 'index.html']
         ck('a run page carries the also-like reel', 'alsolike' in reel_page
            and 'You may also like' in reel_page, reel_page[:200])
         ck('the reel cards link a sibling run relative to the page',
            re.search(r'class="card" href="\.\./M\d+/"', reel_page) is not None)
+        r101_reel = reel_ids(reel_page)
+        ck('the reel skips pending runs beaten by the category leader (#130)',
+           'M900102' not in r101_reel and 'M900109' not in r101_reel
+           and 'M900105' in r101_reel and 'M900103' in r101_reel, str(r101_reel))
+        r120_reel = reel_ids(all_html[out / 'runs' / 'M900120' / 'index.html'])
+        obsolete_orphans = {f'M9001{20 + i}' for i in range(1, 10)}
+        ck('a category leader reel skips obsoleted verified runs (#130)',
+           not (set(r120_reel) & obsolete_orphans), str(r120_reel))
+        r125_reel = reel_ids(all_html[out / 'runs' / 'M900125' / 'index.html'])
+        ck('an obsoleted run reel recommends the current category leader, not other obsoleted runs (#130)',
+           'M900120' in r125_reel and not (set(r125_reel) & obsolete_orphans), str(r125_reel))
+        r110_reel = reel_ids(all_html[out / 'runs' / 'M900110' / 'index.html'])
+        ck('author-designated related picks still keep an explicitly chosen run (#130)',
+           r110_reel[:1] == ['M900129'], str(r110_reel))
         grp_page = all_html[out / 'groups' / 'test-family' / 'index.html']
         ck('a group page names only its own group experts with a segmented Group badge',
            'Experts:' in grp_page and 'authors/grp' in grp_page

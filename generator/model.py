@@ -522,6 +522,56 @@ def rank_key(r):
                      (0, v if m['better'] == 'lower' else -v))
     return (parts, r.get('submitted') or '9999-99-99', r['id'])
 
+def combo_iter(dims):
+    """Every leaderboard a game has, as lists of (dim, option, sub): the
+    cartesian combinations of dimension options, an option with
+    subcategories standing once per subcategory (sub is None otherwise)."""
+    combos = [[]]
+    for d in dims:
+        leaves = [(o, s) for o in d['options'] for s in (o.get('subcategories') or [None])]
+        combos = [c + [(d, o, s)] for c in combos for o, s in leaves]
+    return combos
+
+def _combo_runs(g, combo):
+    return [r for r in g['runs']
+            if not is_unclassified(r)
+            and all(r['category'].get(d['key']) == o['key']
+                    and (s is None or r['category'].get('sub') == s['key'])
+                    for d, o, s in combo)]
+
+def category_leaders():
+    """The ids of the run each category board puts first (the #1 ranked run
+    on each board, by rank_key), so game pages, home shelves and run sidebars
+    cannot disagree."""
+    out = set()
+    for g in games.values():
+        for combo in combo_iter(g['categories']['dimensions']):
+            ranked = [r for r in _combo_runs(g, combo) if is_ranked(r)]
+            if ranked:
+                out.add(min(ranked, key=rank_key)['id'])
+    return out
+
+def obsoleted_run_ids():
+    """The ids of runs beaten on their own category board by a faster verified
+    run: every non-leading verified run (slower authors and same-author
+    history alike) and any pending run no faster than the board's verified
+    leader. Unclassified runs have no board and are never obsoleted."""
+    out = set()
+    for g in games.values():
+        for combo in combo_iter(g['categories']['dimensions']):
+            board = _combo_runs(g, combo)
+            ranked = [r for r in board if is_ranked(r)]
+            if not ranked:
+                continue
+            leader = min(ranked, key=rank_key)
+            leader_metrics = rank_key(leader)[0]
+            for r in board:
+                if r['id'] == leader['id']:
+                    continue
+                if is_ranked(r) or rank_key(r)[0] >= leader_metrics:
+                    out.add(r['id'])
+    return out
+
 RUN_BY_ID = {r['id']: r for r in runs}
 
 def is_unclassified(r):
