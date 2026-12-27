@@ -2723,11 +2723,24 @@ if (submitForm) {
     var DRAFT_KEY = 'tar-submit-draft';
     var draftNote = document.getElementById('s-draftnote');
     var draftTimer = null;
+    function localTodayIso() {
+      const now = new Date();
+      return (
+        now.getFullYear() +
+        '-' +
+        String(now.getMonth() + 1).padStart(2, '0') +
+        '-' +
+        String(now.getDate()).padStart(2, '0')
+      );
+    }
+    let defaultCompletedDate = localTodayIso();
+    let draftSuspended = false;
+    let submitted = false;
     function draftFields() {
       // every named control except files, hidden plumbing and the consent
       // box (that one is signed each time); repeated names become arrays
       var out = {};
-      Array.prototype.forEach.call(submitForm.elements, function (e) {
+      Array.prototype.forEach.call(submitForm.elements || [], function (e) {
         if (
           !e.name ||
           e.type === 'file' ||
@@ -2742,6 +2755,8 @@ if (submitForm) {
           e.name === 'sub'
         )
           return;
+        if (e.name === 'derived_from' && e.disabled) return;
+        if (e.blank?.()) return;
         var v = e.type === 'checkbox' ? (e.checked ? e.value : '') : e.value;
         if (e.name in out) {
           if (!Array.isArray(out[e.name])) out[e.name] = [out[e.name]];
@@ -2822,22 +2837,33 @@ if (submitForm) {
     }
     let preserveOtherDraft = false;
     function saveDraft() {
-      if (editRunId || restoringDraft || preserveOtherDraft) return; // never clobber a draft mid-restore or another game's draft
+      if (
+        editRunId ||
+        restoringDraft ||
+        preserveOtherDraft ||
+        draftSuspended ||
+        submitted
+      )
+        return; // never clobber a draft mid-restore, another game's draft, a cleared form, or an archived run
       // an untouched form is not a draft: the author picker seeds your own
-      // name, which is no reason to claim one was saved
-      var fields = draftFields();
-      var typed =
+      // name and the completed date defaults to today
+      const fields = draftFields();
+      const typed = Boolean(
         gameSelect.value ||
-        Object.keys(fields).some(function (k) {
-          return (
-            k !== 'authors' &&
-            k !== 'goal_description' &&
-            [].concat(fields[k]).some(function (v) {
-              return v;
-            })
-          );
-        });
-      if (!typed) return;
+          Object.keys(fields).some((k) => {
+            if (k === 'authors') {
+              return Boolean(fields[k] && fields[k] !== (d.user || ''));
+            }
+            if (k === 'completed') {
+              return Boolean(fields[k] && fields[k] !== defaultCompletedDate);
+            }
+            return [].concat(fields[k]).some((v) => Boolean(v));
+          })
+      );
+      if (!typed) {
+        dropDraft();
+        return;
+      }
       var data = {
         t: new Date().toISOString(),
         game: gameSelect.value,
@@ -2857,10 +2883,15 @@ if (submitForm) {
       draftNote.textContent = 'Draft saved ' + stamp(data.t);
     }
     function dropDraft() {
+      if (draftTimer) {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+      }
       try {
         localStorage.removeItem(DRAFT_KEY);
-      } catch (e) {}
+      } catch (_e) {}
       draftNote.hidden = true;
+      draftNote.textContent = '';
     }
     // ---- edit mode: the record prefilled, every panel open, the game
     // fixed, category and subcategory the expert's alone, Save instead of
@@ -3567,6 +3598,7 @@ if (submitForm) {
     // the rows as a record or a draft has them, with the one marked main
     function altSet(entries) {
       altRows().forEach(function (row) {
+        clearTimeout(row.altTimer);
         row.remove();
       });
       (entries || []).forEach(altAdd);
@@ -3637,24 +3669,39 @@ if (submitForm) {
         need.textContent = why;
       }
     }
+    function scheduleDraft() {
+      if (
+        editRunId ||
+        restoringDraft ||
+        preserveOtherDraft ||
+        draftSuspended ||
+        submitted
+      )
+        return;
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(saveDraft, 300);
+    }
     submitForm.addEventListener('input', paintPanels);
     submitForm.addEventListener('change', paintPanels);
-    submitForm.addEventListener('input', function () {
-      clearTimeout(draftTimer);
-      draftTimer = setTimeout(saveDraft, 300);
-    });
-    submitForm.addEventListener('change', function () {
-      clearTimeout(draftTimer);
-      draftTimer = setTimeout(saveDraft, 300);
-    });
+    submitForm.addEventListener('input', scheduleDraft);
+    submitForm.addEventListener('change', scheduleDraft);
     window.addEventListener('pagehide', () => {
-      if (draftTimer) {
+      if (draftTimer && !draftSuspended && !submitted) {
         clearTimeout(draftTimer);
         draftTimer = null;
         saveDraft();
       }
     });
-    document.getElementById('s-clear').addEventListener('click', function () {
+    window.addEventListener('pageshow', (ev) => {
+      if (!ev?.persisted || editRunId) return;
+      if (submitted) {
+        submitted = false;
+        draftSuspended = false;
+        submitForm.hidden = false;
+        resetSubmitForm();
+      }
+    });
+    document.getElementById('s-clear').addEventListener('click', () => {
       if (
         !window.confirm(
           editRunId
@@ -3663,9 +3710,24 @@ if (submitForm) {
         )
       )
         return;
-      if (!editRunId) dropDraft(); // the draft belongs to a new run, not to this edit
-      submitFormDirty = false;
-      location.reload();
+      if (editRunId) {
+        submitFormDirty = false;
+        if (typeof submitForm.reset === 'function') submitForm.reset();
+        if (movieInput) movieInput.value = '';
+        location.reload();
+        return;
+      }
+      dropDraft();
+      submitted = false;
+      draftSuspended = false;
+      resetSubmitForm();
+      try {
+        const u = new URL(location.href);
+        if (u.searchParams.has('game')) {
+          u.searchParams.delete('game');
+          history.replaceState(null, '', u.pathname + u.search + u.hash);
+        }
+      } catch (_e) {}
     });
     function restoreDraft(forPresetGame) {
       var d = null;
@@ -3879,16 +3941,216 @@ if (submitForm) {
       }, 150);
     });
 
+    // live encode check: the thumbnail is derived from the encode, so the
+    // link is validated as it is typed — preview frame + green check
+    var encodeInput = document.getElementById('s-encode');
+    var encodeCheck = document.getElementById('enc-check');
+    var encodeThumb = document.getElementById('enc-thumb');
+    var encodeStatus = document.getElementById('enc-status');
+    // by id, never by class: 'button.btn' picks the FIRST such button in
+    // the form, which is Preview, so the encode check disabled Preview on
+    // load and left Submit ungated (the same mistake broke double-submit)
+    var submitBtn = document.getElementById('s-submit');
+    var encTimer = null;
+
+    function resetSubmitForm(opts) {
+      const keepMsg = Boolean(opts?.keepMsg);
+      const keepSent = Boolean(opts?.keepSent);
+      const prevSuspended = draftSuspended;
+      draftSuspended = true;
+      try {
+        if (draftTimer) {
+          clearTimeout(draftTimer);
+          draftTimer = null;
+        }
+        if (encTimer) {
+          clearTimeout(encTimer);
+          encTimer = null;
+        }
+        pendingDraft = null;
+        restoringDraft = false;
+        preserveOtherDraft = false;
+        submitFormDirty = false;
+        submitting = false;
+
+        if (typeof submitForm.reset === 'function') submitForm.reset();
+
+        // Panel 1: system, game, category, subcategory, unclassified
+        if (systemSelect) systemSelect.value = '';
+        if (newBox) newBox.hidden = true;
+        if (newName) newName.value = '';
+        if (newKey) newKey.textContent = 'the-system-name';
+        if (newMsg) {
+          newMsg.hidden = true;
+          newMsg.textContent = '';
+        }
+        gameSelect.value = '';
+        if (gameSearch) gameSearch.value = '';
+        if (gameList) {
+          gameList.hidden = true;
+          gameList.innerHTML = '';
+        }
+        if (gamePick) gamePick.hidden = false;
+        if (gameLocked) gameLocked.hidden = true;
+        curMetrics = null;
+        const createCategoryBtn = document.getElementById('s-createcat');
+        if (createCategoryBtn) {
+          createCategoryBtn.removeAttribute('href');
+          createCategoryBtn.setAttribute('aria-disabled', 'true');
+        }
+        const unclInput = submitForm.querySelector('[name=goal_description]');
+        if (unclInput) unclInput.value = '';
+        fillGoals([]);
+
+        // Panel 2: encodes, alternates, authors, derivative attribution, completed date
+        if (encodeInput) encodeInput.value = '';
+        encodeSeconds = null;
+        if (encodeCheck) encodeCheck.hidden = true;
+        if (encodeThumb) {
+          encodeThumb.hidden = true;
+          encodeThumb.removeAttribute('src');
+        }
+        if (encodeStatus) {
+          encodeStatus.textContent = '';
+          encodeStatus.className = '';
+        }
+        altSet([]);
+        const mainInp = altMainInput();
+        if (mainInp) mainInp.value = '';
+        const relatedInp = submitForm.querySelector('[name=related]');
+        if (relatedInp) relatedInp.value = '';
+        const pick = submitForm.querySelector('.authpick');
+        if (pick?.setAuthors) pick.setAuthors(d.user ? [d.user] : []);
+        const authSearch = pick?.querySelector('.authsearch');
+        if (authSearch) authSearch.value = '';
+        const authList = pick?.querySelector('.authlist');
+        if (authList) authList.hidden = true;
+        if (derivedToggle) derivedToggle.checked = false;
+        if (derivedInput) derivedInput.value = '';
+        derivedReadOnly = false;
+        if (derivedLock) derivedLock.hidden = true;
+        syncDerivedBox();
+        defaultCompletedDate = localTodayIso();
+        const completedInp = document.getElementById('s-completed');
+        if (completedInp) {
+          if (completedInp.fill) completedInp.fill(defaultCompletedDate);
+          else completedInp.value = defaultCompletedDate;
+        }
+
+        // Panel 3: movie file, tool/emulator, ROM/source files, attachments
+        movieReq++;
+        movieInfo = null;
+        movieChecking = false;
+        autoFrom = null;
+        autoFilled = {};
+        if (movieInput) {
+          movieInput.value = '';
+          if (Array.isArray(movieInput.files)) movieInput.files = [];
+        }
+        if (movieNote) {
+          movieNote.hidden = true;
+          movieNote.textContent = '';
+          movieNote.className = 'rules fullw';
+        }
+        setMovieMark('', '');
+        if (emuInput) emuInput.value = '';
+        if (emuPresetSel) emuPresetSel.value = '';
+        updateEmulatorAssistant('');
+        syncPresetFromInput();
+        if (fileRowsOf.submitform?.clear) fileRowsOf.submitform.clear();
+        stagedAttachments = [];
+        existingAttachments = [];
+        deletedAttachments = new Set();
+        replacedAttachments = new Map();
+        replaceTargetName = null;
+        if (attInput) attInput.value = '';
+        if (attReplaceInput) attReplaceInput.value = '';
+        setAttError(null);
+        renderAttachments();
+
+        // Panel 4: stated metrics and time
+        for (const seg of timeSegments) {
+          if (seg) seg.value = '';
+        }
+        if (timeField) timeField.value = '';
+        if (timeImportSel) timeImportSel.value = '';
+        if (encTimeWarn) encTimeWarn.hidden = true;
+        recordSeconds = null;
+        recordSecondsSource = null;
+        msUserEdited = false;
+        msActiveLead = '';
+        msActiveTrail = '';
+        hideMsPopup();
+        buildMetricFields();
+
+        // Panel 5: content warnings, notes, formatting dialogs, preview
+        for (const cb of submitForm.querySelectorAll(
+          'input[name=content_warnings]'
+        )) {
+          cb.checked = false;
+        }
+        const notesArea = submitForm.querySelector('[name=notes]');
+        if (notesArea) notesArea.value = '';
+        const nfLinkDlg = document.getElementById('nf-link-dialog');
+        if (nfLinkDlg) nfLinkDlg.hidden = true;
+        const nfTableDlg = document.getElementById('nf-table-dialog');
+        if (nfTableDlg) nfTableDlg.hidden = true;
+        previewed = false;
+        const pv = document.getElementById('s-preview');
+        if (pv) pv.hidden = true;
+        const pvPoster = document.getElementById('pv-poster');
+        if (pvPoster) pvPoster.hidden = true;
+        const pvThumb = document.getElementById('pv-thumb');
+        if (pvThumb) pvThumb.removeAttribute('src');
+        for (const id of ['pv-title', 'pv-chips', 'pv-authors', 'pv-notes']) {
+          const node = document.getElementById(id);
+          if (node) node.textContent = '';
+        }
+
+        // Panel 6: consent, reason, status, panel fold state
+        const consentCb = submitForm.querySelector('[name=consent]');
+        if (consentCb) consentCb.checked = false;
+        const reasonInp = submitForm.querySelector('[name=reason]');
+        if (reasonInp) reasonInp.value = '';
+        if (!keepSent && submitBtn) {
+          delete submitBtn.dataset.sent;
+          submitBtn.textContent = 'Submit';
+        }
+        if (!keepMsg && msg) {
+          msg.hidden = true;
+          msg.textContent = '';
+        }
+        revealed = { 1: true };
+        paintKind();
+        paintPanels();
+      } finally {
+        if (draftTimer) {
+          clearTimeout(draftTimer);
+          draftTimer = null;
+        }
+        draftSuspended = prevSuspended;
+      }
+    }
+
     // arriving from a game page: the context comes along, locked
     var presetGame = null;
     try {
       presetGame = new URLSearchParams(location.search).get('game');
     } catch (e) {}
+    draftSuspended = true;
     initAuthorPick(submitForm.querySelector('.authpick'), [d.user]);
     initEmulatorAssistant();
     // a draft restores when it belongs to this game (or no game was preset);
     // opening ?game=B never clobbers an existing draft saved for Game A.
     var restored = editRunId ? false : restoreDraft(presetGame);
+    let isHistoryNav = false;
+    try {
+      const navType = performance?.getEntriesByType?.('navigation')?.[0]?.type;
+      isHistoryNav = navType === 'reload' || navType === 'back_forward';
+    } catch (_e) {}
+    if (!editRunId && !restored && isHistoryNav) {
+      resetSubmitForm();
+    }
     if (!editRunId && presetGame && gameTitles[presetGame]) {
       if (!restored) pickGame(presetGame);
       gamePick.hidden = true;
@@ -3911,22 +4173,17 @@ if (submitForm) {
     // moves up to it too (the archivist takes any day that has begun
     // somewhere on Earth)
     if (!editRunId) {
-      var now = new Date();
-      var today =
-        now.getFullYear() +
-        '-' +
-        String(now.getMonth() + 1).padStart(2, '0') +
-        '-' +
-        String(now.getDate()).padStart(2, '0');
+      defaultCompletedDate = localTodayIso();
       var completedInp = document.getElementById('s-completed');
       if (completedInp && !completedInp.value) {
-        if (completedInp.fill) completedInp.fill(today);
-        else completedInp.value = today;
+        if (completedInp.fill) completedInp.fill(defaultCompletedDate);
+        else completedInp.value = defaultCompletedDate;
       }
       var completedCal = document.querySelector(
         '#s-completed-pick .datepick-native'
       );
-      if (completedCal && completedCal.max < today) completedCal.max = today;
+      if (completedCal && completedCal.max < defaultCompletedDate)
+        completedCal.max = defaultCompletedDate;
     }
     paintPanels();
     if (editRunId)
@@ -3934,17 +4191,6 @@ if (submitForm) {
         enterEditMode();
       }, 0); // once every handler below is wired
 
-    // live encode check: the thumbnail is derived from the encode, so the
-    // link is validated as it is typed — preview frame + green check
-    var encodeInput = document.getElementById('s-encode');
-    var encodeCheck = document.getElementById('enc-check');
-    var encodeThumb = document.getElementById('enc-thumb');
-    var encodeStatus = document.getElementById('enc-status');
-    // by id, never by class: 'button.btn' picks the FIRST such button in
-    // the form, which is Preview, so the encode check disabled Preview on
-    // load and left Submit ungated (the same mistake broke double-submit)
-    var submitBtn = document.getElementById('s-submit');
-    var encTimer = null;
     var encodeHosts = 'ENCODE_HOSTS'.split('|');
     function knownHost(u) {
       var m = /^https?:\/\/([^\/:?#]+)/i.exec((u || '').trim());
@@ -4017,6 +4263,7 @@ if (submitForm) {
           }
         })
         .catch(function () {
+          if (encodeInput.value.trim() !== asked) return;
           encodeStatus.textContent =
             '✗ could not reach the archivist to check the link';
           encodeStatus.className = 'enc-bad';
@@ -4028,6 +4275,11 @@ if (submitForm) {
       encTimer = setTimeout(checkEncode, 400);
     });
     checkEncode();
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    draftSuspended = false;
 
     // Map active attachment filenames to their raw archive URLs (or '#' for
     // staged/replaced local files) so live preview links match published pages.
@@ -4459,12 +4711,15 @@ if (submitForm) {
         submitting = false;
         if (submitBtn) submitBtn.textContent = 'Submit';
         if (res.ok && res.j.ok) {
+          submitted = true;
+          draftSuspended = true;
           if (submitBtn) {
             submitBtn.disabled = true;
             submitBtn.dataset.sent = '1';
           } // done: never offer it again
           submitFormDirty = false; // archived: nothing left to lose
           dropDraft();
+          resetSubmitForm({ keepMsg: true, keepSent: true });
           submitForm.hidden = true;
           var forumUrl = res.j.forum ? String(res.j.forum) : '';
           var runUrl = runPageUrl(res.j.id);

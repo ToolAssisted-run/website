@@ -105,7 +105,7 @@ const FEED = { feed: [ { post: {
   record: { text: 'Hello from the archive', createdAt: new Date().toISOString() },
 } } ] };
 
-process.on('unhandledRejection', (e) => calls.errors.push('unhandledRejection: ' + e));
+process.on('unhandledRejection', (e) => calls.errors.push('unhandledRejection: ' + (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e)));
 try {
   // the real, emitted module (app.js, or a page's own module importing it),
   // resolved and executed exactly as a browser's <script type="module"> would
@@ -207,7 +207,7 @@ function makeEl(s) {
     disabled: false, hidden: true, value: '', checked: false, files: [],
     textContent: s.text || (s.tag === 'script' ? '{}' : ''), style: {},
     dataset: Object.assign({}, s.dataset || {}), options: [],
-    selectedIndex: -1, selectionStart: 0, selectionEnd: 0, handlers: {},
+    selectedIndex: -1, selectionStart: 0, selectionEnd: 0, handlers: {}, children: [],
     classList: {
       _set(){ return new Set(e.className.split(/\s+/).filter(Boolean)); },
       add(...cs){ const set = this._set(); cs.forEach((c) => set.add(c)); e.className = [...set].join(' '); },
@@ -225,15 +225,18 @@ function makeEl(s) {
     addEventListener(type, fn){ (this.handlers[type] = this.handlers[type] || []).push(fn); },
     removeEventListener(){}, setAttribute(k, v){ this.dataset[k] = v; },
     getAttribute(k){ return this.dataset[k]; }, removeAttribute(){},
-    appendChild(c){ return c; }, prepend(){}, remove(){}, insertAdjacentHTML(){},
-    dispatchEvent(){},
+    appendChild(c){ this.children.push(c); return c; }, prepend(){}, remove(){}, insertAdjacentHTML(){}, insertAdjacentElement(){},
+    dispatchEvent(ev){
+      const t = ev && ev.type;
+      if (t && this.handlers[t]) this.handlers[t].forEach((fn) => fn(ev));
+    },
     parentNode: { replaceChild(){}, insertBefore(){} },
     closest(){ return null; }, focus(){ focusedElement = this; }, select(){}, submit(){}, scrollIntoView(){},
     setSelectionRange(start, end){ this.selectionStart = start; this.selectionEnd = end; },
     getBoundingClientRect(){ return { height: 400, width: 800, top: 0 }; },
     querySelector(sel){ return find(sel); }, querySelectorAll(sel){ return findAll(sel); },
     get innerHTML(){ return calls.html[this.id || this.name] || ''; },
-    set innerHTML(v){ calls.html[this.id || this.name] = v; },
+    set innerHTML(v){ calls.html[this.id || this.name] = v; if (!v) this.children = []; },
   };
   return e;
 }
@@ -301,22 +304,37 @@ global.document = {
   },
   addEventListener(){}, cookie: '',
 };
+const winHandlers = {};
+const lsMap = Object.assign({}, (session && session.__localStorage) || {});
+if (byId['submitform']) {
+  byId['submitform'].elements = els.filter((x) =>
+    x.tag === 'input' || x.tag === 'textarea' || x.tag === 'select' || x.tag === 'button');
+}
 global.window = {
   TAR: Object.assign({ api: 'https://forum.example/archivist', rel: '../', v: 'test' },
                      (session && session.__tar) || {}),
-  location: { pathname: '/submit/', href: 'https://toolassisted.run/submit/',
-              search: (session && session.__search) || '' },
+  location: { pathname: '/submit/', href: 'https://toolassisted.run/submit/' + ((session && session.__search) || ''),
+              search: (session && session.__search) || '', reload(){ calls.reloaded = (calls.reloaded || 0) + 1; } },
   matchMedia: () => ({ matches: false, addEventListener(){} }),
-  innerWidth: 1280, addEventListener(){},
-  localStorage: { getItem: () => null, setItem(){}, removeItem(){} },
+  innerWidth: 1280,
+  addEventListener(type, fn){ (winHandlers[type] = winHandlers[type] || []).push(fn); },
+  confirm: () => true,
+  localStorage: {
+    getItem: (k) => (Object.hasOwn(lsMap, k) ? lsMap[k] : null),
+    setItem(k, v){ lsMap[k] = String(v); },
+    removeItem(k){ delete lsMap[k]; },
+  },
   sessionStorage: { getItem: (k) => (k === 'tar-viewas' && session && session.__viewas) || null,
                     setItem(){}, removeItem(){} },
 };
 global.localStorage = window.localStorage;
 global.sessionStorage = window.sessionStorage;
 global.location = window.location;      // a browser has it bare, not only on window
-global.history = { replaceState(){}, pushState(){} };
+global.history = { replaceState(_s, _t, u){ calls.replacedUrl = u; }, pushState(){} };
 global.alert = () => {};
+if (session && Object.hasOwn(session, '__submitResp')) {
+  global.FormData = class { append(){} delete(){} };
+}
 // node 22 exposes navigator and crypto as getter-only globals
 Object.defineProperty(global, 'navigator', { value: { userAgent: 'node' }, configurable: true });
 Object.defineProperty(global, 'crypto', {
@@ -327,6 +345,9 @@ global.fetch = (url) => {
   if (session && session.__runRecord && String(url).includes('/api/run/record'))
     return Promise.resolve({ ok: true, status: 200,
       json: () => Promise.resolve(session.__runRecord) });
+  if (session && Object.hasOwn(session, '__submitResp') && String(url).includes('/api/submit'))
+    return Promise.resolve({ ok: true, status: 200,
+      json: () => Promise.resolve(session.__submitResp) });
   if (session && Object.hasOwn(session, '__encodeCheck') && String(url).includes('/api/encode/check')) {
     if (session.__encodeCheck === 'pending') return new Promise(() => {});
     return Promise.resolve({ ok: true, status: 200,
@@ -340,10 +361,17 @@ global.fetch = (url) => {
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(session) });
 };
 const realTimeout = setTimeout;
-global.setTimeout = (fn) => 0;          // never fire debounced work on its own
+let nextTid = 0;
+const pendingTimers = new Map();
+global.setTimeout = (fn) => {
+  const id = ++nextTid;
+  pendingTimers.set(id, fn);
+  return id;
+};          // never fire debounced work on its own
+global.clearTimeout = (id) => { pendingTimers.delete(id); };
 global.URLSearchParams = URLSearchParams;
 
-process.on('unhandledRejection', (e) => calls.errors.push('unhandledRejection: ' + e));
+process.on('unhandledRejection', (e) => calls.errors.push('unhandledRejection: ' + (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e)));
 try {
   // the real, emitted module the generator wired to this page (or app.js
   // alone, for a page with none of its own), resolved and executed exactly
@@ -354,10 +382,24 @@ try {
 }
 realTimeout(() => {                     // the page wires itself after the session probe
   const fire = (id, type, props = {}) => {
+    if (id === '__timers' && type === 'flush') {
+      const fns = [...pendingTimers.values()];
+      pendingTimers.clear();
+      fns.forEach((fn) => { try { fn(); } catch (e) { calls.errors.push('timer: ' + e.message); } });
+      return;
+    }
+    if (id === 'window') {
+      const ev = Object.assign({ type }, props);
+      (winHandlers[type] || []).forEach((fn) => {
+        try { fn(ev); } catch (e) { calls.errors.push('window ' + type + ': ' + e.message); }
+      });
+      return;
+    }
     const el = byId[id] || els.find((x) => x.name === id);
     if (!el) { calls.errors.push('no element ' + id); return; }
     if (props.nativeEdit) saveNativeEdit(el, snapshot(el));
     if (Object.hasOwn(props, 'value')) el.value = props.value;
+    if (Object.hasOwn(props, 'checked')) el.checked = props.checked;
     if (Object.hasOwn(props, 'files')) el.files = props.files;
     if (Object.hasOwn(props, 'selectionStart')) el.selectionStart = props.selectionStart;
     if (Object.hasOwn(props, 'selectionEnd')) el.selectionEnd = props.selectionEnd;
@@ -377,6 +419,9 @@ realTimeout(() => {                     // the page wires itself after the sessi
       el.handlers[type].forEach((fn) => fn(event));
       if (type === 'change' && el !== byId['submitform'] && byId['submitform'] && byId['submitform'].handlers.change) {
         byId['submitform'].handlers.change.forEach((fn) => fn(event));
+      }
+      if (type === 'input' && el !== byId['submitform'] && byId['submitform'] && byId['submitform'].handlers.input) {
+        byId['submitform'].handlers.input.forEach((fn) => fn(event));
       }
     }
     catch (e) { calls.errors.push('handler ' + id + ': ' + e.message); }
@@ -405,17 +450,28 @@ realTimeout(() => {                     // the page wires itself after the sessi
       }
     }
   };
-  JSON.parse(process.argv[4] || '[]').forEach(([id, type, props]) => fire(id, type, props || {}));
-  const emit = () => {
-    calls.state = {};
-    for (const e of els) if (e.id) calls.state[e.id] = {
-      disabled: e.disabled, hidden: e.hidden, textContent: e.textContent,
-      className: e.className, value: e.value,
-      selectionStart: e.selectionStart, selectionEnd: e.selectionEnd
+  (async () => {
+    for (const [id, type, props] of JSON.parse(process.argv[4] || '[]')) {
+      if (id === '__tick' && type === 'await') {
+        await new Promise((r) => realTimeout(r, 20));
+        continue;
+      }
+      fire(id, type, props || {});
+    }
+    const emit = () => {
+      calls.state = {};
+      for (const e of els) if (e.id) calls.state[e.id] = {
+        disabled: e.disabled, hidden: e.hidden, textContent: e.textContent,
+        className: e.className, value: e.value, checked: e.checked,
+        selectionStart: e.selectionStart, selectionEnd: e.selectionEnd
+      };
+      calls.localStorage = Object.assign({}, lsMap);
+      const mv = els.find((e) => e.name === 'movie');
+      calls.movieFilesLen = mv ? (mv.files || []).length : 0;
+      console.log(JSON.stringify(calls));
     };
-    console.log(JSON.stringify(calls));
-  };
-  realTimeout(emit, 50);
+    realTimeout(emit, 50);
+  })();
 }, 200);
 """
 
@@ -881,6 +937,146 @@ def main():
                'broken' in repro_cls and 'waiting' not in need_st.get('className', '').split()
                and 'movie file is empty' in need_st.get('textContent', ''),
                str({'p-repro': repro_cls, 's-need': need_st}))
+
+        # Untouched submit page must never create a phantom draft from auto-seeded
+        # defaults (current user in authors, today's completion date).
+        fresh_draft, err = run_real_page(
+            node, assets_dir, td, 'fresh-no-draft', sub_html, session,
+            events=[('__timers', 'flush'), ('window', 'pagehide')],
+            module='page-submit.js')
+        ck('fresh submit page saves no phantom draft when timers flush or page hides',
+           fresh_draft is not None and not fresh_draft['errors']
+           and 'tar-submit-draft' not in fresh_draft.get('localStorage', {}),
+           err or str((fresh_draft or {}).get('localStorage')))
+
+        # "Clear the form" resets every control in place, clears localStorage,
+        # cancels any pending draftTimer, and prevents pagehide from re-saving.
+        existing_draft = json.dumps({
+            't': '2026-12-27T12:00:00.000Z',
+            'game': 'nes/testgame',
+            'goal': 'fastest',
+            'sub': '',
+            'fields': {
+                'encode': 'https://youtu.be/dQw4w9WgXcQ',
+                'notes': 'stale notes',
+                'emulator': 'BizHawk 2.11',
+                'derived_from': 'Built upon https://tasvideos.org/1234M',
+            },
+        })
+        cleared, err = run_real_page(
+            node, assets_dir, td, 'clear-form', sub_html,
+            dict(
+                ready_steps,
+                __search='?game=nes/testgame',
+                __notes='stale notes',
+                __values={
+                    's-game': 'nes/testgame',
+                    's-gamesearch': 'NES · Test Game',
+                    's-encode': 'https://youtu.be/dQw4w9WgXcQ',
+                    's-emulator': 'BizHawk 2.11',
+                    's-derived': 'Built upon https://tasvideos.org/1234M',
+                    's-time': '01:02.345',
+                    't-m': '1',
+                    't-s': '2',
+                    't-ms': '345',
+                },
+                __localStorage={'tar-submit-draft': existing_draft},
+            ),
+            events=[
+                ('s-derived-toggle', 'change', {'checked': True}),
+                ('movie', 'change', {'files': [{'name': 'old.bk2', 'size': 1234}]}),
+                ('s-notes', 'input', {'value': 'edited just before clear'}),
+                ('s-clear', 'click'),
+                ('window', 'pagehide'),
+                ('__timers', 'flush'),
+            ],
+            module='page-submit.js')
+        ck('Clear the form runs without error',
+           cleared is not None and not cleared['errors'],
+           err or str((cleared or {}).get('errors')))
+        if cleared:
+            cst = cleared['state']
+            ck('Clear the form discards draft and blocks pagehide resurrection',
+               'tar-submit-draft' not in cleared.get('localStorage', {})
+               and cst.get('s-draftnote', {}).get('hidden') is True,
+               str({'ls': cleared.get('localStorage'), 'note': cst.get('s-draftnote')}))
+            ck('Clear the form wipes all inputs, movie file, derived work, and folds step 2',
+               cst.get('s-game', {}).get('value') == ''
+               and cst.get('s-gamesearch', {}).get('value') == ''
+               and cst.get('s-encode', {}).get('value') == ''
+               and cst.get('s-notes', {}).get('value') == ''
+               and cst.get('s-emulator', {}).get('value') == ''
+               and cst.get('s-derived', {}).get('value') == ''
+               and cst.get('s-derived-toggle', {}).get('checked') is False
+               and cst.get('s-time', {}).get('value') == ''
+               and cst.get('t-s', {}).get('value') == ''
+               and cleared.get('movieFilesLen') == 0
+               and 'folded' in cst.get('p-run', {}).get('className', '').split(),
+               str({k: cst.get(k) for k in ('s-game', 's-encode', 's-notes', 's-derived', 'p-run')}))
+
+        # Successful submit resets the form, drops the draft, and prevents
+        # pagehide/timers from persisting the submitted movie; bfcache back
+        # restores a fresh blank form.
+        submitted_res, err = run_real_page(
+            node, assets_dir, td, 'submit-clears-form', sub_html,
+            dict(
+                ready_steps,
+                __notes='submitted run notes',
+                __values={
+                    's-game': 'nes/testgame',
+                    's-encode': 'https://youtu.be/dQw4w9WgXcQ',
+                    's-emulator': 'BizHawk 2.11',
+                    's-time': '00:10.000',
+                    't-s': '10',
+                },
+                __localStorage={'tar-submit-draft': existing_draft},
+                __submitResp={'ok': True, 'id': 'M900999', 'serial': 1},
+            ),
+            events=[
+                ('movie', 'change', {'files': [{'name': 'submitted.bk2', 'size': 42}]}),
+                ('consent', 'change', {'checked': True}),
+                ('submitform', 'submit'),
+                ('__tick', 'await'),
+                ('window', 'pagehide'),
+                ('__timers', 'flush'),
+            ],
+            module='page-submit.js')
+        ck('successful submit runs without error',
+           submitted_res is not None and not submitted_res['errors'],
+           err or str((submitted_res or {}).get('errors')))
+        if submitted_res:
+            sst = submitted_res['state']
+            ck('successful submit wipes draft, form fields, and movie file without pagehide resurrection',
+               'tar-submit-draft' not in submitted_res.get('localStorage', {})
+               and sst.get('submitform', {}).get('hidden') is True
+               and sst.get('s-encode', {}).get('value') == ''
+               and sst.get('s-notes', {}).get('value') == ''
+               and sst.get('s-emulator', {}).get('value') == ''
+               and sst.get('s-time', {}).get('value') == ''
+               and submitted_res.get('movieFilesLen') == 0,
+               str({'ls': submitted_res.get('localStorage'), 'encode': sst.get('s-encode'),
+                    'notes': sst.get('s-notes'), 'mv': submitted_res.get('movieFilesLen')}))
+
+        bfcache_back, err = run_real_page(
+            node, assets_dir, td, 'submit-bfcache-back', sub_html,
+            dict(
+                ready_steps,
+                __notes='submitted run notes',
+                __values={'s-game': 'nes/testgame', 's-encode': 'https://youtu.be/dQw4w9WgXcQ'},
+                __submitResp={'ok': True, 'id': 'M900999', 'serial': 1},
+            ),
+            events=[
+                ('submitform', 'submit'),
+                ('__tick', 'await'),
+                ('window', 'pageshow', {'persisted': True}),
+            ],
+            module='page-submit.js')
+        ck('bfcache Back after submit unhides a clean blank form',
+           bfcache_back is not None and not bfcache_back['errors']
+           and bfcache_back['state'].get('submitform', {}).get('hidden') is False
+           and bfcache_back['state'].get('s-encode', {}).get('value') == ''
+           and bfcache_back['state'].get('s-notes', {}).get('value') == '',
+           err or str((bfcache_back or {}).get('errors') or (bfcache_back or {}).get('state', {}).get('submitform')))
 
         # a run page seen by a member who may contribute (page-run.js, the
         # module run_pages.py wires): the acts are folded away so the

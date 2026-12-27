@@ -1797,8 +1797,10 @@ archivist, module responsibilities). What matters designwise:
   blocked; "Draft saved <time>" shown; restored on the next visit while
   protecting an existing draft when a `?game=` link opens a different
   game, and without letting async goal fetches overwrite fields already
-  edited; dropped on a successful submit or by "Clear the form", which
-  asks first). Drafts older than 30 days are ignored.
+  edited; dropped and reset in place on a successful submit or by "Clear the
+  form", which asks first, with `autocomplete="off"` and reload/bfcache
+  cleanup so cleared or submitted inputs never persist). Drafts older than
+  30 days are ignored.
 - Every page ends in the shared footer (constitution links, site log, social
   icons as CSS masks).
 - **Static assets and media delivery**: every build generates cached
