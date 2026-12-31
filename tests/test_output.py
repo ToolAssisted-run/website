@@ -977,6 +977,19 @@ def main():
            and '"sub": "any"' in all_html[out / 'runs' / 'M900110' / 'index.html'])
         ck('a run page names the subcategory in its category',
            'episode 1 · any' in all_html[out / 'runs' / 'M900110' / 'index.html'])
+        ck('run page system and category chips link to the system page and category board',
+           '<a class="chip" href="../../systems/dos/"' in all_html[out / 'runs' / 'M900110' / 'index.html']
+           and '<a class="chip" href="../../games/dos/subgame/?cat=episode-1/any"' in all_html[out / 'runs' / 'M900110' / 'index.html'])
+        ck('run log system and category chips link cleanly from /logs/',
+           '<a class="chip" href="../../../systems/dos/"' in all_html[out / 'runs' / 'M900110' / 'logs' / 'index.html']
+           and '<a class="chip" href="../../../games/dos/subgame/?cat=episode-1/any"' in all_html[out / 'runs' / 'M900110' / 'logs' / 'index.html'])
+        ck('unclassified run page category chip links to #unclassified on the game page',
+           '<a class="chip" href="../../systems/nes/"' in all_html[out / 'runs' / 'M900103' / 'index.html']
+           and '<a class="chip" href="../../games/nes/testgame/#unclassified"' in all_html[out / 'runs' / 'M900103' / 'index.html'])
+        ck('game page links its system chip, anchors #unclassified, and supports ?cat= deep-links',
+           '<a class="chip" href="../../../systems/nes/"' in gpage_
+           and 'class="unclsect" id="unclassified"' in gpage_
+           and "new URLSearchParams(location.search).get('cat')" in subpage_)
         ck('games without subcategories show no subcategory row',
            'class="dimrow subrow"' not in all_html[out / 'games' / 'nes' / 'testgame' / 'index.html'])
         ck('the submit form carries the subcategory select, hidden until needed',

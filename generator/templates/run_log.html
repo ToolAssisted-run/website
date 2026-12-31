@@ -4,8 +4,8 @@
 <span class="chip{% if cls %} {{ cls }}{% endif %}">{{ label }}</span>
 {%- endmacro %}
 <header class="ghead"><div>
-  <div class="chips"><span class="chip">{{ systems[g['system']]['name'] }}</span>
-  <span class="chip">{{ cl }}</span>{{ state_chip(r) }}{% if r.get('videoOnly') %}<span class="chip provchip" title="No input movie exists; the encode is the run">Video-only</span>{% endif %}</div>
+  <div class="chips"><a class="chip" href="../../../systems/{{ g['system'] }}/" title="Explore {{ systems[g['system']]['name'] }} games and runs">{{ systems[g['system']]['name'] }}</a>
+  <a class="chip" href="{{ cat_href }}" title="Explore {{ g['title'] }} · {{ cl }} runs">{{ cl }}</a>{{ state_chip(r) }}{% if r.get('videoOnly') %}<span class="chip provchip" title="No input movie exists; the encode is the run">Video-only</span>{% endif %}</div>
   <h1>Log · {{ g['title'] }} ({{ r['id'] }})</h1>
   <p class="authline">by {{ authors_html(r, '../../../') }}</p>
   {% if r.get('goalDescription') %}<p class="gdesc">“{{ r['goalDescription'] }}”</p>{% endif %}

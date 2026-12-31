@@ -656,6 +656,22 @@ a {
   color: var(--muted);
 }
 
+a.chip {
+  text-decoration: none;
+  color: var(--ink);
+  transition:
+    border-color 120ms steps(2),
+    color 120ms steps(2),
+    background 120ms steps(2);
+}
+
+a.chip:hover,
+a.chip:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent-text);
+  background: rgba(34, 197, 94, 0.08);
+}
+
 .importedchip {
   background: rgba(139, 92, 246, 0.1);
   border-color: rgba(139, 92, 246, 0.45);

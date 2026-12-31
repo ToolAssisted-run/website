@@ -1712,7 +1712,11 @@ archivist, module responsibilities). What matters designwise:
   line, never a blurred shadow, and the press takes one frame. A key that is
   held stays down: the page you are on, a fold that is open, the playing
   encode. Sort, view and category selectors use flat `.dimopt` pills on one
-  level, with the active option highlighted in green. One that cannot be
+  level, with the active option highlighted in green; game pages accept
+  `?cat=<ckey>` (and `#unclassified`) to open directly on a category board
+  and keep `?cat=` updated on switch, while run, run-log, and game headers
+  link their system and category chips to `/systems/<system>/` and the
+  matching category board. One that cannot be
   pressed sits down too. Variants name their edge
   colour (`--edge`) and never their own shadow, so pressed and disabled look
   the same on all of them. A `<button>` and a link styled as one stand the

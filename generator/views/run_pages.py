@@ -2,6 +2,7 @@
 import datetime
 import hashlib
 import re
+from urllib.parse import quote
 import buildcache
 import providers  # noqa: E402  (config put archivist/ on the path)
 from config import ARCHIVE_RAW, OUT
@@ -155,9 +156,31 @@ REPORT_CHIPS = {
 }
 
 
+def _run_cat_href(r, g, rel):
+    """Link from a run page (or run log) to this run's category board on its game page."""
+    base = f'{rel}games/{g["key"]}/'
+    if is_unclassified(r):
+        return f'{base}#unclassified'
+    cat = r.get('category') or {}
+    parts = []
+    for d in (g.get('categories') or {}).get('dimensions', []):
+        k = cat.get(d['key'])
+        if not k:
+            return base
+        opt = next((o for o in d.get('options', []) if o['key'] == k), None)
+        if not opt:
+            return base
+        sub = cat.get('sub') if opt.get('subcategories') else None
+        parts.append(f'{k}/{sub}' if sub else k)
+    if not parts:
+        return base
+    return f'{base}?cat={quote("|".join(parts), safe="/")}'
+
+
 def render_run_log(r):
     g = r['_game']
     cl = cat_label(r)
+    cat_href = _run_cat_href(r, g, '../../../')
     rel_out = f'runs/{r["id"]}/logs/index.html'
     seo_path = f'runs/{r["id"]}/logs/'
     r_edits_raw = edits_of.get(('run', r['id']), [])
@@ -168,6 +191,7 @@ def render_run_log(r):
         g['system'],
         g['key'],
         cl,
+        cat_href,
         r_edits_raw,
     ])
 
@@ -206,7 +230,7 @@ def render_run_log(r):
             'cases': len(r_cases),
             'mods': len(r_mods),
         }
-        body = tpl('run_log.html', r=r, g=g, cl=cl,
+        body = tpl('run_log.html', r=r, g=g, cl=cl, cat_href=cat_href,
                    r_edits=r_edits, r_reports=r_reports, r_cases=r_cases,
                    r_mods=r_mods, r_withdrawn=r_withdrawn, totals=totals,
                    REPORT_LABELS=REPORT_LABELS, REPORT_CHIPS=REPORT_CHIPS)
@@ -322,7 +346,9 @@ for r in runs:
         like_data = {'run': r['id'],
                      'authors': [canon(a['user']) for a in r['authors']],
                      'likes': [l['user'].lower() for l in r.get('likes', [])]}
-        body = tpl('run_pages.html', r=r, g=g, t=t, cl=cl, rs=rs, vs=vs, enc=enc, enc_url=enc_url,
+        body = tpl('run_pages.html', r=r, g=g, t=t, cl=cl,
+                   cat_href=_run_cat_href(r, g, '../../'),
+                   rs=rs, vs=vs, enc=enc, enc_url=enc_url,
                    encs=run_encodes(r),
                    reel=reel,
                    pv=pv, warns=warns, files=files, imported=imported, is_leg=is_leg,

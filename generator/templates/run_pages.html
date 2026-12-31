@@ -3,8 +3,8 @@
 {% from '_run_pages.html' import act_row, roster_acts, case_box, nmembers %}
 {% from '_filerows.html' import file_rows %}
 <header class="ghead"><div>
-  <div class="chips"><span class="chip">{{ systems[g['system']]['name'] }}</span>
-  <span class="chip">{{ cl }}</span>{{ state_chip(r) }}{% if open_case %}<span class="chip pendchip">Under dispute</span>{% endif %}
+  <div class="chips"><a class="chip" href="../../systems/{{ g['system'] }}/" title="Explore {{ systems[g['system']]['name'] }} games and runs">{{ systems[g['system']]['name'] }}</a>
+  <a class="chip" href="{{ cat_href }}" title="Explore {{ g['title'] }} · {{ cl }} runs">{{ cl }}</a>{{ state_chip(r) }}{% if open_case %}<span class="chip pendchip">Under dispute</span>{% endif %}
   <span class="visits" id="visitbadge" title="number of visits" hidden><svg class="eyeic" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/></svg>&nbsp;<span id="visitnum"></span></span></div>
   <h1>{{ g['title'] }}</h1>
   <p class="authline">by {{ authors_html(r, '../../') }}</p>
