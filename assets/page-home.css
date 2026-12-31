@@ -400,6 +400,7 @@ a.stat .starglyph {
 .hrow .thumb .sys,
 .hrow .cfoot .versm,
 .hrow .cfoot .unclsm,
+.hrow .cfoot .unvsm,
 .hrow .cfoot .pendsm {
   position: absolute;
   top: 8px;
@@ -420,12 +421,17 @@ a.stat .starglyph {
 
 .hrow .cfoot .versm,
 .hrow .cfoot .unclsm,
+.hrow .cfoot .unvsm,
 .hrow .cfoot .pendsm {
   right: 8px;
 }
 
 .hrow .cfoot .versm {
   color: #4ade80;
+}
+
+.hrow .cfoot .unvsm {
+  color: #f87171;
 }
 
 .hrow .cfoot .unclsm,

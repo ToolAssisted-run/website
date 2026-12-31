@@ -87,6 +87,20 @@
 {% endfor %}
 </tbody></table></div>
 {% endif %}
+{% if c.unverified %}
+<details class="secfold menufold"><summary class="unvsum">Unverified: failed verification ({{ c.unverified|length }})</summary>
+<div class="tblwrap"><table><thead><tr><th class="rank"></th><th>Author</th><th class="num">Frames</th>{% for m in c.mdefs %}<th class="num">{{ m.label }}</th>{% endfor %}<th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
+{% for r in c.unverified %}
+<tr {{ row.row_href(r, rel) }}><td class="rank">·</td><td>{{ row.authors(r, rel) }}</td>
+{{ row.frames_cell(r, rel) }}
+{{ row.metric_cells(r, c.mdefs) }}
+{{ row.stars_cell(r) }}
+{{ run_date_cell(r) }}
+{{ row.state_cells(r) }}</tr>
+{% endfor %}
+</tbody></table></div>
+</details>
+{% endif %}
 {% if c.history %}
 <details class="secfold menufold"><summary>History: earlier runs superseded by the same authors</summary>
 <div class="tblwrap"><table class="sortable paginated" data-pagesize-key="game-history" data-item-label="historical run"><thead><tr><th class="rank"></th><th>Author</th><th class="num">Frames</th><th class="num">Behind</th><th class="num"><span class="starglyph">★</span></th><th>Date</th><th class="ctr">Repro</th><th class="ctr">Verified</th></tr></thead><tbody>
@@ -216,7 +230,7 @@ its own. Never verified; ranked purely by ★ likes.</p>
 </script>
 {% endif %}
 
-<p class="legend">{{ FULL_TICK }} verified &nbsp; {{ NONE_TICK }} pending</p>
+<p class="legend">{{ FULL_TICK }} verified &nbsp; {{ NONE_TICK }} pending &nbsp; {{ FAIL_TICK }} unverified</p>
 {# deletion (public reason, runs deleted with the game) is the one
    removal mechanism; the old ask-then-decide request flow is retired #}
 <script type="application/json" id="gameactdata">{{ json_blob(gameact_data) }}</script>

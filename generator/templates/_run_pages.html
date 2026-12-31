@@ -12,9 +12,9 @@
 {# kind: 'repro' (markdown notes, ending screenshot, emulator), 'verify' (inline notes) #}
 {% macro act_row(r, act, kind) %}
 {% set inv = act.get('invalidated') %}
-<div class="act{% if inv %} invalid{% endif %}"><div class="acthead">{{ member_chip(act['user'], '../../') }}<span class="actmeta">
+<div class="act{% if inv %} invalid{% endif %}{% if kind == 'verify' and act.get('failed') %} act-unv{% endif %}"><div class="acthead">{{ member_chip(act['user'], '../../') }}{% if kind == 'verify' and act.get('failed') %} <span class="chip unvchip">Unverified</span>{% endif %}<span class="actmeta">
 {%- if kind == 'repro' %}{{ [format_date(act.get('date')) or '', act.get('emulator') or '']|select|join(' · ') }}{% if inv and inv.get('cause') == 'edit' %} · <b class="obsolete">Obsoleted</b>{% endif %}
-{%- else %}{{ format_date(act.get('date')) or '' }}{% endif %}</span></div>
+{%- else %}{{ format_date(act.get('date')) or '' }}{% if inv and inv.get('cause') == 'edit' %} · <b class="obsolete">Obsoleted</b>{% endif %}{% endif %}</span></div>
 {% if act.get('notes') %}
 {% if kind == 'repro' %}
 {# a reproducer's notes are a how-to for the next reproducer:

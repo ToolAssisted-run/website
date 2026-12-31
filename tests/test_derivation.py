@@ -20,6 +20,7 @@ import os
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -914,6 +915,114 @@ def main():
             c_df = (out_df / 'contribute/index.html').read_text(encoding='utf-8')
             ck('contribute worklist appends "and others" for pending derivative runs',
                '>Dee and others<' in c_df, '')
+
+        # ---------------- unverified (expert failed verification, #132) ----------------
+        unv_runs = [
+            mkarchive.run_spec('M900380', game='nes/unvtest', frames=1000, authors=['Ada'],
+                               submitted='2026-08-01',
+                               status={'reproduced': 'none', 'verified': 'provisional'},
+                               verifications=[{'user': 'Ver', 'date': '2026-08-02'}]),
+            mkarchive.run_spec('M900381', game='nes/unvtest', frames=900, authors=['Bo'],
+                               submitted='2026-08-03',
+                               status={'reproduced': 'none', 'verified': 'none'}),
+            mkarchive.run_spec('M900382', game='nes/unvtest', frames=800, authors=['Cy'],
+                               submitted='2026-08-10',
+                               status={'reproduced': 'none', 'verified': 'unverified'},
+                               verifications=[{'user': 'Exp', 'date': '2026-08-15',
+                                               'expert': True, 'failed': True,
+                                               'notes': 'In-game timer jumps forward in multiple places.'}],
+                               likes=[{'user': 'Fan1', 'date': '2026-08-11'},
+                                      {'user': 'Fan2', 'date': '2026-08-12'}]),
+        ]
+        arch_unv = mkarchive.make_archive(td / 'a9unv', unv_runs)
+        if VALIDATOR.exists():
+            shutil.copy2(VALIDATOR, arch_unv / 'validate.py')
+            if (ARCHIVE / 'schema').is_dir():
+                shutil.copytree(ARCHIVE / 'schema', arch_unv / 'schema', dirs_exist_ok=True)
+            vr = subprocess.run([sys.executable, str(arch_unv / 'validate.py')],
+                                capture_output=True, text=True)
+            ck('unverified archive validates cleanly', vr.returncode == 0, vr.stdout[-400:] + vr.stderr[-400:])
+            # Validator negatives for failed verifications
+            rj382 = arch_unv / 'games/nes/unvtest/runs/M900382/run.json'
+            orig382 = rj382.read_text(encoding='utf-8')
+            for label, mutate in [
+                ('non-expert failed verification rejected',
+                 lambda d: d['verifications'][0].pop('expert', None)),
+                ('blank-reason failed verification rejected',
+                 lambda d: d['verifications'][0].__setitem__('notes', ' ')),
+                ('status mismatch on failed verification rejected',
+                 lambda d: d['status'].__setitem__('verified', 'none')),
+                ('coexisting live fail and live pass rejected',
+                 lambda d: d['verifications'].append({'user': 'Ver', 'date': '2026-08-16'})),
+            ]:
+                bad = json.loads(orig382)
+                mutate(bad)
+                rj382.write_text(json.dumps(bad, indent=1), encoding='utf-8')
+                vr_bad = subprocess.run([sys.executable, str(arch_unv / 'validate.py')],
+                                        capture_output=True, text=True)
+                ck(label, vr_bad.returncode != 0, vr_bad.stdout[-200:])
+            rj382.write_text(orig382, encoding='utf-8')
+        vfile_unv = td / 'visits_unv.json'
+        vfile_unv.write_text(json.dumps({'M900380': 10, 'M900381': 20, 'M900382': 999}), encoding='utf-8')
+        out_unv = td / 'o9unv'
+        os.environ['SITE_VISITS_FILE'] = str(vfile_unv)
+        try:
+            r = build(arch_unv, out_unv)
+        finally:
+            os.environ.pop('SITE_VISITS_FILE', None)
+        ck('unverified build succeeds', r.returncode == 0, r.stderr[-400:])
+        if r.returncode == 0:
+            p382 = (out_unv / 'runs/M900382/index.html').read_text(encoding='utf-8')
+            ck('unverified run page shows red Unverified chip, callout box, fail tick, and no Contribute CTA',
+               'class="chip unvchip">Unverified<' in p382
+               and 'class="unvbox"' in p382
+               and 'In-game timer jumps forward in multiple places.' in p382
+               and 'class="tick fail"' in p382
+               and 'id="f-unverify"' in p382
+               and 'This run needs help: Contribute' not in p382, '')
+            g_unv = (out_unv / 'games/nes/unvtest/index.html').read_text(encoding='utf-8')
+            ranked_part, _, rest_part = g_unv.partition('Pending: awaiting verification')
+            pend_part, _, unv_part = rest_part.partition('Unverified: failed verification')
+            ck('game page keeps unverified run out of Ranked and Pending and puts it in its own Unverified fold',
+               'M900380' in rows_of(ranked_part)
+               and 'M900382' not in rows_of(ranked_part)
+               and 'M900381' in rows_of(pend_part)
+               and 'M900382' not in rows_of(pend_part)
+               and 'M900382' in rows_of(unv_part)
+               and 'class="tick fail"' in unv_part, '')
+            # Game with no pending and no unverified runs omits both sections
+            g_clean = (out_df / 'games/nes/derived/index.html').read_text(encoding='utf-8')
+            ck('game page omits Unverified section when there are no unverified runs',
+               'Unverified: failed verification' not in g_clean, '')
+            h_unv = (out_unv / 'index.html').read_text(encoding='utf-8')
+            pick_files = ''.join(p.read_text(encoding='utf-8')
+                                 for p in (out_unv / 'assets/picks').glob('*.json'))
+            shelf_files = ''.join(p.read_text(encoding='utf-8')
+                                  for p in (out_unv / 'assets/shelves').rglob('*.json'))
+            ck('front page excludes unverified run under all criteria (fresh, liked, viewed, picks, shelves)',
+               'M900382' not in h_unv
+               and 'M900382' not in pick_files
+               and 'M900382' not in shelf_files
+               and 'M900380' in h_unv, '')
+            c_unv = (out_unv / 'contribute/index.html').read_text(encoding='utf-8')
+            ck('contribute worklist excludes unverified run from verification and reproduction queues',
+               'M900381' in c_unv and 'href="../runs/M900382/"' not in c_unv.split('Latest contributions')[0], '')
+            b_unv = (out_unv / 'browse/index.html').read_text(encoding='utf-8')
+            ck('browse page carries unverified state and filter option',
+               '<option value="unverified">Unverified</option>' in b_unv
+               and '"state": "unverified"' in b_unv, '')
+            s_unv = (out_unv / 'assets/search-index.json').read_text(encoding='utf-8')
+            ck('search index carries unverified state',
+               '"M900382"' in s_unv and '"unverified"' in s_unv, '')
+            exp_prof = (out_unv / 'authors/exp/index.html').read_text(encoding='utf-8')
+            cy_prof = (out_unv / 'authors/cy/index.html').read_text(encoding='utf-8')
+            # Submitted 2026-08-10, failed verified 2026-08-15 -> 50 + 5 = 55 curation points
+            ck('expert receives full verification points for failed verification',
+               'first verification (unverified)' in exp_prof and '+55' in exp_prof, '')
+            ck('author does not receive run-verified bonus for failed verification and sees unverified news',
+               'your run was verified' not in cy_prof
+               and 'class="newsico unverified"' in cy_prof
+               and 'class="tick fail"' in cy_prof, '')
 
         # ---------------- case resolution parity ----------------
         if ARCHIVIST.exists() and VALIDATOR.exists():

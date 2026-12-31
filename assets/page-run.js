@@ -67,11 +67,26 @@ if (actDataEl && runData) {
         pend.textContent = 'Verified';
       }
     }
+    function markUnverifiedChip() {
+      const chip = document.querySelector(
+        '.ghead .chips .pendchip, .ghead .chips .verchip'
+      );
+      if (
+        chip &&
+        (chip.textContent.trim() === 'Pending' ||
+          chip.textContent.trim() === 'Verified')
+      ) {
+        chip.classList.remove('pendchip', 'verchip');
+        chip.classList.add('unvchip');
+        chip.textContent = 'Unverified';
+      }
+    }
     const runMut = readRunMutation(runData.run);
     if (runMut) {
       const staleKeys = [];
       if (runMut.verified && myName && runData.verified.indexOf(myName) >= 0)
         staleKeys.push('verified');
+      if (runMut.unverified && runData.unverified) staleKeys.push('unverified');
       if (
         runMut.reproduced &&
         myName &&
@@ -79,7 +94,13 @@ if (actDataEl && runData) {
       )
         staleKeys.push('reproduced');
       if (staleKeys.length) clearRunMutation(runData.run, staleKeys);
-      if (runMut.verified && myName && runData.verified.indexOf(myName) < 0)
+      if (runMut.unverified && !runData.unverified) markUnverifiedChip();
+      else if (
+        runMut.verified &&
+        !runData.unverified &&
+        myName &&
+        runData.verified.indexOf(myName) < 0
+      )
         upgradePendingChip();
     }
     function arm(id, path, prefill) {
@@ -120,6 +141,11 @@ if (actDataEl && runData) {
               if (id === 'f-verify') {
                 upgradePendingChip();
                 recordRunMutation(runData.run, { verified: true });
+              } else if (id === 'f-unverify') {
+                markUnverifiedChip();
+                const verifyWrap = document.getElementById('f-verify-wrap');
+                if (verifyWrap) verifyWrap.hidden = true;
+                recordRunMutation(runData.run, { unverified: true });
               } else if (id === 'f-repro') {
                 recordRunMutation(runData.run, { reproduced: true });
               } else if (id === 'f-withdraw') {
@@ -202,10 +228,19 @@ if (actDataEl && runData) {
       }
       if (
         runData.hasEncode &&
+        !runData.unverified &&
+        !runMut?.unverified &&
         runData.verified.indexOf(myName) < 0 &&
         !runMut?.verified
       )
         arm('f-verify', '/api/verify');
+      if (
+        isExpert &&
+        runData.hasEncode &&
+        !runData.unverified &&
+        !runMut?.unverified
+      )
+        arm('f-unverify', '/api/verify');
       if (runData.openCase) {
         if (
           runData.openCase.verifiers.indexOf(myName) >= 0 &&
@@ -281,11 +316,17 @@ if (actDataEl && runData) {
         });
       });
       if (invalidateSelect && options.length) {
+        const failedWho = (runData.failedVerifier || '').toLowerCase();
         options.forEach(function (o, i) {
           var opt = document.createElement('option');
           opt.value = o.name;
           opt.dataset.kind = o.kind;
-          opt.textContent = o.kind + ' by ' + o.name;
+          const isFailed =
+            o.kind === 'verification' &&
+            failedWho &&
+            o.name.toLowerCase() === failedWho;
+          opt.textContent =
+            (isFailed ? 'failed verification' : o.kind) + ' by ' + o.name;
           invalidateSelect.appendChild(opt);
         });
         var kindField = document.getElementById('inv-kind');

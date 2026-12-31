@@ -132,17 +132,21 @@ def sync_status(r):
 
     Verification is the ranking gate (rule change 2026-08-19): a community
     verification makes a run provisional, which ranks; a covering expert's
-    verification makes it confirmed, which is permanent. Reproduction remains
+    verification makes it confirmed, which is permanent; a covering expert's
+    failed verification marks it unverified (unranked). Reproduction remains
     a recorded, paid act of assurance, and gates nothing.
     """
     if r.get('status', {}).get('reproduced') == 'imported':
         return
     live_r = [a for a in r.get('reproductions', []) if not a.get('invalidated')]
     live_v = [a for a in r.get('verifications', []) if not a.get('invalidated')]
+    live_fail = [a for a in live_v if a.get('failed')]
+    live_pass = [a for a in live_v if not a.get('failed')]
     if not r.get('videoOnly'):
         r['status']['reproduced'] = 'community' if live_r else 'none'
-    r['status']['verified'] = ('confirmed' if any(a.get('expert') for a in live_v) else
-                               'provisional' if live_v else 'none')
+    r['status']['verified'] = ('unverified' if live_fail else
+                               'confirmed' if any(a.get('expert') for a in live_pass) else
+                               'provisional' if live_pass else 'none')
 
 # Mtime-cached read-only JSON snapshots for hot governance/taxonomy files.
 # Callers that mutate documents (save_groups, append_role_event, etc.) still

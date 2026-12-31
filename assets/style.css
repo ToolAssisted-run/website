@@ -14,6 +14,7 @@
   --accent-text: #15803d;
   --info-text: #1d4ed8;
   --warn-text: #b45309;
+  --danger-text: #dc2626;
   --role-committee: #15803d;
   --role-expert: #c2410c;
   --role-contrib: #0f766e;
@@ -45,6 +46,7 @@
     --accent-text: #4ade80;
     --info-text: #60a5fa;
     --warn-text: #fbbf24;
+    --danger-text: #f87171;
     --role-committee: #4ade80;
     --role-expert: #fb923c;
     --role-contrib: #2dd4bf;
@@ -75,6 +77,7 @@
   --accent-text: #4ade80;
   --info-text: #60a5fa;
   --warn-text: #fbbf24;
+  --danger-text: #f87171;
   --role-committee: #4ade80;
   --role-expert: #fb923c;
   --role-contrib: #2dd4bf;
@@ -686,6 +689,13 @@ a.chip:focus-visible {
   font-weight: 700;
 }
 
+.unvchip {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.45);
+  color: var(--danger-text);
+  font-weight: 700;
+}
+
 .verchip {
   background: rgba(34, 197, 94, 0.1);
   border-color: rgba(34, 197, 94, 0.5);
@@ -725,6 +735,11 @@ a.chip:focus-visible {
 .tick.full {
   background: var(--accent);
   color: #04140a;
+}
+
+.tick.fail {
+  background: #dc2626;
+  color: #fff;
 }
 
 .tick.prov {
@@ -1790,6 +1805,11 @@ img.blurhash-loaded {
   font-weight: 700;
 }
 
+.unvsm {
+  color: var(--danger-text);
+  font-weight: 700;
+}
+
 .unclsm {
   color: var(--muted);
   font-weight: 700;
@@ -1964,6 +1984,41 @@ img.blurhash-loaded {
 
 :root[data-theme="dark"] .derivedbox > b {
   color: #93c5fd;
+}
+
+.unvbox {
+  background: rgba(220, 38, 38, 0.07);
+  border: 2.5px solid rgba(220, 38, 38, 0.38);
+  border-left: 5px solid var(--danger-text);
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 0.88rem;
+  color: var(--ink);
+  margin-bottom: 20px;
+}
+
+.unvbox > b {
+  display: block;
+  color: var(--danger-text);
+  margin-bottom: 6px;
+}
+
+.unvfoot {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.unvtext,
+.unvsum {
+  color: var(--danger-text);
+  font-weight: 700;
+}
+
+.act-unv {
+  border-left: 4px solid var(--danger-text);
 }
 
 .au-others {
@@ -3096,6 +3151,10 @@ input.bad {
 
 .newsico.verified {
   color: var(--accent-text);
+}
+
+.newsico.unverified {
+  color: var(--danger-text);
 }
 
 .newsico.reproduced {

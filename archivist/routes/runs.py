@@ -3121,7 +3121,7 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
 
 
     def _locked_verify(dry_run, verification_form):
-        """Process the verify request under the archive write lock."""
+        """Process the verify (pass or expert fail) request under the archive write lock."""
         auth_error = auth_precheck(verification_form)
         if auth_error:
             return auth_error
@@ -3130,22 +3130,62 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         act_error, run_dir, run, user = act_common(verification_form)
         if act_error:
             return act_error
-        if any(a['user'].lower() == user.lower() and (not a.get('invalidated') or a['invalidated'].get('cause') != 'edit')
-               for a in run.get('verifications', [])):
-            return fail('you have already verified this run; one verification per member')
+        outcome = (verification_form.get('outcome') or 'pass').strip().lower()
+        if outcome not in ('pass', 'fail'):
+            return fail('outcome must be pass or fail')
+        is_fail = outcome == 'fail'
         if (run.get('category') or {}).get('goal') == 'unclassified':
             return fail('Unclassified runs cannot be verified because no goal is defined; '
                         'they can be reproduced and liked')
         if not run.get('encodes'):
             return fail('this run has no encode linked; verification needs one to judge from')
 
-        entry = {'user': user, 'date': time.strftime('%Y-%m-%d', time.gmtime()), 'at': now_iso()}
         game_key = f'{run_dir.parent.parent.parent.name}/{run_dir.parent.parent.name}'
-        if expert_covers(user, game_key):
-            entry['expert'] = True
-        if (verification_form.get('notes') or '').strip():
-            entry['notes'] = verification_form.get('notes').strip()
-        was_verified = (run.get('status') or {}).get('verified', 'none') != 'none'
+        is_expert = expert_covers(user, game_key)
+        notes = (verification_form.get('notes') or '').strip()
+        if len(notes) > ACT_NOTES_MAX:
+            return fail(f'notes exceed {ACT_NOTES_MAX} characters')
+        has_live_fail = any(not a.get('invalidated') and a.get('failed')
+                            for a in run.get('verifications', []))
+        today = time.strftime('%Y-%m-%d', time.gmtime())
+        stamp = now_iso()
+
+        if is_fail:
+            if not is_expert:
+                return fail('only a covering expert may mark a run unverified', 403)
+            if has_live_fail:
+                return fail('this run is already marked unverified')
+            if len(notes) < 2:
+                return fail('marking a run unverified requires a public reason (at least 2 characters)')
+            # Void any existing live passing verifications in the same logged act.
+            inv_reason = f'marked unverified: {notes}'[:500]
+            for a in run.get('verifications', []):
+                if not a.get('invalidated') and not a.get('failed'):
+                    a['invalidated'] = {'by': user, 'date': today, 'at': stamp,
+                                        'reason': inv_reason}
+            entry = {'user': user, 'date': today, 'at': stamp,
+                     'expert': True, 'failed': True, 'notes': notes}
+        else:
+            if has_live_fail:
+                if is_expert:
+                    return fail('this run is marked unverified; invalidate the failed '
+                                'verification in the Expert menu first (or edit the encode '
+                                'or category) before verifying it')
+                return fail('this run was marked unverified by an expert and cannot be '
+                            'verified until that ruling is cleared or the run is updated', 403)
+            if any(a['user'].lower() == user.lower()
+                   and not a.get('failed')
+                   and (not a.get('invalidated') or a['invalidated'].get('cause') != 'edit')
+                   for a in run.get('verifications', [])):
+                return fail('you have already verified this run; one verification per member')
+            entry = {'user': user, 'date': today, 'at': stamp}
+            if is_expert:
+                entry['expert'] = True
+            if notes:
+                entry['notes'] = notes
+
+        was_verified = (run.get('status') or {}).get('verified', 'none') in (
+            'provisional', 'confirmed', 'imported')
         run.setdefault('verifications', []).append(entry)
         sync_status(run)
         if dry_run:
@@ -3156,16 +3196,23 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         rj_path.write_text(json.dumps(
             {k: v for k, v in run.items() if not k.startswith('_')}, indent=1))
         ensure_member(user)
-        commit_push(f'Verify {run["id"]}: by {user}\n\nVia: archivist',
-                    paths=[rj_path, 'authors'])
-        return True, (run, user, was_verified)
+        if is_fail:
+            commit_push(f'Unverify {run["id"]}: by expert {user}\n\nReason: {notes}\nVia: archivist',
+                        paths=[rj_path, 'authors'])
+        else:
+            commit_push(f'Verify {run["id"]}: by {user}\n\nVia: archivist',
+                        paths=[rj_path, 'authors'])
+        return True, (run, user, was_verified, outcome, notes)
 
     @app.post('/api/verify')
     def verify():
-        """Verify a run's goal from its encode, the ranking gate.
+        """Verify a run's goal from its encode, the ranking gate, or (for a
+        covering expert) mark the run unverified when verification fails.
 
-        A non-author member may verify an encoded run with a defined goal;
-        expert scope is stamped at the time of the act. Reads run, notes,
+        A non-author member may pass an encoded run with a defined goal;
+        expert scope is stamped at the time of the act. A covering expert may
+        pass outcome=fail with a public reason in notes to mark a pending or
+        verified run unverified. Reads run, notes, outcome (pass|fail),
         dry_run. Answers status and verifications, or a dry-run preview.
         """
         verification_form = request.form
@@ -3175,22 +3222,34 @@ def register(app, *, CW_ALLOWED, EXPERT_EDITABLE, GAME_PROPERTY_FIELDS, INSPECT_
         if not (isinstance(locked_result, tuple) and len(locked_result) == 2
                 and locked_result[0] is True):
             return locked_result
-        run, user, was_verified = locked_result[1]
-        # every act is about a run in a category, and the category closes the
-        # line: "verified [PS2] Athens 2004 by toca, Pole Vault" says what
-        # was judged, and the reproduction notice says the same
-        notify_discord(f'\u2713 **{member_md(user)}** verified '
-                       + movie_md(run) + in_category(run),
-                       wait_for=f'{SITE_URL}/runs/{run["id"]}/')
-        # the run's topic opened saying it awaited verification; it hears,
-        # in a new post, the moment that stops being true (#121)
+        run, user, was_verified, outcome, notes = locked_result[1]
         topic = (run.get('forum') or {}).get('topicId')
-        if topic and not was_verified:
-            threading.Thread(target=note_in_topic, daemon=True, args=(
-                topic, f'This run is now **verified**: {user} judged its goal met '
-                       f'from the encode. The [run page]({SITE_URL}/runs/{run["id"]}/) '
-                       f'always shows where it stands.')).start()
+        if outcome == 'fail':
+            notify_discord(f'\u2717 **{member_md(user)}** marked '
+                           + movie_md(run) + ' unverified' + in_category(run)
+                           + f': {notes[:200]}',
+                           wait_for=f'{SITE_URL}/runs/{run["id"]}/')
+            if topic:
+                threading.Thread(target=note_in_topic, daemon=True, args=(
+                    topic, f'This run has been marked **unverified** by {user}: {notes}\n\n'
+                           f'The [run page]({SITE_URL}/runs/{run["id"]}/) '
+                           f'always shows where it stands.')).start()
+        else:
+            # every act is about a run in a category, and the category closes the
+            # line: "verified [PS2] Athens 2004 by toca, Pole Vault" says what
+            # was judged, and the reproduction notice says the same
+            notify_discord(f'\u2713 **{member_md(user)}** verified '
+                           + movie_md(run) + in_category(run),
+                           wait_for=f'{SITE_URL}/runs/{run["id"]}/')
+            # the run's topic opened saying it awaited verification; it hears,
+            # in a new post, the moment that stops being true (#121)
+            if topic and not was_verified:
+                threading.Thread(target=note_in_topic, daemon=True, args=(
+                    topic, f'This run is now **verified**: {user} judged its goal met '
+                           f'from the encode. The [run page]({SITE_URL}/runs/{run["id"]}/) '
+                           f'always shows where it stands.')).start()
         return jsonify({'ok': True, 'run': run['id'], 'status': run['status'],
+                        'outcome': outcome,
                         'verifications': len([a for a in run['verifications'] if not a.get('invalidated')])})
 
 

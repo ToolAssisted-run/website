@@ -10,6 +10,7 @@ from model import (
     games,
     is_ranked,
     is_unclassified,
+    is_unverified,
     metric_value,
     moved_game_keys,
     nlikes,
@@ -82,8 +83,10 @@ def combo_section(g, combo):
             else:
                 seen_sets.add(aset)
                 table_runs.append(r)
-    pend = sorted([r for r in allrs if not is_ranked(r)],
+    pend = sorted([r for r in allrs if not is_ranked(r) and not is_unverified(r)],
                   key=lambda r: r.get('submitted') or '', reverse=True)
+    unverified = sorted([r for r in allrs if is_unverified(r)],
+                        key=lambda r: r.get('submitted') or '', reverse=True)
     hist = []
     for r in history:
         best = next(t for t in table_runs if author_set(t) == author_set(r))
@@ -94,7 +97,7 @@ def combo_section(g, combo):
                                   for t2 in (o.get('rule'), (s or {}).get('rule'))] if t),
             'allrs': allrs, 'mdefs': mdefs,
             'custom_metrics': mdefs is not CLASSIC_METRICS,
-            'table_runs': table_runs, 'pend': pend, 'history': hist}
+            'table_runs': table_runs, 'pend': pend, 'unverified': unverified, 'history': hist}
 
 
 def _game_doc_fp(key, g):
@@ -222,7 +225,8 @@ for key, g in games.items():
         combos = [combo_section(g, combo) for combo in combo_iter(dims)]
         uncl_runs = sorted([r for r in g['runs'] if is_unclassified(r)],
                            key=lambda r: (-nlikes(r), r.get('submitted') or ''))
-        default_combo = (next((c['ckey'] for c in combos if c['allrs']), None)
+        default_combo = (next((c['ckey'] for c in combos if c['table_runs'] or c['pend']), None)
+                         or next((c['ckey'] for c in combos if c['allrs']), None)
                          or (combos[0]['ckey'] if combos else ''))
         gameact_data = {'game': key, 'experts': cov_exp}
         body = tpl('game_pages.html', g=g, rel=rel, dims=dims, multi=multi, combos=combos,

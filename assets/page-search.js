@@ -159,6 +159,7 @@ function chipHtml(state) {
     {
       verified: '<span class="chip verchip">Verified</span>',
       unclassified: '<span class="chip unclchip">Unclassified</span>',
+      unverified: '<span class="chip unvchip">Unverified</span>',
       pending: '<span class="chip pendchip">Pending</span>',
     }[state] || ''
   );

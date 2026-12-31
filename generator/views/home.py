@@ -3,7 +3,7 @@ import hashlib
 import json
 
 from config import OUT
-from model import archived_at, category_leaders, games, is_unclassified, nlikes, nvisits, runs, visits_known
+from model import archived_at, category_leaders, games, is_unclassified, is_unverified, nlikes, nvisits, runs, visits_known
 from render import (HOME_WALL_ROWS, SITE_URL, WALL_COLS, compose_wall, page,
                     run_card_html, tpl, wall_order, wall_slice)
 
@@ -141,9 +141,10 @@ def home_shelf(key, title, sort, full, start=HOME_START):
     return {'key': key, 'title': title, 'href': f'browse/?sort={sort}', 'cards': cards,
             'next': nxt, 'files': files, 'stamp': stamp}
 
-_fresh = fresh_selection(runs)
-_liked = liked_selection(runs)
-_viewed = viewed_selection(runs) if visits_known else []
+_home_runs = [r for r in runs if not is_unverified(r)]
+_fresh = fresh_selection(_home_runs)
+_liked = liked_selection(_home_runs)
+_viewed = viewed_selection(_home_runs) if visits_known else []
 _shelves = [home_shelf('fresh', 'Freshly archived', 'archived', _fresh, HOME_FRESH_START)]
 if _liked:
     _shelves.append(home_shelf('liked', 'Most liked', 'stars', _liked))
@@ -151,7 +152,7 @@ if _viewed:
     _shelves.append(home_shelf('viewed', 'Most viewed', 'views', _viewed))
 # what the page shows of each list at first: Random picks is for the rest
 _shown = _fresh[:HOME_FRESH_START] + _liked[:HOME_START] + _viewed[:HOME_START]
-_pool = random_selection(runs, _shown)
+_pool = random_selection(_home_runs, _shown)
 _shards, _shard_stamp = write_pick_shards(_pool)
 _wall = compose_wall(wall_slice(wall_order(), 0, WALL_COLS * HOME_WALL_ROWS),
                      HOME_WALL_ROWS, 'assets/herowall.jpg')

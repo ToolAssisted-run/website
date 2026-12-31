@@ -59,6 +59,7 @@ from model import (
     is_member,
     is_ranked,
     is_unclassified,
+    is_unverified,
     metric_value,
     moved_game_keys,
     nlikes,
@@ -980,16 +981,21 @@ FULL_TICK = '<span class="tick full" title="Verified: a member confirmed the goa
 
 NONE_TICK = '<span class="tick none" title="Not yet: this run is pending">—</span>'
 
+FAIL_TICK = '<span class="tick fail" title="Unverified: failed expert verification">✗</span>'
+
 def tick(state):
     # an import is verified, full stop: where it was verified is the run
     # page's Status box to tell, not a badge (stored enum stays 'imported')
     if state in ('imported', 'community', 'verified'): return FULL_TICK
+    if state == 'unverified': return FAIL_TICK
     return NONE_TICK
 
 def state_chip(r):
     rs, vs = eff_state(r)
     if is_unclassified(r):
         return '<span class="chip unclchip">Unclassified</span>'
+    if vs == 'unverified':
+        return '<span class="chip unvchip">Unverified</span>'
     if is_ranked(r):
         return '<span class="chip verchip">Verified</span>'
     return '<span class="chip pendchip">Pending</span>'
@@ -1107,6 +1113,8 @@ def wall_order():
     """One run per game with a thumbnail on disk, in run-id hash order."""
     seen, order = set(), []
     for r in sorted(runs, key=lambda r: hashlib.sha1(r['id'].encode()).hexdigest()):
+        if is_unverified(r):
+            continue
         t = face_file(r)
         if not t or r['_game']['key'] in seen or not (r['_dir'] / t).is_file():
             continue
@@ -1222,7 +1230,7 @@ _TEXT_HELPERS = (
     'authors_text derived_tip '
     'card_thumb_webp game_card_webp thumb_alt shot_url breadcrumb_ld thumb_blurhash game_blurhash shot_blurhash '
     'thumb_data_url game_data_url shot_data_url').split()
-_HTML_CONSTANTS = ('METRICS_ED FULL_TICK NONE_TICK EYE_ICON RUNS_ICON GAMES_ICON '
+_HTML_CONSTANTS = ('METRICS_ED FULL_TICK NONE_TICK FAIL_TICK EYE_ICON RUNS_ICON GAMES_ICON '
                    'SYSTEMS_ICON AUTHORS_ICON').split()
 _TEXT_CONSTANTS = ('CW_LABELS NAV_LINKS SITE_URL DEFAULT_IMAGE EXPERT_NAMES_JS '
                    'COMMITTEE_NAMES_JS FOUNDER_NAMES_JS MONTH_ABBR ARCHIVE_RAW ARCHIVE_REF ARCHIVIST '

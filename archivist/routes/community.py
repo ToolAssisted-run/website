@@ -326,7 +326,8 @@ def register(app, *, ANNUL_WORDS, GRANT_WORDS, REPORT_KINDS, _deletion_gate, _im
             return fail('a dispute needs a reason')
         if len(reason) > ACT_NOTES_MAX:
             return fail(f'reason exceeds {ACT_NOTES_MAX} characters')
-        live_verifications = [a for a in run.get('verifications', []) if not a.get('invalidated')]
+        live_verifications = [a for a in run.get('verifications', [])
+                              if not a.get('invalidated') and not a.get('failed')]
         if not live_verifications:
             return fail('this run has no live verifications to dispute')
         if any(c.get('status') == 'open' for c in run.get('cases', [])):

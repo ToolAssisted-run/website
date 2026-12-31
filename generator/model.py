@@ -632,22 +632,34 @@ def eff_state(r):
     """(reproduced, verified) derived from rosters; 'imported' passes through.
 
     Verification is the ranking gate: one live verification, from anybody,
-    makes a run verified (no tiers; an expert may later invalidate it).
-    Reproduction is a recorded, paid act of assurance and gates nothing."""
+    makes a run verified (no tiers; an expert may later invalidate it). A
+    covering expert's live failed verification marks the run unverified
+    (unranked, hidden from the front page). Reproduction is a recorded, paid
+    act of assurance and gates nothing."""
     st = r.get('status', {})
     if st.get('reproduced') == 'imported':
         return ('imported', 'imported')
     reps = live(r.get('reproductions', []))
     vers = live(r.get('verifications', []))
     rs = 'community' if reps else 'none'
-    vs = 'verified' if vers else 'none'
+    if any(a.get('failed') for a in vers):
+        vs = 'unverified'
+    elif vers:
+        vs = 'verified'
+    else:
+        vs = 'none'
     return (rs, vs)
+
+def is_unverified(r):
+    """True when a covering expert marked this run as failing verification."""
+    return eff_state(r)[1] == 'unverified'
 
 def is_ranked(r):
     # verification alone is the gate; reproduction never was one after
-    # 2026-08-19, and Unclassified runs rank by likes in their own section
+    # 2026-08-19, unverified runs are never ranked, and Unclassified runs rank
+    # by likes in their own section
     rs, vs = eff_state(r)
-    return vs != 'none'
+    return vs in ('verified', 'imported')
 
 def arrival_times():
     """When each run actually entered the archive, read from git: the commit
@@ -773,18 +785,24 @@ for r in runs:
                 award(act['user'], PT_REPRO_LATER, 'reproduction', r,
                       act.get('at') or act.get('date'), 'curation')
         vers = sorted(earning(r.get('verifications', [])), key=lambda a: a.get('date') or '')
+        author_verified_paid = False
         for i, act in enumerate(vers):
+            failed = bool(act.get('failed'))
             if i == 0:
                 ad = parse_date(act.get('date'))
                 aged = (ad - sub).days * PT_VERIFY_AGE_PER_DAY if ad and sub and ad > sub else 0
-                award(act['user'], min(PT_VERIFY + aged, PT_VERIFY_MAX), 'first verification',
+                desc = 'first verification (unverified)' if failed else 'first verification'
+                award(act['user'], min(PT_VERIFY + aged, PT_VERIFY_MAX), desc,
                       r, act.get('at') or act.get('date'), 'curation')
+            else:
+                desc = 'verification (unverified)' if failed else 'verification'
+                award(act['user'], PT_VERIFY_LATER, desc, r,
+                      act.get('at') or act.get('date'), 'curation')
+            if not failed and not author_verified_paid:
+                author_verified_paid = True
                 for a in author_names:
                     award(a, PT_RUN_VERIFIED, 'your run was verified', r,
                           act.get('at') or act.get('date'), 'authorship')
-            else:
-                award(act['user'], PT_VERIFY_LATER, 'verification', r,
-                      act.get('at') or act.get('date'), 'curation')
     # the audience: a star or a comment pays its giver and every author.
     # Imported runs take both (they refuse acts, never a mood).
     for like in r.get('likes', []):
@@ -902,7 +920,8 @@ author_news = {}
 for r in runs:
     a_low = [canon(a['user']) for a in r['authors']]
     events = ([('reproduced', act) for act in r.get('reproductions', [])]
-              + [('verified', act) for act in r.get('verifications', [])]
+              + [('unverified' if act.get('failed') else 'verified', act)
+                 for act in r.get('verifications', [])]
               + [('liked', l) for l in r.get('likes', [])]
               + [('commented', c) for c in r.get('comments', [])])
     for kind, act in events:

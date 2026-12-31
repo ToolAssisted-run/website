@@ -81,6 +81,11 @@
 </div>
 <div class="cols">
 <div class="main">
+  {% if fail_ver %}
+  <div class="unvbox"><b>Unverified: failed verification</b>
+  <p>Judged by {{ member_chip(fail_ver['user'], '../../') }} on {{ format_date(fail_ver['date']) }}: {{ inline(fail_ver.get('notes', '')) }}</p>
+  <p class="unvfoot">This run is unranked and does not appear on the front page. Editing the verification encode or category returns it to pending for re-verification, or a covering expert may invalidate this ruling.</p></div>
+  {% endif %}
   {% if r.get('derivedFrom') %}
   <div class="derivedbox"><b>Derivative work</b>
   <div class="derivedbody">{{ md_html(r['derivedFrom']) }}</div>
@@ -159,6 +164,13 @@ The run keeps its status until the case resolves; nothing is ever automatic.</di
   <label>Notes (optional)</label><textarea name="notes" rows="2"></textarea>
   <button class="btn">Record</button>
 </form></details></div>
+<div id="f-unverify-wrap" hidden><details class="actform"><summary>Mark unverified (verification failed)</summary>
+<form id="f-unverify">
+  <p class="rules">Covering experts only: mark this run unverified when the {% if encs|length > 1 %}verification encode{% else %}encode{% endif %} fails verification (such as cut footage, missed goal, or rule violation). The run stays unranked and off the front page, any live verifications are invalidated with your reason, and you still earn verification points.</p>
+  <input type="hidden" name="outcome" value="fail">
+  <label>Why verification failed (public, required)</label><textarea name="notes" rows="3" required minlength="2" placeholder="e.g. in-game timer jumps forward in multiple places; encode appears cut"></textarea>
+  <button class="btn danger">Mark unverified</button>
+</form></details></div>
 <form id="f-vote" class="actform" hidden>
   <h3>This run is under dispute, and you are one of its verifiers</h3>
   <p class="rules">Recheck your verification. Reaffirming stands by it; withdrawing retracts it.</p>
@@ -230,6 +242,7 @@ Log in (top right) to reply from here.</p></section>
       {%- else %}{{ tick(rs) }} Not reproduced yet, an optional assurance that the movie really plays{% endif %}</p>
     <p class="statline">{% if is_leg %}{{ tick(vs) }} Verified at <a href="{{ imported.get('source', '') }}">a trusted site</a>
       {%- elif is_unclassified(r) %}{{ NONE_TICK }} Verification not applicable: Unclassified runs rank by likes
+      {%- elif vs == 'unverified' %}{{ tick(vs) }} <span class="unvtext">Unverified</span>: failed expert verification (unranked)
       {%- elif nver %}{{ tick(vs) }} Verified: ranked
       {%- else %}{{ tick(vs) }} Not yet verified: one verification ranks this run{% endif %}</p>
 </div>

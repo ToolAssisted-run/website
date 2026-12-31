@@ -94,6 +94,7 @@ for r in runs:
     rs, vs = eff_state(r)
     st = ('imported' if rs == 'imported' else
           'unclassified' if is_unclassified(r) else
+          'unverified' if vs == 'unverified' else
           'verified' if is_ranked(r) else 'pending')
     mdefs = run_metric_defs(r)
     if mdefs:

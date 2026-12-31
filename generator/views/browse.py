@@ -33,6 +33,7 @@ for r in sorted(runs, key=lambda r: (board_date(r), r.get('submitted') or ''), r
     rs, vs = eff_state(r)
     state = ('imported' if rs == 'imported' else
              'unclassified' if is_unclassified(r) else
+             'unverified' if vs == 'unverified' else
              'verified' if is_ranked(r) else 'pending')
     grps = [gr['key'] for gr in groups_by_game.get(g['key'], []) if has_page(gr)]
     if not grps:

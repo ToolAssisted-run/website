@@ -55,7 +55,7 @@ from render import (
     {u: [e['date'] for e in lst[:50]] for u, lst in author_news.items()}), encoding='utf-8')
 (OUT / 'assets' / 'authorstats.json').write_text(json.dumps(author_stats), encoding='utf-8')
 
-NEWS_ICON = {'reproduced': '↻', 'verified': '✓', 'liked': '★', 'commented': '💬'}
+NEWS_ICON = {'reproduced': '↻', 'verified': '✓', 'unverified': '✗', 'liked': '★', 'commented': '💬'}
 
 # Pre-index audit log events across all runs and edits
 all_runs = runs + withdrawn_runs

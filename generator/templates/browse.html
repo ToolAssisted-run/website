@@ -8,6 +8,7 @@
 <select id="bst" aria-label="Filter by status"><option value="">All statuses</option><option value="ranked">Ranked</option>
 <option value="verified">Verified</option>
 <option value="pending">Pending</option>
+<option value="unverified">Unverified</option>
 <option value="unclassified">Unclassified</option></select>
 <select id="bsort" aria-label="Sort runs"><option value="date">Newest first</option>
 <option value="archived">Recently archived</option>
@@ -55,6 +56,7 @@ try {
 function chip(state){
   return {verified:'<span class="chip verchip">Verified</span>',
           unclassified:'<span class="chip unclchip">Unclassified</span>',
+          unverified:'<span class="chip unvchip">Unverified</span>',
           pending:'<span class="chip pendchip">Pending</span>'}[state];
 }
 
@@ -149,7 +151,7 @@ function render(resetPage){
     if (tool && r.tool !== tool) return false;
     if (grp && (!r.groups || r.groups.indexOf(grp) === -1)) return false;
     if (st === 'verified' && r.state !== 'verified' && r.state !== 'imported') return false;
-    if (st === 'ranked' && r.state === 'pending') return false;
+    if (st === 'ranked' && (r.state === 'pending' || r.state === 'unverified')) return false;
     if (st && st !== 'ranked' && st !== 'verified' && r.state !== st) return false;
     if (needle){
       if (r._hay.indexOf(needle) === -1) return false;

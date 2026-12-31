@@ -646,17 +646,24 @@ recorded, paid act of assurance.
 | `none` | Pending | awaiting its first verification |
 | `provisional` | **Verified** | one verification, from anybody; ranked |
 | `confirmed` | **Verified** | same: a verification that happened to be an expert's. No tier, no permanence; shown identically |
+| `unverified` | **Unverified** (red) | a covering expert judged the run failed verification; unranked, excluded from every front-page shelf/pick/wall and Contribute worklists, shown in its own closed "Unverified: failed verification" fold below Pending on the game page |
 | `imported` | **Verified** | verified+reproduced at the trusted source site, irrevocable. No badge of its own anywhere: the run page's Status box alone says where it was verified, names the importer and the CC BY attribution |
 | `not-applicable` | (explained in place) | video-only runs, the repro gate |
 
 **There are no verification tiers**: zero verifications is not verified,
 one (from whoever) is verified, and the verifier is trusted by default; a
-covering expert may later invalidate a wrong verification, which is the only
-expert power over the gate. The stored enum names never change, and the
-expert-ness of a verification stays **stamped on the act** (`expert: true`)
-as a fact about who acted, which nothing on the site distinguishes. One
-`/api/verify` endpoint serves everybody. Unclassified runs rank by likes and
-are never pending.
+covering expert may invalidate a wrong verification, or mark a pending or
+verified run **Unverified** (`outcome=fail` on `/api/verify`, recording
+`failed: true`, `expert: true`, and a required public reason in `notes`, and
+invalidating any live passing verifications in the same logged act). The
+expert earns the same verification curation points either way (while the
+author does not earn the run-verified bonus for a failed verification). Non-experts cannot verify a run while a live failed verification stands;
+editing the verification encode or category obsoletes it (returning the run
+to Pending), or a covering expert may invalidate the ruling in the Expert
+menu. The stored enum names never change, and the expert-ness of a
+verification stays **stamped on the act** (`expert: true`) as a fact about
+who acted. One `/api/verify` endpoint serves everybody. Unclassified runs
+rank by likes and are never pending.
 
 **One run per author set per category** is derived, not stored: the fastest
 ranked run per exact author set counts; slower ones render in a History

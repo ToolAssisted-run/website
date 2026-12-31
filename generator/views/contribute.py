@@ -3,6 +3,7 @@ from config import OUT
 from model import (
     eff_state,
     is_unclassified,
+    is_unverified,
     points,
     repro_bounty,
     runs,
@@ -12,7 +13,9 @@ from model import (
 from render import page, tpl
 
 # ---- contribute page ----
-need_repro = sorted([r for r in runs if eff_state(r)[0] == 'none' and not r.get('videoOnly')],
+need_repro = sorted([r for r in runs
+                     if eff_state(r)[0] == 'none' and not r.get('videoOnly')
+                     and not is_unverified(r)],
                     key=lambda r: repro_bounty(r), reverse=True)
 need_verify = sorted([r for r in runs
                       if eff_state(r)[0] != 'imported' and not is_unclassified(r)
@@ -29,14 +32,21 @@ open_cases = [(r, c) for r in runs for c in r.get('cases', []) if c['status'] ==
 # member's act before anybody saw it.
 LATEST_N = 10
 ACT_ICON = {'first reproduction': ('reproduced', '↻'), 'reproduction': ('reproduced', '↻'),
+            'first verification (unverified)': ('unverified', '✗'),
+            'verification (unverified)': ('unverified', '✗'),
             'verification': ('verified', '✓')}
 ACT_VERB = {'first reproduction': 'first-reproduced',
-            'reproduction': 'reproduced', 'verification': 'verified'}
+            'reproduction': 'reproduced',
+            'first verification (unverified)': 'marked unverified',
+            'verification (unverified)': 'marked unverified',
+            'verification': 'verified'}
 
 def act_verb(desc):
     """Past-tense wording of an act description, longest phrase first."""
-    for key in ('first reproduction', 'reproduction', 'verification'):
-        desc = desc.replace(key, ACT_VERB[key])
+    for key in ('first verification (unverified)', 'verification (unverified)',
+                'first reproduction', 'reproduction', 'verification'):
+        if key in desc:
+            return desc.replace(key, ACT_VERB[key])
     return desc
 
 # the worklist's own acts: what the ledger files under curation

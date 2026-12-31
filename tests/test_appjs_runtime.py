@@ -1124,6 +1124,9 @@ def main():
             ck('a site expert can invalidate a contribution',
                st.get('f-invalidate-wrap', {}).get('hidden') is False,
                str(st.get('f-invalidate-wrap')))
+            ck('a site expert can mark a run unverified',
+               st.get('f-unverify-wrap', {}).get('hidden') is False,
+               str(st.get('f-unverify-wrap')))
             ck('a site expert can close an open report',
                st.get('f-resolve-wrap', {}).get('hidden') is False,
                str(st.get('f-resolve-wrap')))
@@ -1141,7 +1144,8 @@ def main():
             ck('no exception under borrowed eyes', not dem['errors'],
                str(dem['errors'][:2]))
             ck('viewing as a member, the expert powers stay hidden',
-               dem['state'].get('f-invalidate-wrap', {}).get('hidden') is True,
+               dem['state'].get('f-invalidate-wrap', {}).get('hidden') is True
+               and dem['state'].get('f-unverify-wrap', {}).get('hidden') is True,
                str(dem['state'].get('f-invalidate-wrap')))
         lifted = {'ok': True, 'loggedIn': True, 'user': 'Ada', 'claimed': True,
                   'notifications': 0, '__tar': {'committee': ['ada']},

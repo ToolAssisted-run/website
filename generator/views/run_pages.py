@@ -18,6 +18,7 @@ from model import (
     eff_state,
     is_ranked,
     is_unclassified,
+    is_unverified,
     live,
     metric_value,
     obsoleted_run_ids,
@@ -75,7 +76,7 @@ def _bucket_order(cands):
 # that already has a faster verified leader); explicit author-designated
 # `related` picks read `_runs_by_id` and remain unfiltered.
 _obsoleted_ids = obsoleted_run_ids()
-_reel_runs = [r_ for r_ in runs if r_['id'] not in _obsoleted_ids]
+_reel_runs = [r_ for r_ in runs if r_['id'] not in _obsoleted_ids and not is_unverified(r_)]
 _runs_ordered = _bucket_order(_reel_runs)
 _runs_by_game = {}
 _runs_by_game_goal = {}
@@ -303,7 +304,10 @@ for r in runs:
             voted = {v['user'].lower() for v in c.get('reaffirmations', [])}
             cases.append((c, [u for u in c['verifiers'] if u.lower() not in voted]))
         forum = r.get('forum') or {}
-        nrep, nver = len(live(r.get('reproductions', []))), len(live(r.get('verifications', [])))
+        live_vers = live(r.get('verifications', []))
+        fail_ver = next((a for a in live_vers if a.get('failed')), None)
+        nrep = len(live(r.get('reproductions', [])))
+        nver = len([a for a in live_vers if not a.get('failed')])
         open_case = next((c for c in r.get('cases', []) if c['status'] == 'open'), None)
         # the secondary metrics of the run's category, with the stated value of each
         metric_rows = [(m, metric_value(r, m)) for m in run_metric_defs(r) if m['key'] != 'time']
@@ -317,10 +321,13 @@ for r in runs:
             'reproduced': [a['user'].lower() for a in r.get('reproductions', [])
                            if not a.get('invalidated') or a['invalidated'].get('cause') != 'edit'],
             'verified': [a['user'].lower() for a in r.get('verifications', [])
-                         if not a.get('invalidated') or a['invalidated'].get('cause') != 'edit'],
+                         if not a.get('failed')
+                         and (not a.get('invalidated') or a['invalidated'].get('cause') != 'edit')],
+            'unverified': bool(fail_ver),
+            'failedVerifier': fail_ver['user'] if fail_ver else None,
             'experts': covering_experts(r['_game']['key']),
             'hasEncode': bool(enc) and not is_unclassified(r),
-            'liveVerifs': len(live(r.get('verifications', []))),
+            'liveVerifs': nver,
             'openCase': ({'id': open_case['id'],
                           'verifiers': [u.lower() for u in open_case['verifiers']],
                           'voted': [v['user'].lower() for v in open_case.get('reaffirmations', [])]}
@@ -337,12 +344,11 @@ for r in runs:
             'videoOnly': bool(r.get('videoOnly')),
             'reproducedNames': [a['user'] for a in r.get('reproductions', [])
                                 if not a.get('invalidated')],
-            'verifiedNames': [a['user'] for a in r.get('verifications', [])
-                              if not a.get('invalidated')],
+            'verifiedNames': [a['user'] for a in live_vers],
             'openReports': [{'id': x['id'], 'kind': x['kind'], 'by': x['by']}
                             for x in r.get('reports', []) if x['status'] == 'open'],
         }
-        needs_help = not is_ranked(r) and not is_unclassified(r)
+        needs_help = not is_ranked(r) and not is_unclassified(r) and not is_unverified(r)
         like_data = {'run': r['id'],
                      'authors': [canon(a['user']) for a in r['authors']],
                      'likes': [l['user'].lower() for l in r.get('likes', [])]}
@@ -352,7 +358,7 @@ for r in runs:
                    encs=run_encodes(r),
                    reel=reel,
                    pv=pv, warns=warns, files=files, imported=imported, is_leg=is_leg,
-                   reps=reps, vers=vers, cases=cases,
+                   reps=reps, vers=vers, cases=cases, fail_ver=fail_ver,
                    topic=forum.get('topicId'), forum_url=forum.get('url'),
                    nrep=nrep, nver=nver,
                    open_case=open_case, metric_rows=metric_rows, nrev=nrev,
@@ -369,7 +375,9 @@ for r in runs:
         seo_title = (f'{g["title"]} ({g["system"].upper()}) TAS'
                      + (f' in {pmt}' if pmt and pmt != '—' else '')
                      + f' by {who} · {cl}')
-        state_word = ('Verified' if (is_leg or is_ranked(r)) else 'Pending verification')
+        state_word = ('Verified' if (is_leg or is_ranked(r)) else
+                      'Unverified (failed verification)' if is_unverified(r) else
+                      'Pending verification')
         seo_desc = (f'{g["title"]} ({sysname}) tool-assisted speedrun, {cl}, '
                     + (f'{pmt} ' if pmt and pmt != '—' else '')
                     + f'by {who}. {state_word}. Watch the encode'

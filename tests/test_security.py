@@ -1087,6 +1087,79 @@ def main():
                 'goal': 'fastest', 'reason': 'Restore M900401 category after test.',
             })
 
+            # ---------------- expert failed verification (unverified, #132) ----------------
+            code, r_uf_mem, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'outcome': 'fail',
+                'notes': 'Non-expert trying to fail verification.',
+            }, cookie=session_cookie('Member'))
+            ck('non-expert cannot mark a run unverified',
+               code == 403, f'{code} {r_uf_mem}')
+            code, r_uf_scope, _ = call(U + '/api/verify', {
+                'run': 'M900402', 'outcome': 'fail',
+                'notes': 'NES expert trying to fail a DOS run.',
+            }, cookie=session_cookie('NesExpert'))
+            ck('out-of-scope expert cannot mark a run unverified',
+               code == 403, f'{code} {r_uf_scope}')
+            code, r_uf_short, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'outcome': 'fail', 'notes': 'x',
+            }, cookie=session_cookie('NesExpert'))
+            ck('marking unverified requires a public reason of at least 2 characters',
+               code == 400, f'{code} {r_uf_short}')
+            # First pass-verify M900401 as Member so we test failing an already-verified run
+            code, r_vpass, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'notes': 'Looks fine at first glance.',
+            }, cookie=session_cookie('Member'))
+            ck('member can pass-verify pending run before expert review',
+               code == 200 and r_vpass.get('status', {}).get('verified') == 'provisional',
+               f'{code} {r_vpass}')
+            # Covering expert marks the already-verified run unverified directly
+            code, r_uf_ok, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'outcome': 'fail',
+                'notes': 'In-game timer jumps forward; footage appears cut.',
+            }, cookie=session_cookie('NesExpert'))
+            ck('covering expert can mark an already-verified run unverified directly',
+               code == 200 and r_uf_ok.get('outcome') == 'fail'
+               and r_uf_ok.get('status', {}).get('verified') == 'unverified',
+               f'{code} {r_uf_ok}')
+            r401_unv = json.loads((work / 'games/nes/testgame/runs/M900401/run.json').read_text())
+            live_v401 = [v for v in r401_unv.get('verifications', []) if not v.get('invalidated')]
+            ck('prior live pass was invalidated and live failed entry recorded with expert flag',
+               len(live_v401) == 1 and live_v401[0].get('failed') is True
+               and live_v401[0].get('expert') is True
+               and live_v401[0].get('user') == 'NesExpert',
+               str(r401_unv.get('verifications')))
+            # While unverified, non-experts cannot verify it and experts must invalidate first
+            code, r_vblk_mem, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'notes': 'Trying to override expert fail.',
+            }, cookie=session_cookie('Rep'))
+            ck('non-expert cannot verify an unverified run',
+               code == 403, f'{code} {r_vblk_mem}')
+            code, r_vblk_exp, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'notes': 'Trying direct pass without invalidating.',
+            }, cookie=session_cookie('SiteExpert'))
+            ck('expert cannot pass-verify an unverified run without invalidating the failure first',
+               code == 400, f'{code} {r_vblk_exp}')
+            code, r_cblk, _ = call(U + '/api/case/open', {
+                'run': 'M900401', 'reason': 'Cannot open verifier dispute on unverified run.',
+            }, cookie=session_cookie('Rep'))
+            ck('cannot open a verifier dispute case on an unverified run',
+               code == 400, f'{code} {r_cblk}')
+            # Expert invalidates the failed verification -> returns to pending
+            code, r_inv_uf, _ = call(U + '/api/invalidate', {
+                'run': 'M900401', 'kind': 'verification', 'target': 'NesExpert',
+                'reason': 'Author confirmed the jump is normal game behavior.',
+            }, cookie=session_cookie('SiteExpert'))
+            ck('invalidating a failed verification returns the run to pending',
+               code == 200 and r_inv_uf.get('status', {}).get('verified') == 'none',
+               f'{code} {r_inv_uf}')
+            # And after invalidation, the expert can pass-verify it cleanly
+            code, r_vagain, _ = call(U + '/api/verify', {
+                'run': 'M900401', 'notes': 'Confirmed uncut after review.',
+            }, cookie=session_cookie('NesExpert'))
+            ck('after invalidation the expert can pass-verify the run cleanly',
+               code == 200 and r_vagain.get('status', {}).get('verified') == 'confirmed',
+               f'{code} {r_vagain}')
+
             # Non-mutating POSTs (/api/visit, /api/preview) carry no spurious serial
             code, rv, _ = call(U + '/api/visit', {'run': 'M900401'})
             ck('visit POST carries no spurious archive serial',
